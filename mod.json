@@ -1,0 +1,18 @@
+{
+	"geode": "6.0.0",
+	"gd": "*",
+	"version": "v1.0.0",
+	"id": "forklift.qol",
+	"name": "Forklift QoL",
+	"developer": "Forklift",
+	"description": "Editor quality-of-life tools. v1: group channel viewer.",
+	"tags": ["editor", "utility"],
+	"settings": {
+		"show-group-button": {
+			"type": "bool",
+			"name": "Group Viewer Button",
+			"description": "Show the group viewer button in the editor.",
+			"default": true
+		}
+	}
+}
