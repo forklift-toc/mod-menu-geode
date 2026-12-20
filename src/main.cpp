@@ -3,6 +3,7 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/CCDirector.hpp>
 
 #include <algorithm>
 #include <cstdlib>
@@ -503,33 +504,43 @@ static bool iconWanted() {
         : true;
 }
 
-static void ensureIcon() {
-    if (s_icon) {
-        // make sure it is still alive in the current scene
-        s_icon->setVisible(iconWanted());
-        if (!s_icon->getParent()) SceneManager::get()->keepAcrossScenes(s_icon);
-        return;
-    }
-
-    s_icon = FloatingIcon::create([]() { toggleMenu(); });
-    if (!s_icon) return;
-
-    s_icon->setID("floating-icon"_spr);
-    s_icon->setZOrder(10000);
-    s_icon->setVisible(iconWanted());
-    SceneManager::get()->keepAcrossScenes(s_icon);
-
-    if (Mod::get()->hasSetting("show-group-button")) {
-        listenForSettingChanges<bool>("show-group-button", [](bool on) {
-            if (s_icon) s_icon->setVisible(on);
-        });
-    }
+// move the icon into whatever scene is now active
+static void attachIcon(CCScene* scene) {
+    if (!s_icon || !scene) return;
+    if (s_icon->getParent() == scene) return;
+    s_icon->removeFromParentAndCleanup(false);
+    scene->addChild(s_icon, 10000);
 }
+
+static void ensureIcon(CCScene* scene) {
+    if (!s_icon) {
+        s_icon = FloatingIcon::create([]() { toggleMenu(); });
+        if (!s_icon) return;
+        s_icon->retain(); // we own it, so scene changes can't free it
+        s_icon->setID("floating-icon"_spr);
+
+        if (Mod::get()->hasSetting("show-group-button")) {
+            listenForSettingChanges<bool>("show-group-button", [](bool on) {
+                if (s_icon) s_icon->setVisible(on);
+            });
+        }
+    }
+    s_icon->setVisible(iconWanted());
+    attachIcon(scene);
+}
+
+// every scene change (menu, level, editor, pause...) carries the icon along
+class $modify(IconDirector, CCDirector) {
+    void willSwitchToScene(CCScene* scene) {
+        CCDirector::willSwitchToScene(scene);
+        ensureIcon(scene);
+    }
+};
 
 class $modify(ModMenuMainLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
-        ensureIcon();
+        ensureIcon(CCDirector::get()->getRunningScene());
         return true;
     }
 };
