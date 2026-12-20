@@ -473,7 +473,7 @@ protected:
         }
     }
 
-    void ccTouchCancelled(CCTouch*) {
+    void ccTouchCancelled(CCTouch*, CCEvent*) override {
         m_down = false;
     }
 
@@ -495,20 +495,35 @@ public:
 // ---------------------------------------------------------------
 static FloatingIcon* s_icon = nullptr;
 
+// defaults to ON if the setting doesn't exist, so the icon always shows
+static bool iconWanted() {
+    auto mod = Mod::get();
+    return mod->hasSetting("show-group-button")
+        ? mod->getSettingValue<bool>("show-group-button")
+        : true;
+}
+
 static void ensureIcon() {
-    if (s_icon) return;
+    if (s_icon) {
+        // make sure it is still alive in the current scene
+        s_icon->setVisible(iconWanted());
+        if (!s_icon->getParent()) SceneManager::get()->keepAcrossScenes(s_icon);
+        return;
+    }
 
     s_icon = FloatingIcon::create([]() { toggleMenu(); });
     if (!s_icon) return;
 
     s_icon->setID("floating-icon"_spr);
     s_icon->setZOrder(10000);
-    s_icon->setVisible(Mod::get()->getSettingValue<bool>("show-group-button"));
+    s_icon->setVisible(iconWanted());
     SceneManager::get()->keepAcrossScenes(s_icon);
 
-    listenForSettingChanges<bool>("show-group-button", [](bool on) {
-        if (s_icon) s_icon->setVisible(on);
-    });
+    if (Mod::get()->hasSetting("show-group-button")) {
+        listenForSettingChanges<bool>("show-group-button", [](bool on) {
+            if (s_icon) s_icon->setVisible(on);
+        });
+    }
 }
 
 class $modify(ModMenuMainLayer, MenuLayer) {
