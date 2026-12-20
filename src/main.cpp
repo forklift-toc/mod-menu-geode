@@ -119,4 +119,4 @@ protected:
 		p->setZOrder(-5);
 	}
 
-	CCMenuItemSpriteExtra* addBtn(char const* text, CCPoint off, SEL_
+	CCMenuItemSpriteExtra* addBtn(char const* text, CCPoint off, SEL_MenuHandler cb, float scale = 0.65f) {
