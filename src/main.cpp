@@ -222,8 +222,9 @@ protected:
         if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
         auto s = this->scan(id);
         std::string t = fmt::format(
-            "Group {}\nObjects in group: {}\nTriggers targeting it: {}",
-            id, s.members.size(), s.triggers.size()
+            "v3 Group {}\nObjects in group: {}\nTriggers targeting it: {}\nScanned: {}",
+            id, s.members.size(), s.triggers.size(),
+            m_ui->m_editorLayer->m_objects->count()
         );
         int k = 0;
         for (auto& [oid, count] : s.triggerTypes) {
@@ -245,7 +246,9 @@ protected:
         for (auto o : list) arr->addObject(o);
         m_ui->deselectAll();
         m_ui->selectObjects(arr, true);
-        m_info->setString(fmt::format("Selected {} {}.", list.size(), what).c_str());
+        int got = 0;
+        if (auto sel = m_ui->getSelectedObjects()) got = sel->count();
+        m_info->setString(fmt::format("v3: found {} {}\nEditor selected {}", list.size(), what, got).c_str());
     }
 
     void onView(CCObject*) { this->refresh(); }
