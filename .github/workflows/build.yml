@@ -23,9 +23,16 @@ jobs:
         with:
           name: Build Output
           path: ${{ steps.build.outputs.build-output }}
+      - name: Find the .geode file
+        id: find
+        run: |
+          FILE=$(find "$GITHUB_WORKSPACE" -name "*.geode" | head -n 1)
+          echo "Found: $FILE"
+          if [ -z "$FILE" ]; then exit 1; fi
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: Latest build
-          files: ${{ steps.build.outputs.build-output }}
+          files: ${{ steps.find.outputs.file }}
