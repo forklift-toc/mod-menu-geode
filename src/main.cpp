@@ -3,6 +3,7 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/modify/EditorUI.hpp>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -66,6 +67,37 @@ static bool targetsGroup(GameObject* obj, int id) {
     return eff->m_targetGroupID == id;
 }
 
+struct GroupInfo {
+    int objs = 0;
+    std::map<int, int> triggers; // trigger object id -> how many
+};
+
+static bool isRealTrigger(GameObject* obj) {
+    if (!obj || !obj->m_isTrigger) return false;
+    if (isNotTrigger(obj->m_objectID)) return false;
+    return typeinfo_cast<EffectGameObject*>(obj) != nullptr;
+}
+
+// same group id = same colour, like a colour channel swatch
+static ccColor3B groupColor(int id) {
+    float h = std::fmod(id * 47.f, 360.f) / 60.f;
+    float x = 1.f - std::fabs(std::fmod(h, 2.f) - 1.f);
+    float r = 0.f, g = 0.f, b = 0.f;
+    switch (static_cast<int>(h)) {
+        case 0: r = 1.f; g = x; break;
+        case 1: r = x; g = 1.f; break;
+        case 2: g = 1.f; b = x; break;
+        case 3: g = x; b = 1.f; break;
+        case 4: r = x; b = 1.f; break;
+        default: r = 1.f; b = x; break;
+    }
+    return ccc3(
+        static_cast<GLubyte>(70 + r * 160),
+        static_cast<GLubyte>(70 + g * 160),
+        static_cast<GLubyte>(70 + b * 160)
+    );
+}
+
 // ---------------------------------------------------------------
 // The mod menu window: tabs on the left, content on the right.
 // Drag it by the title bar. It does NOT block the editor behind it.
@@ -95,6 +127,11 @@ protected:
     TextInput* m_input = nullptr;
     CCLabelBMFont* m_info = nullptr;
     std::vector<Tab> m_tabs;
+    std::vector<CCNode*> m_rows;
+    std::vector<std::pair<int, GroupInfo>> m_groupList;
+    CCLabelBMFont* m_pageLabel = nullptr;
+    int m_listTab = -1;
+    int m_page = 0;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
 
@@ -102,7 +139,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v3");
+        this->setTitle("Mod Menu v4");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -116,6 +153,7 @@ protected:
         this->addPanel({left + TAB_W + 6.f + contentW / 2, panelY}, {contentW, panelH});
 
         this->buildGroupsTab();
+        this->buildListTab();
         this->selectTab(0);
         return true;
     }
@@ -166,6 +204,8 @@ protected:
             for (auto n : m_tabs[t].nodes) n->setVisible(on);
             m_tabs[t].btn->setColor(on ? ccc3(255, 255, 255) : ccc3(120, 120, 120));
         }
+        for (auto r : m_rows) r->setVisible(false);
+        if (index == m_listTab) this->rebuildList(true);
     }
 
     void onTab(CCObject* sender) {
@@ -173,27 +213,57 @@ protected:
     }
 
     // ---------- the "Groups" tab ----------
+    // x centres for a row of items, gap apart, centred on cx
+    static std::vector<float> rowX(std::vector<float> const& w, float gap, float cx) {
+        float total = gap * (w.size() - 1);
+        for (auto x : w) total += x;
+        std::vector<float> out;
+        float cur = cx - total / 2;
+        for (auto x : w) { out.push_back(cur + x / 2); cur += x + gap; }
+        return out;
+    }
+
+    CCMenuItemSpriteExtra* makeBtn(char const* text, SEL_MenuHandler cb, float scale) {
+        auto spr = ButtonSprite::create(text);
+        spr->setScale(scale);
+        return CCMenuItemSpriteExtra::create(spr, this, cb);
+    }
+
     void buildGroupsTab() {
         int g = this->addTab("Groups");
         auto reg = [&](CCNode* n) { m_tabs[g].nodes.push_back(n); };
+        float cx = 51.f; // centre of the content panel
 
-        m_input = TextInput::create(100.f, "Group ID");
+        // row 1: input + View + Selected
+        m_input = TextInput::create(90.f, "Group ID");
         m_input->setCommonFilter(CommonFilter::Uint);
         m_input->setMaxCharCount(5);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {-50.f, 62.f});
-        reg(m_input);
+        auto view = this->makeBtn("View", menu_selector(ModMenuWindow::onView), 0.5f);
+        auto used = this->makeBtn("Selected", menu_selector(ModMenuWindow::onUseSelected), 0.5f);
+        auto xs = rowX({90.f, view->getScaledContentSize().width, used->getScaledContentSize().width}, 8.f, cx);
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {xs[0], 62.f});
+        m_buttonMenu->addChildAtPosition(view, Anchor::Center, {xs[1], 62.f});
+        m_buttonMenu->addChildAtPosition(used, Anchor::Center, {xs[2], 62.f});
+        reg(m_input); reg(view); reg(used);
 
-        reg(this->addBtn("View", {22.f, 62.f}, menu_selector(ModMenuWindow::onView)));
-        reg(this->addBtn("Selected", {95.f, 62.f}, menu_selector(ModMenuWindow::onUseSelected)));
-
-        m_info = CCLabelBMFont::create("Enter a group ID and tap View.", "chatFont.fnt");
+        m_info = CCLabelBMFont::create("Type a group ID and tap View.\nLeave it empty for the whole level.", "chatFont.fnt");
         m_info->setScale(0.75f);
-        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {51.f, 0.f});
+        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, 0.f});
         reg(m_info);
 
-        reg(this->addBtn("Select Objects", {-25.f, -75.f}, menu_selector(ModMenuWindow::onSelectObjects)));
-        reg(this->addBtn("Select Triggers", {72.f, -75.f}, menu_selector(ModMenuWindow::onSelectTriggers)));
-        reg(this->addBtn("Go To", {150.f, -75.f}, menu_selector(ModMenuWindow::onGoTo)));
+        // bottom row: Select Objects / Select Triggers / Go To
+        auto bo = this->makeBtn("Select Objects", menu_selector(ModMenuWindow::onSelectObjects), 0.5f);
+        auto bt = this->makeBtn("Select Triggers", menu_selector(ModMenuWindow::onSelectTriggers), 0.5f);
+        auto bg = this->makeBtn("Go To", menu_selector(ModMenuWindow::onGoTo), 0.5f);
+        auto bx = rowX({
+            bo->getScaledContentSize().width,
+            bt->getScaledContentSize().width,
+            bg->getScaledContentSize().width
+        }, 10.f, cx);
+        m_buttonMenu->addChildAtPosition(bo, Anchor::Center, {bx[0], -75.f});
+        m_buttonMenu->addChildAtPosition(bt, Anchor::Center, {bx[1], -75.f});
+        m_buttonMenu->addChildAtPosition(bg, Anchor::Center, {bx[2], -75.f});
+        reg(bo); reg(bt); reg(bg);
     }
 
     int getId() {
@@ -201,15 +271,14 @@ protected:
         return s.empty() ? 0 : std::atoi(s.c_str());
     }
 
-    // FIX: group 0 / empty box returns nothing instead of matching
-    // every object that has an empty group slot.
+    // id > 0: that group only. id <= 0 (empty box): the whole level.
     Scan scan(int id) {
         Scan s;
-        if (id <= 0) return s;
+        bool all = id <= 0;
         for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
             if (!obj) continue;
-            if (inGroup(obj, id)) s.members.push_back(obj);
-            if (targetsGroup(obj, id)) {
+            if (all || inGroup(obj, id)) s.members.push_back(obj);
+            if (all ? isRealTrigger(obj) : targetsGroup(obj, id)) {
                 s.triggers.push_back(obj);
                 s.triggerTypes[obj->m_objectID]++;
             }
@@ -219,13 +288,12 @@ protected:
 
     void refresh() {
         int id = this->getId();
-        if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
         auto s = this->scan(id);
-        std::string t = fmt::format(
-            "v3 Group {}\nObjects in group: {}\nTriggers targeting it: {}\nScanned: {}",
-            id, s.members.size(), s.triggers.size(),
-            m_ui->m_editorLayer->m_objects->count()
-        );
+        std::string t = (id > 0)
+            ? fmt::format("Group {}\nObjects in group: {}\nTriggers targeting it: {}",
+                id, s.members.size(), s.triggers.size())
+            : fmt::format("Whole level\nObjects: {}\nTriggers: {}",
+                s.members.size(), s.triggers.size());
         int k = 0;
         for (auto& [oid, count] : s.triggerTypes) {
             t += (k == 0 ? "\n" : (k % 3 == 0 ? ",\n" : ", "));
@@ -233,6 +301,128 @@ protected:
             k++;
         }
         m_info->setString(t.c_str());
+    }
+
+    // ---------- the "Channels" tab: every group in the level ----------
+    static constexpr int ROWS = 5;
+
+    void buildListTab() {
+        m_listTab = this->addTab("Channels");
+        int t = m_listTab;
+        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
+        float cx = 51.f;
+
+        auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
+        auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
+        m_pageLabel = CCLabelBMFont::create("", "bigFont.fnt");
+        m_pageLabel->setScale(0.4f);
+        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, -92.f});
+        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
+        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
+        reg(prev); reg(next); reg(m_pageLabel);
+    }
+
+    void dropRows() {
+        for (auto r : m_rows) r->removeFromParent();
+        m_rows.clear();
+    }
+
+    void collectGroups() {
+        std::map<int, GroupInfo> all;
+        for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
+            if (!obj) continue;
+            if (obj->m_groups) {
+                int n = std::min<int>(obj->m_groupCount, 10);
+                for (int i = 0; i < n; i++) {
+                    int g = (*obj->m_groups)[i];
+                    if (g > 0) all[g].objs++;
+                }
+            }
+            if (isRealTrigger(obj)) {
+                auto eff = typeinfo_cast<EffectGameObject*>(obj);
+                int g = eff->m_targetGroupID;
+                if (g > 0) all[g].triggers[obj->m_objectID]++;
+            }
+        }
+        m_groupList.assign(all.begin(), all.end());
+    }
+
+    void rebuildList(bool reload) {
+        this->dropRows();
+        if (reload) { this->collectGroups(); m_page = 0; }
+        int total = static_cast<int>(m_groupList.size());
+        int pages = std::max(1, (total + ROWS - 1) / ROWS);
+        m_page = std::clamp(m_page, 0, pages - 1);
+        std::string label = total == 0
+            ? std::string("No groups used")
+            : fmt::format("Page {}/{}  ({} groups)", m_page + 1, pages, total);
+        m_pageLabel->setString(label.c_str());
+
+        float cx = 51.f, rowW = 300.f, rowH = 24.f;
+        for (int i = 0; i < ROWS; i++) {
+            int idx = m_page * ROWS + i;
+            if (idx >= total) break;
+            int gid = m_groupList[idx].first;
+            auto const& info = m_groupList[idx].second;
+
+            auto node = CCNode::create();
+            node->setContentSize({rowW, rowH});
+            node->setAnchorPoint({0.5f, 0.5f});
+
+            auto bg = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+            bg->setContentSize({rowW, rowH});
+            bg->setColor({0, 0, 0});
+            bg->setOpacity(110);
+            bg->setPosition({rowW / 2, rowH / 2});
+            node->addChild(bg);
+
+            // colour swatch with the group number, like a colour channel
+            auto sw = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+            sw->setContentSize({46.f, rowH - 4.f});
+            sw->setColor(groupColor(gid));
+            sw->setPosition({27.f, rowH / 2});
+            node->addChild(sw);
+
+            auto num = CCLabelBMFont::create(std::to_string(gid).c_str(), "bigFont.fnt");
+            num->limitLabelWidth(40.f, 0.45f, 0.2f);
+            num->setPosition({27.f, rowH / 2});
+            node->addChild(num);
+
+            auto cnt = CCLabelBMFont::create(fmt::format("{} obj", info.objs).c_str(), "chatFont.fnt");
+            cnt->setAnchorPoint({0.f, 0.5f});
+            cnt->limitLabelWidth(40.f, 0.6f, 0.3f);
+            cnt->setPosition({56.f, rowH / 2});
+            node->addChild(cnt);
+
+            std::string tr;
+            int k = 0;
+            for (auto const& [oid, count] : info.triggers) {
+                if (k++) tr += ", ";
+                tr += fmt::format("{} x{}", triggerName(oid), count);
+            }
+            if (tr.empty()) tr = "no triggers";
+            auto trl = CCLabelBMFont::create(tr.c_str(), "chatFont.fnt");
+            trl->setAnchorPoint({0.f, 0.5f});
+            trl->limitLabelWidth(190.f, 0.6f, 0.3f);
+            trl->setPosition({102.f, rowH / 2});
+            node->addChild(trl);
+
+            auto btn = CCMenuItemSpriteExtra::create(node, this, menu_selector(ModMenuWindow::onRow));
+            btn->setTag(gid);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 62.f - i * 28.f});
+            m_rows.push_back(btn);
+        }
+    }
+
+    void onPrevPage(CCObject*) { m_page--; this->rebuildList(false); }
+    void onNextPage(CCObject*) { m_page++; this->rebuildList(false); }
+
+    // tap a row: jump to the Groups tab with that group loaded
+    void onRow(CCObject* sender) {
+        int gid = static_cast<CCNode*>(sender)->getTag();
+        m_input->setString(std::to_string(gid));
+        this->selectTab(0);
+        this->refresh();
     }
 
 // END PART 1
@@ -255,13 +445,11 @@ protected:
 
     void onSelectObjects(CCObject*) {
         int id = this->getId();
-        if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
         this->selectList(this->scan(id).members, "objects");
     }
 
     void onSelectTriggers(CCObject*) {
         int id = this->getId();
-        if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
         this->selectList(this->scan(id).triggers, "triggers");
     }
 
@@ -288,7 +476,6 @@ protected:
 
     void onGoTo(CCObject*) {
         int id = this->getId();
-        if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
         auto s = this->scan(id);
         auto& list = s.members.empty() ? s.triggers : s.members;
         if (list.empty()) {
@@ -399,9 +586,10 @@ protected:
         if (!CCLayer::init()) return false;
         m_onTap = std::move(onTap);
 
-        auto spr = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
-        spr->setScale(0.75f);
-        auto size = spr->getScaledContentSize();
+        auto spr = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+        spr->setContentSize({40.f, 28.f});
+        spr->setColor({60, 200, 60});
+        auto size = spr->getContentSize();
         this->setContentSize(size);
         this->ignoreAnchorPointForPosition(false);
         this->setAnchorPoint({0.5f, 0.5f});
