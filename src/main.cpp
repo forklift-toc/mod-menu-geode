@@ -113,10 +113,18 @@ static bool g_trajOn = false;
 static int g_trajLen = 90;
 static PlayerObject* g_fakePlayer = nullptr;
 static bool g_fakeDead = false;
+static int g_trajTps = 240;      // physics ticks per second the line is simulated at
+static bool g_trajAuto = true;   // follow speed triggers (time warp)
+
+static std::string lenText() {
+    return fmt::format("Length: {} ({:.1f}s)", g_trajLen, g_trajLen / static_cast<float>(g_trajTps));
+}
 
 $on_mod(Loaded) {
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
-    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 90), 30, 300);
+    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 90), 30, 1200);
+    g_trajTps = std::clamp(Mod::get()->getSavedValue<int>("traj-tps", 240), 30, 1000);
+    g_trajAuto = Mod::get()->getSavedValue<bool>("traj-auto", true);
 }
 
 // ---------------------------------------------------------------
@@ -157,6 +165,8 @@ protected:
     int m_page = 0;
     ButtonSprite* m_trajSpr = nullptr;
     CCLabelBMFont* m_trajLenLbl = nullptr;
+    CCLabelBMFont* m_trajTpsLbl = nullptr;
+    ButtonSprite* m_autoSpr = nullptr;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
 
@@ -477,26 +487,43 @@ protected:
         m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
         m_trajSpr->setScale(0.6f);
         auto tog = CCMenuItemSpriteExtra::create(m_trajSpr, this, menu_selector(ModMenuWindow::onTrajToggle));
-        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 52.f});
+        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
         reg(tog);
 
+        m_autoSpr = ButtonSprite::create(g_trajAuto ? "Match game: ON" : "Match game: OFF");
+        m_autoSpr->setScale(0.5f);
+        auto aut = CCMenuItemSpriteExtra::create(m_autoSpr, this, menu_selector(ModMenuWindow::onAutoToggle));
+        m_buttonMenu->addChildAtPosition(aut, Anchor::Center, {cx, 38.f});
+        reg(aut);
+
         auto note = CCLabelBMFont::create(
-            "Green: if you keep holding\nRed: if you let go\n(levels only, experimental)", "chatFont.fnt"
+            "Green: keep holding  Red: let go\nMatch game follows speed triggers.\nSet TPS to your physics TPS.", "chatFont.fnt"
         );
-        note->setScale(0.7f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 8.f});
+        note->setScale(0.6f);
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
         reg(note);
 
         auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        minus->setTag(-15);
+        minus->setTag(-30);
         auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        plus->setTag(15);
-        m_trajLenLbl = CCLabelBMFont::create(fmt::format("Length: {}", g_trajLen).c_str(), "chatFont.fnt");
+        plus->setTag(30);
+        m_trajLenLbl = CCLabelBMFont::create(lenText().c_str(), "chatFont.fnt");
         m_trajLenLbl->setScale(0.8f);
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 75.f, -45.f});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 75.f, -45.f});
-        m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -45.f});
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 75.f, -38.f});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 75.f, -38.f});
+        m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -38.f});
         reg(minus); reg(plus); reg(m_trajLenLbl);
+
+        auto tminus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajTps), 0.6f);
+        tminus->setTag(-30);
+        auto tplus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajTps), 0.6f);
+        tplus->setTag(30);
+        m_trajTpsLbl = CCLabelBMFont::create(fmt::format("TPS: {}", g_trajTps).c_str(), "chatFont.fnt");
+        m_trajTpsLbl->setScale(0.8f);
+        m_buttonMenu->addChildAtPosition(tminus, Anchor::Center, {cx - 75.f, -68.f});
+        m_buttonMenu->addChildAtPosition(tplus, Anchor::Center, {cx + 75.f, -68.f});
+        m_mainLayer->addChildAtPosition(m_trajTpsLbl, Anchor::Center, {cx, -68.f});
+        reg(tminus); reg(tplus); reg(m_trajTpsLbl);
     }
 
     void onTrajToggle(CCObject*) {
@@ -507,9 +534,23 @@ protected:
 
     void onTrajLen(CCObject* sender) {
         int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajLen = std::clamp(g_trajLen + d, 30, 300);
+        g_trajLen = std::clamp(g_trajLen + d, 30, 1200);
         Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
-        m_trajLenLbl->setString(fmt::format("Length: {}", g_trajLen).c_str());
+        m_trajLenLbl->setString(lenText().c_str());
+    }
+
+    void onTrajTps(CCObject* sender) {
+        int d = static_cast<CCNode*>(sender)->getTag();
+        g_trajTps = std::clamp(g_trajTps + d, 30, 1000);
+        Mod::get()->setSavedValue<int>("traj-tps", g_trajTps);
+        m_trajTpsLbl->setString(fmt::format("TPS: {}", g_trajTps).c_str());
+        m_trajLenLbl->setString(lenText().c_str());
+    }
+
+    void onAutoToggle(CCObject*) {
+        g_trajAuto = !g_trajAuto;
+        Mod::get()->setSavedValue<bool>("traj-auto", g_trajAuto);
+        m_autoSpr->setString(g_trajAuto ? "Match game: ON" : "Match game: OFF");
     }
 
     void selectList(std::vector<GameObject*> const& list, char const* what) {
@@ -921,7 +962,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (hold) fake->pushButton(PlayerButton::Jump);
         else fake->releaseButton(PlayerButton::Jump);
 
-        float step = 1.f / 240.f;
+        // one physics tick = 1/TPS seconds. Speed triggers (time warp)
+        // stretch each tick, so follow that when "Match game" is on.
+        float warp = 1.f;
+        if (g_trajAuto && m_gameState.m_timeWarp > 0.f) warp = m_gameState.m_timeWarp;
+        float step = (1.f / static_cast<float>(g_trajTps)) * warp;
         pts.push_back(fake->getPosition());
         for (int i = 0; i < g_trajLen && !g_fakeDead; i++) {
             fake->update(step);
@@ -954,8 +999,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_fields->draw->clear();
             return;
         }
-        // only recalculate every other frame to keep it light
-        if ((m_fields->tick++ % 2) != 0) return;
+        // long lines cost more, so recalculate less often for them
+        int every = g_trajLen > 400 ? 3 : 2;
+        if ((m_fields->tick++ % every) != 0) return;
 
         m_fields->draw->clear();
         bool d1 = false, d2 = false;
