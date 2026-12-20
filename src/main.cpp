@@ -102,7 +102,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu");
+        this->setTitle("Mod Menu v3");
 
         // no dark overlay behind the window
         this->setOpacity(0);
