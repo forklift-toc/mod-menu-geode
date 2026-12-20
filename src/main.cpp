@@ -1,7 +1,10 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/Notification.hpp>
 #include <Geode/modify/EditorUI.hpp>
+#include <Geode/modify/PlayLayer.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -98,6 +101,17 @@ static ccColor3B groupColor(int id) {
     );
 }
 
+// trajectory settings, shared by the menu and the PlayLayer hook
+static bool g_trajOn = false;
+static int g_trajLen = 90;
+static PlayerObject* g_fakePlayer = nullptr;
+static bool g_fakeDead = false;
+
+$on_mod(Loaded) {
+    g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
+    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 90), 30, 300);
+}
+
 // ---------------------------------------------------------------
 // The mod menu window: tabs on the left, content on the right.
 // Drag it by the title bar. It does NOT block the editor behind it.
@@ -132,6 +146,8 @@ protected:
     CCLabelBMFont* m_pageLabel = nullptr;
     int m_listTab = -1;
     int m_page = 0;
+    ButtonSprite* m_trajSpr = nullptr;
+    CCLabelBMFont* m_trajLenLbl = nullptr;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
 
@@ -139,7 +155,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v4");
+        this->setTitle("Mod Menu v6");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -154,6 +170,7 @@ protected:
 
         this->buildGroupsTab();
         this->buildListTab();
+        this->buildTrajTab();
         this->selectTab(0);
         return true;
     }
@@ -425,6 +442,50 @@ protected:
         this->refresh();
     }
 
+    // ---------- the "Trajectory" tab ----------
+    void buildTrajTab() {
+        int t = this->addTab("Trajectory");
+        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
+        float cx = 51.f;
+
+        m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
+        m_trajSpr->setScale(0.6f);
+        auto tog = CCMenuItemSpriteExtra::create(m_trajSpr, this, menu_selector(ModMenuWindow::onTrajToggle));
+        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 52.f});
+        reg(tog);
+
+        auto note = CCLabelBMFont::create(
+            "Green: if you keep holding\nRed: if you let go\n(levels only, experimental)", "chatFont.fnt"
+        );
+        note->setScale(0.7f);
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 8.f});
+        reg(note);
+
+        auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
+        minus->setTag(-15);
+        auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
+        plus->setTag(15);
+        m_trajLenLbl = CCLabelBMFont::create(fmt::format("Length: {}", g_trajLen).c_str(), "chatFont.fnt");
+        m_trajLenLbl->setScale(0.8f);
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 75.f, -45.f});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 75.f, -45.f});
+        m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -45.f});
+        reg(minus); reg(plus); reg(m_trajLenLbl);
+    }
+
+    void onTrajToggle(CCObject*) {
+        g_trajOn = !g_trajOn;
+        Mod::get()->setSavedValue<bool>("traj-on", g_trajOn);
+        m_trajSpr->setString(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
+    }
+
+    void onTrajLen(CCObject* sender) {
+        int d = static_cast<CCNode*>(sender)->getTag();
+        g_trajLen = std::clamp(g_trajLen + d, 30, 300);
+        Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
+        m_trajLenLbl->setString(fmt::format("Length: {}", g_trajLen).c_str());
+    }
+
 // END PART 1
 
     void selectList(std::vector<GameObject*> const& list, char const* what) {
@@ -441,7 +502,26 @@ protected:
         m_info->setString(fmt::format("v3: found {} {}\nEditor selected {}", list.size(), what, got).c_str());
     }
 
-    void onView(CCObject*) { this->refresh(); }
+    // View = select the group, jump to it and close the menu
+    void onView(CCObject*) {
+        int id = this->getId();
+        auto s = this->scan(id);
+        auto& list = s.members.empty() ? s.triggers : s.members;
+        if (list.empty()) {
+            m_info->setString("Nothing in that group.");
+            return;
+        }
+        auto arr = CCArray::create();
+        for (auto o : list) arr->addObject(o);
+        m_ui->deselectAll();
+        m_ui->selectObjects(arr, true);
+        this->focusOn(list);
+        std::string msg = (id > 0)
+            ? fmt::format("Group {}: {} objects, {} triggers", id, s.members.size(), s.triggers.size())
+            : fmt::format("Whole level: {} objects, {} triggers", s.members.size(), s.triggers.size());
+        Notification::create(msg, NotificationIcon::Success, 1.5f)->show();
+        this->closeWindow();
+    }
 
     void onSelectObjects(CCObject*) {
         int id = this->getId();
@@ -455,33 +535,41 @@ protected:
 
     // fills the box with the lowest group id of whatever is selected
     void onUseSelected(CCObject*) {
-        int startId = 0;
+        std::vector<GameObject*> picked;
         if (auto sel = m_ui->getSelectedObjects()) {
-            for (auto obj : CCArrayExt<GameObject*>(sel)) {
-                if (!obj->m_groups) continue;
+            for (auto obj : CCArrayExt<GameObject*>(sel)) picked.push_back(obj);
+        }
+        if (picked.empty() && m_ui->m_selectedObject) picked.push_back(m_ui->m_selectedObject);
+
+        // a selected trigger gives the group it targets (lowest one),
+        // anything else gives the lowest group it is in
+        int trigId = 0, groupId = 0;
+        for (auto obj : picked) {
+            if (!obj) continue;
+            if (isRealTrigger(obj)) {
+                auto eff = typeinfo_cast<EffectGameObject*>(obj);
+                int g = eff->m_targetGroupID;
+                if (g > 0 && (trigId == 0 || g < trigId)) trigId = g;
+            }
+            if (obj->m_groups) {
                 int n = std::min<int>(obj->m_groupCount, 10);
                 for (int i = 0; i < n; i++) {
                     int g = (*obj->m_groups)[i];
-                    if (g > 0 && (startId == 0 || g < startId)) startId = g;
+                    if (g > 0 && (groupId == 0 || g < groupId)) groupId = g;
                 }
             }
         }
+        int startId = trigId > 0 ? trigId : groupId;
         if (startId <= 0) {
-            m_info->setString("Select an object that\nhas a group first.");
+            m_info->setString("Select an object or trigger\nthat has a group first.");
             return;
         }
         m_input->setString(std::to_string(startId));
         this->refresh();
     }
 
-    void onGoTo(CCObject*) {
-        int id = this->getId();
-        auto s = this->scan(id);
-        auto& list = s.members.empty() ? s.triggers : s.members;
-        if (list.empty()) {
-            m_info->setString("Nothing in that group.");
-            return;
-        }
+    // zoom + scroll the editor so everything in the list is on screen
+    void focusOn(std::vector<GameObject*> const& list) {
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
         for (auto o : list) {
             auto p = o->getPosition();
@@ -498,6 +586,16 @@ protected:
             win.width / 2 - (minX + maxX) / 2 * zoom,
             win.height / 2 - (minY + maxY) / 2 * zoom
         });
+    }
+
+    void onGoTo(CCObject*) {
+        auto s = this->scan(this->getId());
+        auto& list = s.members.empty() ? s.triggers : s.members;
+        if (list.empty()) {
+            m_info->setString("Nothing in that group.");
+            return;
+        }
+        this->focusOn(list);
     }
 
     // ---------- dragging the window ----------
@@ -695,6 +793,107 @@ class $modify(GroupViewerUI, EditorUI) {
             this->addChild(icon, 100);
         }
         return true;
+    }
+};
+
+// ---------------------------------------------------------------
+// Trajectory: copy the real player into a hidden "fake" player, run
+// the game's own movement + collision code forward on the copy, and
+// draw where it ends up. Two paths: holding and not holding.
+// ---------------------------------------------------------------
+class $modify(TrajectoryPlayLayer, PlayLayer) {
+    struct Fields {
+        Ref<PlayerObject> fake;
+        Ref<PlayerCheckpoint> cp;
+        Ref<CCDrawNode> draw;
+        int tick = 0;
+        ~Fields() {
+            if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
+        }
+    };
+
+    // the fake player must never really die
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        if (g_fakePlayer && player == g_fakePlayer) {
+            g_fakeDead = true;
+            return;
+        }
+        PlayLayer::destroyPlayer(player, obj);
+    }
+
+    bool trajReady() {
+        if (!m_player1 || !m_objectLayer) return false;
+        if (!m_fields->draw) {
+            auto d = CCDrawNode::create();
+            m_objectLayer->addChild(d, 1000);
+            m_fields->draw = d;
+        }
+        if (!m_fields->fake) {
+            auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
+            if (!p) return false;
+            p->setVisible(false);
+            m_objectLayer->addChild(p);
+            m_fields->fake = p;
+            g_fakePlayer = p;
+        }
+        if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
+        return m_fields->fake && m_fields->cp && m_fields->draw;
+    }
+
+    std::vector<CCPoint> trajSim(bool hold, bool& died) {
+        std::vector<CCPoint> pts;
+        auto fake = m_fields->fake.data();
+        auto cp = m_fields->cp.data();
+        g_fakeDead = false;
+
+        m_player1->saveToCheckpoint(cp);
+        fake->loadFromCheckpoint(cp);
+        fake->setVisible(false);
+        if (hold) fake->pushButton(PlayerButton::Jump);
+        else fake->releaseButton(PlayerButton::Jump);
+
+        float step = 1.f / 240.f;
+        pts.push_back(fake->getPosition());
+        for (int i = 0; i < g_trajLen && !g_fakeDead; i++) {
+            fake->update(step);
+            this->checkCollisions(fake, step, false);
+            pts.push_back(fake->getPosition());
+        }
+        died = g_fakeDead;
+        g_fakeDead = false;
+        return pts;
+    }
+
+    void trajDraw(std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
+        auto d = m_fields->draw.data();
+        for (size_t i = 1; i < pts.size(); i++) {
+            d->drawSegment(pts[i - 1], pts[i], 0.8f, col);
+        }
+        if (died && !pts.empty()) {
+            d->drawDot(pts.back(), 3.f, ccc4f(1.f, 0.f, 0.f, 1.f));
+        }
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (!g_trajOn) {
+            if (m_fields->draw) m_fields->draw->clear();
+            return;
+        }
+        if (!this->trajReady()) return;
+        if (m_player1->m_isDead) {
+            m_fields->draw->clear();
+            return;
+        }
+        // only recalculate every other frame to keep it light
+        if ((m_fields->tick++ % 2) != 0) return;
+
+        m_fields->draw->clear();
+        bool d1 = false, d2 = false;
+        auto hold = this->trajSim(true, d1);
+        auto rel = this->trajSim(false, d2);
+        this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
+        this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
 };
 
