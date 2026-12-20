@@ -1,6 +1,11 @@
 {
 	"geode": "6.0.0",
-	"gd": "*",
+	"gd": {
+	"win": "*",
+	"android": "*",
+	"mac": "*",
+	"ios": "*"
+}, 
 	"version": "v1.0.0",
 	"id": "forklift.qol",
 	"name": "Forklift QoL",
