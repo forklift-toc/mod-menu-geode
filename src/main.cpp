@@ -7,6 +7,7 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
@@ -117,13 +118,13 @@ static int g_trajTps = 240;      // physics ticks per second the line is simulat
 static bool g_trajAuto = true;   // follow speed triggers (time warp)
 
 static std::string lenText() {
-    return fmt::format("Length: {} ({:.1f}s)", g_trajLen, g_trajLen / static_cast<float>(g_trajTps));
+    return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / static_cast<float>(g_trajTps));
 }
 
 $on_mod(Loaded) {
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
-    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 90), 30, 1200);
-    g_trajTps = std::clamp(Mod::get()->getSavedValue<int>("traj-tps", 240), 30, 1000);
+    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
+    g_trajTps = std::clamp(Mod::get()->getSavedValue<int>("traj-tps", 240), 60, 1000);
     g_trajAuto = Mod::get()->getSavedValue<bool>("traj-auto", true);
 }
 
@@ -497,7 +498,7 @@ protected:
         reg(aut);
 
         auto note = CCLabelBMFont::create(
-            "Green: keep holding  Red: let go\nMatch game follows speed triggers.\nSet TPS to your physics TPS.", "chatFont.fnt"
+            "Green: keep holding  Red: let go\nLine stops at the screen edge.\nSet TPS to your physics TPS.", "chatFont.fnt"
         );
         note->setScale(0.6f);
         m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
@@ -541,7 +542,7 @@ protected:
 
     void onTrajTps(CCObject* sender) {
         int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajTps = std::clamp(g_trajTps + d, 30, 1000);
+        g_trajTps = std::clamp(g_trajTps + d, 60, 1000);
         Mod::get()->setSavedValue<int>("traj-tps", g_trajTps);
         m_trajTpsLbl->setString(fmt::format("TPS: {}", g_trajTps).c_str());
         m_trajLenLbl->setString(lenText().c_str());
@@ -917,6 +918,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         Ref<PlayerCheckpoint> cp;
         Ref<CCDrawNode> draw;
         int tick = 0;
+        double nextAt = 0.0; // earliest time for the next recalculation
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -968,7 +970,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (g_trajAuto && m_gameState.m_timeWarp > 0.f) warp = m_gameState.m_timeWarp;
         float step = (1.f / static_cast<float>(g_trajTps)) * warp;
         pts.push_back(fake->getPosition());
-        for (int i = 0; i < g_trajLen && !g_fakeDead; i++) {
+        // stop once the line has reached the far edge of the screen
+        float scale = std::max(0.2f, m_objectLayer->getScale());
+        float limitX = m_player1->getPositionX() + CCDirector::get()->getWinSize().width / scale;
+        for (int i = 0; i < g_trajLen && !g_fakeDead && fake->getPositionX() < limitX; i++) {
             fake->update(step);
             this->checkCollisions(fake, step, false);
             pts.push_back(fake->getPosition());
@@ -980,10 +985,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void trajDraw(std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
         auto d = m_fields->draw.data();
-        for (size_t i = 1; i < pts.size(); i++) {
-            d->drawSegment(pts[i - 1], pts[i], 0.8f, col);
+        if (pts.size() < 2) return;
+        // draw at most ~220 segments, long lines don't need every point
+        size_t stride = std::max<size_t>(1, pts.size() / 220);
+        size_t prev = 0;
+        for (size_t i = stride; i < pts.size(); i += stride) {
+            d->drawSegment(pts[prev], pts[i], 0.8f, col);
+            prev = i;
         }
-        if (died && !pts.empty()) {
+        if (prev + 1 < pts.size()) d->drawSegment(pts[prev], pts.back(), 0.8f, col);
+        if (died) {
             d->drawDot(pts.back(), 3.f, ccc4f(1.f, 0.f, 0.f, 1.f));
         }
     }
@@ -999,9 +1010,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_fields->draw->clear();
             return;
         }
-        // long lines cost more, so recalculate less often for them
-        int every = g_trajLen > 400 ? 3 : 2;
-        if ((m_fields->tick++ % every) != 0) return;
+        // the old line stays valid between updates (it lives in level space),
+        // so only recalculate when enough time has passed. A slow
+        // calculation automatically means fewer of them.
+        using clk = std::chrono::steady_clock;
+        double now = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
+        if (now < m_fields->nextAt) return;
 
         m_fields->draw->clear();
         bool d1 = false, d2 = false;
@@ -1009,5 +1023,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto rel = this->trajSim(false, d2);
         this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
         this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+
+        double done = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
+        m_fields->nextAt = done + std::max((done - now) * 6.0, 1.0 / 40.0);
     }
 };
