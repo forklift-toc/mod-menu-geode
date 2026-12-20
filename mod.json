@@ -6,7 +6,7 @@
 	"mac": "*",
 	"ios": "*"
 }, 
-	"version": "v1.0.1",
+	"version": "v1.0.2",
 	"id": "forklift.qol",
 	"name": "Forklift QoL",
 	"developer": "Forklift",
