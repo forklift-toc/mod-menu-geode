@@ -1,12 +1,10 @@
-
 #include <Geode/Geode.hpp>
+
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
-#include <Geode/ui/Notification.hpp>
-#include <Geode/modify/EditorUI.hpp>
-#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -49,72 +47,15 @@ static bool isNotTrigger(int id) {
     }
 }
 
-// FIX: only look at the slots that are really used (m_groupCount),
-// old code also read stale/empty slots.
-static bool inGroup(GameObject* obj, int id) {
-    if (id <= 0 || !obj || !obj->m_groups) return false;
-    int n = std::min<int>(obj->m_groupCount, 10);
-    for (int i = 0; i < n; i++) {
-        if ((*obj->m_groups)[i] == id) return true;
-    }
-    return false;
-}
-
-// FIX: must be a real trigger object AND actually target this group
-static bool targetsGroup(GameObject* obj, int id) {
-    if (id <= 0 || !obj) return false;
-    if (!obj->m_isTrigger) return false;
-    if (isNotTrigger(obj->m_objectID)) return false;
-    auto eff = typeinfo_cast<EffectGameObject*>(obj);
-    if (!eff) return false;
-    return eff->m_targetGroupID == id;
-}
-
-struct GroupInfo {
-    int objs = 0;
-    std::map<int, int> triggers; // trigger object id -> how many
-};
-
-static bool isRealTrigger(GameObject* obj) {
-    if (!obj || !obj->m_isTrigger) return false;
-    if (isNotTrigger(obj->m_objectID)) return false;
-    return typeinfo_cast<EffectGameObject*>(obj) != nullptr;
-}
-
-// same group id = same colour, like a colour channel swatch
-static ccColor3B groupColor(int id) {
-    float h = std::fmod(id * 47.f, 360.f) / 60.f;
-    float x = 1.f - std::fabs(std::fmod(h, 2.f) - 1.f);
-    float r = 0.f, g = 0.f, b = 0.f;
-    switch (static_cast<int>(h)) {
-        case 0: r = 1.f; g = x; break;
-        case 1: r = x; g = 1.f; break;
-        case 2: g = 1.f; b = x; break;
-        case 3: g = x; b = 1.f; break;
-        case 4: r = x; b = 1.f; break;
-        default: r = 1.f; b = x; break;
-    }
-    return ccc3(
-        static_cast<GLubyte>(70 + r * 160),
-        static_cast<GLubyte>(70 + g * 160),
-        static_cast<GLubyte>(70 + b * 160)
-    );
-}
-
-// trajectory settings, shared by the menu and the PlayLayer hook
-static bool g_trajOn = false;
-static int g_trajLen = 90;
-static PlayerObject* g_fakePlayer = nullptr;
-static bool g_fakeDead = false;
-
-$on_mod(Loaded) {
-    g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
-    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 90), 30, 300);
+// the editor only exists sometimes now, so always look it up fresh
+static EditorUI* currentEditorUI() {
+    auto lel = LevelEditorLayer::get();
+    return lel ? lel->m_editorUI : nullptr;
 }
 
 // ---------------------------------------------------------------
 // The mod menu window: tabs on the left, content on the right.
-// Drag it by the title bar. It does NOT block the editor behind it.
+// Drag it by the title bar. It does NOT block anything behind it.
 // ---------------------------------------------------------------
 class ModMenuWindow : public Popup {
 public:
@@ -137,26 +78,17 @@ protected:
         std::map<int, int> triggerTypes;
     };
 
-    EditorUI* m_ui = nullptr;
     TextInput* m_input = nullptr;
     CCLabelBMFont* m_info = nullptr;
     std::vector<Tab> m_tabs;
-    std::vector<CCNode*> m_rows;
-    std::vector<std::pair<int, GroupInfo>> m_groupList;
-    CCLabelBMFont* m_pageLabel = nullptr;
-    int m_listTab = -1;
-    int m_page = 0;
-    ButtonSprite* m_trajSpr = nullptr;
-    CCLabelBMFont* m_trajLenLbl = nullptr;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
 
-    bool init(EditorUI* ui) {
+    bool init() {
         if (!Popup::init(W, H)) return false;
-        m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v6");
 
+        this->setTitle("Mod Menu");
         // no dark overlay behind the window
         this->setOpacity(0);
         this->scheduleUpdate();
@@ -169,8 +101,6 @@ protected:
         this->addPanel({left + TAB_W + 6.f + contentW / 2, panelY}, {contentW, panelH});
 
         this->buildGroupsTab();
-        this->buildListTab();
-        this->buildTrajTab();
         this->selectTab(0);
         return true;
     }
@@ -221,8 +151,6 @@ protected:
             for (auto n : m_tabs[t].nodes) n->setVisible(on);
             m_tabs[t].btn->setColor(on ? ccc3(255, 255, 255) : ccc3(120, 120, 120));
         }
-        for (auto r : m_rows) r->setVisible(false);
-        if (index == m_listTab) this->rebuildList(true);
     }
 
     void onTab(CCObject* sender) {
@@ -230,57 +158,27 @@ protected:
     }
 
     // ---------- the "Groups" tab ----------
-    // x centres for a row of items, gap apart, centred on cx
-    static std::vector<float> rowX(std::vector<float> const& w, float gap, float cx) {
-        float total = gap * (w.size() - 1);
-        for (auto x : w) total += x;
-        std::vector<float> out;
-        float cur = cx - total / 2;
-        for (auto x : w) { out.push_back(cur + x / 2); cur += x + gap; }
-        return out;
-    }
-
-    CCMenuItemSpriteExtra* makeBtn(char const* text, SEL_MenuHandler cb, float scale) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(scale);
-        return CCMenuItemSpriteExtra::create(spr, this, cb);
-    }
-
     void buildGroupsTab() {
         int g = this->addTab("Groups");
         auto reg = [&](CCNode* n) { m_tabs[g].nodes.push_back(n); };
-        float cx = 51.f; // centre of the content panel
 
-        // row 1: input + View + Selected
-        m_input = TextInput::create(90.f, "Group ID");
+        m_input = TextInput::create(100.f, "Group ID");
         m_input->setCommonFilter(CommonFilter::Uint);
         m_input->setMaxCharCount(5);
-        auto view = this->makeBtn("View", menu_selector(ModMenuWindow::onView), 0.5f);
-        auto used = this->makeBtn("Selected", menu_selector(ModMenuWindow::onUseSelected), 0.5f);
-        auto xs = rowX({90.f, view->getScaledContentSize().width, used->getScaledContentSize().width}, 8.f, cx);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {xs[0], 62.f});
-        m_buttonMenu->addChildAtPosition(view, Anchor::Center, {xs[1], 62.f});
-        m_buttonMenu->addChildAtPosition(used, Anchor::Center, {xs[2], 62.f});
-        reg(m_input); reg(view); reg(used);
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {-50.f, 62.f});
+        reg(m_input);
 
-        m_info = CCLabelBMFont::create("Type a group ID and tap View.\nLeave it empty for the whole level.", "chatFont.fnt");
+        reg(this->addBtn("View", {22.f, 62.f}, menu_selector(ModMenuWindow::onView)));
+        reg(this->addBtn("Selected", {95.f, 62.f}, menu_selector(ModMenuWindow::onUseSelected)));
+
+        m_info = CCLabelBMFont::create("Enter a group ID and tap View.", "chatFont.fnt");
         m_info->setScale(0.75f);
-        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, 0.f});
+        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {51.f, 0.f});
         reg(m_info);
 
-        // bottom row: Select Objects / Select Triggers / Go To
-        auto bo = this->makeBtn("Select Objects", menu_selector(ModMenuWindow::onSelectObjects), 0.5f);
-        auto bt = this->makeBtn("Select Triggers", menu_selector(ModMenuWindow::onSelectTriggers), 0.5f);
-        auto bg = this->makeBtn("Go To", menu_selector(ModMenuWindow::onGoTo), 0.5f);
-        auto bx = rowX({
-            bo->getScaledContentSize().width,
-            bt->getScaledContentSize().width,
-            bg->getScaledContentSize().width
-        }, 10.f, cx);
-        m_buttonMenu->addChildAtPosition(bo, Anchor::Center, {bx[0], -75.f});
-        m_buttonMenu->addChildAtPosition(bt, Anchor::Center, {bx[1], -75.f});
-        m_buttonMenu->addChildAtPosition(bg, Anchor::Center, {bx[2], -75.f});
-        reg(bo); reg(bt); reg(bg);
+        reg(this->addBtn("Select Objects", {-25.f, -75.f}, menu_selector(ModMenuWindow::onSelectObjects)));
+        reg(this->addBtn("Select Triggers", {72.f, -75.f}, menu_selector(ModMenuWindow::onSelectTriggers)));
+        reg(this->addBtn("Go To", {150.f, -75.f}, menu_selector(ModMenuWindow::onGoTo)));
     }
 
     int getId() {
@@ -288,29 +186,43 @@ protected:
         return s.empty() ? 0 : std::atoi(s.c_str());
     }
 
-    // id > 0: that group only. id <= 0 (empty box): the whole level.
-    Scan scan(int id) {
+    // returns the editor, or tells the user they need to be in one
+    EditorUI* needEditor() {
+        auto ui = currentEditorUI();
+        if (!ui) m_info->setString("Open the level editor\nto use group tools.");
+        return ui;
+    }
+
+    Scan scan(EditorUI* ui, int id) {
         Scan s;
-        bool all = id <= 0;
-        for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
-            if (!obj) continue;
-            if (all || inGroup(obj, id)) s.members.push_back(obj);
-            if (all ? isRealTrigger(obj) : targetsGroup(obj, id)) {
-                s.triggers.push_back(obj);
-                s.triggerTypes[obj->m_objectID]++;
+        for (auto obj : CCArrayExt<GameObject*>(ui->m_editorLayer->m_objects)) {
+            if (obj->m_groups) {
+                for (int i = 0; i < 10; i++) {
+                    if ((*obj->m_groups)[i] == id) { s.members.push_back(obj); break; }
+                }
+            }
+            if (auto eff = typeinfo_cast<EffectGameObject*>(obj)) {
+                if (eff->m_targetGroupID == id && !isNotTrigger(obj->m_objectID)) {
+                    s.triggers.push_back(obj);
+                    s.triggerTypes[obj->m_objectID]++;
+                }
             }
         }
         return s;
     }
 
     void refresh() {
+        auto ui = this->needEditor();
+        if (!ui) return;
+
         int id = this->getId();
-        auto s = this->scan(id);
-        std::string t = (id > 0)
-            ? fmt::format("Group {}\nObjects in group: {}\nTriggers targeting it: {}",
-                id, s.members.size(), s.triggers.size())
-            : fmt::format("Whole level\nObjects: {}\nTriggers: {}",
-                s.members.size(), s.triggers.size());
+        if (id <= 0) { m_info->setString("Enter a group ID first."); return; }
+
+        auto s = this->scan(ui, id);
+        std::string t = fmt::format(
+            "Group {}\nObjects in group: {}\nTriggers targeting it: {}",
+            id, s.members.size(), s.triggers.size()
+        );
         int k = 0;
         for (auto& [oid, count] : s.triggerTypes) {
             t += (k == 0 ? "\n" : (k % 3 == 0 ? ",\n" : ", "));
@@ -320,256 +232,62 @@ protected:
         m_info->setString(t.c_str());
     }
 
-    // ---------- the "Channels" tab: every group in the level ----------
-    static constexpr int ROWS = 5;
-
-    void buildListTab() {
-        m_listTab = this->addTab("Channels");
-        int t = m_listTab;
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
-
-        auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
-        auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
-        m_pageLabel = CCLabelBMFont::create("", "bigFont.fnt");
-        m_pageLabel->setScale(0.4f);
-        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, -92.f});
-        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
-        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
-        reg(prev); reg(next); reg(m_pageLabel);
-    }
-
-    void dropRows() {
-        for (auto r : m_rows) r->removeFromParent();
-        m_rows.clear();
-    }
-
-    void collectGroups() {
-        std::map<int, GroupInfo> all;
-        for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
-            if (!obj) continue;
-            if (obj->m_groups) {
-                int n = std::min<int>(obj->m_groupCount, 10);
-                for (int i = 0; i < n; i++) {
-                    int g = (*obj->m_groups)[i];
-                    if (g > 0) all[g].objs++;
-                }
-            }
-            if (isRealTrigger(obj)) {
-                auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = eff->m_targetGroupID;
-                if (g > 0) all[g].triggers[obj->m_objectID]++;
-            }
-        }
-        m_groupList.assign(all.begin(), all.end());
-    }
-
-    void rebuildList(bool reload) {
-        this->dropRows();
-        if (reload) { this->collectGroups(); m_page = 0; }
-        int total = static_cast<int>(m_groupList.size());
-        int pages = std::max(1, (total + ROWS - 1) / ROWS);
-        m_page = std::clamp(m_page, 0, pages - 1);
-        std::string label = total == 0
-            ? std::string("No groups used")
-            : fmt::format("Page {}/{}  ({} groups)", m_page + 1, pages, total);
-        m_pageLabel->setString(label.c_str());
-
-        float cx = 51.f, rowW = 300.f, rowH = 24.f;
-        for (int i = 0; i < ROWS; i++) {
-            int idx = m_page * ROWS + i;
-            if (idx >= total) break;
-            int gid = m_groupList[idx].first;
-            auto const& info = m_groupList[idx].second;
-
-            auto node = CCNode::create();
-            node->setContentSize({rowW, rowH});
-            node->setAnchorPoint({0.5f, 0.5f});
-
-            auto bg = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-            bg->setContentSize({rowW, rowH});
-            bg->setColor({0, 0, 0});
-            bg->setOpacity(110);
-            bg->setPosition({rowW / 2, rowH / 2});
-            node->addChild(bg);
-
-            // colour swatch with the group number, like a colour channel
-            auto sw = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-            sw->setContentSize({46.f, rowH - 4.f});
-            sw->setColor(groupColor(gid));
-            sw->setPosition({27.f, rowH / 2});
-            node->addChild(sw);
-
-            auto num = CCLabelBMFont::create(std::to_string(gid).c_str(), "bigFont.fnt");
-            num->limitLabelWidth(40.f, 0.45f, 0.2f);
-            num->setPosition({27.f, rowH / 2});
-            node->addChild(num);
-
-            auto cnt = CCLabelBMFont::create(fmt::format("{} obj", info.objs).c_str(), "chatFont.fnt");
-            cnt->setAnchorPoint({0.f, 0.5f});
-            cnt->limitLabelWidth(40.f, 0.6f, 0.3f);
-            cnt->setPosition({56.f, rowH / 2});
-            node->addChild(cnt);
-
-            std::string tr;
-            int k = 0;
-            for (auto const& [oid, count] : info.triggers) {
-                if (k++) tr += ", ";
-                tr += fmt::format("{} x{}", triggerName(oid), count);
-            }
-            if (tr.empty()) tr = "no triggers";
-            auto trl = CCLabelBMFont::create(tr.c_str(), "chatFont.fnt");
-            trl->setAnchorPoint({0.f, 0.5f});
-            trl->limitLabelWidth(190.f, 0.6f, 0.3f);
-            trl->setPosition({102.f, rowH / 2});
-            node->addChild(trl);
-
-            auto btn = CCMenuItemSpriteExtra::create(node, this, menu_selector(ModMenuWindow::onRow));
-            btn->setTag(gid);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 62.f - i * 28.f});
-            m_rows.push_back(btn);
-        }
-    }
-
-    void onPrevPage(CCObject*) { m_page--; this->rebuildList(false); }
-    void onNextPage(CCObject*) { m_page++; this->rebuildList(false); }
-
-    // tap a row: jump to the Groups tab with that group loaded
-    void onRow(CCObject* sender) {
-        int gid = static_cast<CCNode*>(sender)->getTag();
-        m_input->setString(std::to_string(gid));
-        this->selectTab(0);
-        this->refresh();
-    }
-
-    // ---------- the "Trajectory" tab ----------
-    void buildTrajTab() {
-        int t = this->addTab("Trajectory");
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
-
-        m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
-        m_trajSpr->setScale(0.6f);
-        auto tog = CCMenuItemSpriteExtra::create(m_trajSpr, this, menu_selector(ModMenuWindow::onTrajToggle));
-        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 52.f});
-        reg(tog);
-
-        auto note = CCLabelBMFont::create(
-            "Green: if you keep holding\nRed: if you let go\n(levels only, experimental)", "chatFont.fnt"
-        );
-        note->setScale(0.7f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 8.f});
-        reg(note);
-
-        auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        minus->setTag(-15);
-        auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        plus->setTag(15);
-        m_trajLenLbl = CCLabelBMFont::create(fmt::format("Length: {}", g_trajLen).c_str(), "chatFont.fnt");
-        m_trajLenLbl->setScale(0.8f);
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 75.f, -45.f});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 75.f, -45.f});
-        m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -45.f});
-        reg(minus); reg(plus); reg(m_trajLenLbl);
-    }
-
-    void onTrajToggle(CCObject*) {
-        g_trajOn = !g_trajOn;
-        Mod::get()->setSavedValue<bool>("traj-on", g_trajOn);
-        m_trajSpr->setString(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
-    }
-
-    void onTrajLen(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajLen = std::clamp(g_trajLen + d, 30, 300);
-        Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
-        m_trajLenLbl->setString(fmt::format("Length: {}", g_trajLen).c_str());
-    }
-
-// END PART 1
-
-    void selectList(std::vector<GameObject*> const& list, char const* what) {
+    void selectList(EditorUI* ui, std::vector<GameObject*> const& list, char const* what) {
         if (list.empty()) {
             m_info->setString("Nothing to select.");
             return;
         }
         auto arr = CCArray::create();
         for (auto o : list) arr->addObject(o);
-        m_ui->deselectAll();
-        m_ui->selectObjects(arr, true);
-        int got = 0;
-        if (auto sel = m_ui->getSelectedObjects()) got = sel->count();
-        m_info->setString(fmt::format("v3: found {} {}\nEditor selected {}", list.size(), what, got).c_str());
+        ui->deselectAll();
+        ui->selectObjects(arr, true);
+        m_info->setString(fmt::format("Selected {} {}.", list.size(), what).c_str());
     }
 
-    // View = select the group, jump to it and close the menu
-    void onView(CCObject*) {
-        int id = this->getId();
-        auto s = this->scan(id);
-        auto& list = s.members.empty() ? s.triggers : s.members;
-        if (list.empty()) {
-            m_info->setString("Nothing in that group.");
-            return;
-        }
-        auto arr = CCArray::create();
-        for (auto o : list) arr->addObject(o);
-        m_ui->deselectAll();
-        m_ui->selectObjects(arr, true);
-        this->focusOn(list);
-        std::string msg = (id > 0)
-            ? fmt::format("Group {}: {} objects, {} triggers", id, s.members.size(), s.triggers.size())
-            : fmt::format("Whole level: {} objects, {} triggers", s.members.size(), s.triggers.size());
-        Notification::create(msg, NotificationIcon::Success, 1.5f)->show();
-        this->closeWindow();
-    }
+    void onView(CCObject*) { this->refresh(); }
 
     void onSelectObjects(CCObject*) {
-        int id = this->getId();
-        this->selectList(this->scan(id).members, "objects");
+        if (auto ui = this->needEditor()) this->selectList(ui, this->scan(ui, this->getId()).members, "objects");
     }
 
     void onSelectTriggers(CCObject*) {
-        int id = this->getId();
-        this->selectList(this->scan(id).triggers, "triggers");
+        if (auto ui = this->needEditor()) this->selectList(ui, this->scan(ui, this->getId()).triggers, "triggers");
     }
 
     // fills the box with the lowest group id of whatever is selected
     void onUseSelected(CCObject*) {
-        std::vector<GameObject*> picked;
-        if (auto sel = m_ui->getSelectedObjects()) {
-            for (auto obj : CCArrayExt<GameObject*>(sel)) picked.push_back(obj);
-        }
-        if (picked.empty() && m_ui->m_selectedObject) picked.push_back(m_ui->m_selectedObject);
+        auto ui = this->needEditor();
+        if (!ui) return;
 
-        // a selected trigger gives the group it targets (lowest one),
-        // anything else gives the lowest group it is in
-        int trigId = 0, groupId = 0;
-        for (auto obj : picked) {
-            if (!obj) continue;
-            if (isRealTrigger(obj)) {
-                auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = eff->m_targetGroupID;
-                if (g > 0 && (trigId == 0 || g < trigId)) trigId = g;
-            }
-            if (obj->m_groups) {
+        int startId = 0;
+        if (auto sel = ui->getSelectedObjects()) {
+            for (auto obj : CCArrayExt<GameObject*>(sel)) {
+                if (!obj->m_groups) continue;
                 int n = std::min<int>(obj->m_groupCount, 10);
                 for (int i = 0; i < n; i++) {
                     int g = (*obj->m_groups)[i];
-                    if (g > 0 && (groupId == 0 || g < groupId)) groupId = g;
+                    if (g > 0 && (startId == 0 || g < startId)) startId = g;
                 }
             }
         }
-        int startId = trigId > 0 ? trigId : groupId;
         if (startId <= 0) {
-            m_info->setString("Select an object or trigger\nthat has a group first.");
+            m_info->setString("Select an object that\nhas a group first.");
             return;
         }
         m_input->setString(std::to_string(startId));
         this->refresh();
     }
 
-    // zoom + scroll the editor so everything in the list is on screen
-    void focusOn(std::vector<GameObject*> const& list) {
+    void onGoTo(CCObject*) {
+        auto ui = this->needEditor();
+        if (!ui) return;
+
+        auto s = this->scan(ui, this->getId());
+        auto& list = s.members.empty() ? s.triggers : s.members;
+        if (list.empty()) {
+            m_info->setString("Nothing in that group.");
+            return;
+        }
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
         for (auto o : list) {
             auto p = o->getPosition();
@@ -580,22 +298,13 @@ protected:
         float w = (maxX - minX) + 120.f;
         float h = (maxY - minY) + 120.f;
         float zoom = std::clamp(std::min(win.width / w, win.height / h), 0.2f, 1.5f);
-        auto layer = m_ui->m_editorLayer->m_objectLayer;
+
+        auto layer = ui->m_editorLayer->m_objectLayer;
         layer->setScale(zoom);
         layer->setPosition({
             win.width / 2 - (minX + maxX) / 2 * zoom,
             win.height / 2 - (minY + maxY) / 2 * zoom
         });
-    }
-
-    void onGoTo(CCObject*) {
-        auto s = this->scan(this->getId());
-        auto& list = s.members.empty() ? s.triggers : s.members;
-        if (list.empty()) {
-            m_info->setString("Nothing in that group.");
-            return;
-        }
-        this->focusOn(list);
     }
 
     // ---------- dragging the window ----------
@@ -624,7 +333,7 @@ protected:
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         auto p = touch->getLocation();
         auto r = this->windowRect();
-        // touches outside the window go through to the editor
+        // touches outside the window go through
         if (!r.containsPoint(p)) return false;
         float top = r.origin.y + r.size.height;
         m_dragging = p.y > top - 36.f;
@@ -647,9 +356,9 @@ protected:
 public:
     void closeWindow() { this->onClose(nullptr); }
 
-    static ModMenuWindow* create(EditorUI* ui) {
+    static ModMenuWindow* create() {
         auto ret = new ModMenuWindow();
-        if (ret->init(ui)) {
+        if (ret->init()) {
             ret->autorelease();
             return ret;
         }
@@ -658,19 +367,18 @@ public:
     }
 };
 
-static void toggleMenu(EditorUI* ui) {
+static void toggleMenu() {
     if (ModMenuWindow::s_instance) {
         ModMenuWindow::s_instance->closeWindow();
         return;
     }
-    if (auto w = ModMenuWindow::create(ui)) w->show();
+    if (auto w = ModMenuWindow::create()) w->show();
 }
-
-// END PART 2
 
 // ---------------------------------------------------------------
 // The floating icon: drag it anywhere, tap it to open/close the menu.
-// Its position is remembered.
+// Its position is remembered. It survives scene changes, so it's
+// there in the main menu, pause menu, editor, levels, everywhere.
 // ---------------------------------------------------------------
 class FloatingIcon : public CCLayer {
 protected:
@@ -684,10 +392,9 @@ protected:
         if (!CCLayer::init()) return false;
         m_onTap = std::move(onTap);
 
-        auto spr = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-        spr->setContentSize({40.f, 28.f});
-        spr->setColor({60, 200, 60});
-        auto size = spr->getContentSize();
+        auto spr = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
+        spr->setScale(0.75f);
+        auto size = spr->getScaledContentSize();
         this->setContentSize(size);
         this->ignoreAnchorPointForPosition(false);
         this->setAnchorPoint({0.5f, 0.5f});
@@ -726,6 +433,7 @@ protected:
     }
 
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        if (!this->isVisible()) return false;
         auto local = this->convertToNodeSpace(touch->getLocation());
         auto size = this->getContentSize();
         CCRect hit(-6.f, -6.f, size.width + 12.f, size.height + 12.f);
@@ -765,7 +473,7 @@ protected:
         }
     }
 
-    void ccTouchCancelled(CCTouch*, CCEvent*) override {
+    void ccTouchCancelled(CCTouch*) {
         m_down = false;
     }
 
@@ -781,120 +489,32 @@ public:
     }
 };
 
-class $modify(GroupViewerUI, EditorUI) {
-    bool init(LevelEditorLayer* lel) {
-        if (!EditorUI::init(lel)) return false;
-        if (!Mod::get()->getSettingValue<bool>("show-group-button")) return true;
+// ---------------------------------------------------------------
+// Create the icon once (first time the main menu loads) and keep
+// it alive across every scene change.
+// ---------------------------------------------------------------
+static FloatingIcon* s_icon = nullptr;
 
-        EditorUI* ui = this;
-        auto icon = FloatingIcon::create([ui]() { toggleMenu(ui); });
-        if (icon) {
-            icon->setID("floating-icon"_spr);
-            this->addChild(icon, 100);
-        }
+static void ensureIcon() {
+    if (s_icon) return;
+
+    s_icon = FloatingIcon::create([]() { toggleMenu(); });
+    if (!s_icon) return;
+
+    s_icon->setID("floating-icon"_spr);
+    s_icon->setZOrder(10000);
+    s_icon->setVisible(Mod::get()->getSettingValue<bool>("show-group-button"));
+    SceneManager::get()->keepAcrossScenes(s_icon);
+
+    listenForSettingChanges<bool>("show-group-button", [](bool on) {
+        if (s_icon) s_icon->setVisible(on);
+    });
+}
+
+class $modify(ModMenuMainLayer, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        ensureIcon();
         return true;
     }
 };
-
-// ---------------------------------------------------------------
-// Trajectory: copy the real player into a hidden "fake" player, run
-// the game's own movement + collision code forward on the copy, and
-// draw where it ends up. Two paths: holding and not holding.
-// ---------------------------------------------------------------
-class $modify(TrajectoryPlayLayer, PlayLayer) {
-    struct Fields {
-        Ref<PlayerObject> fake;
-        Ref<PlayerCheckpoint> cp;
-        Ref<CCDrawNode> draw;
-        int tick = 0;
-        ~Fields() {
-            if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
-        }
-    };
-
-    // the fake player must never really die
-    void destroyPlayer(PlayerObject* player, GameObject* obj) {
-        if (g_fakePlayer && player == g_fakePlayer) {
-            g_fakeDead = true;
-            return;
-        }
-        PlayLayer::destroyPlayer(player, obj);
-    }
-
-    bool trajReady() {
-        if (!m_player1 || !m_objectLayer) return false;
-        if (!m_fields->draw) {
-            auto d = CCDrawNode::create();
-            m_objectLayer->addChild(d, 1000);
-            m_fields->draw = d;
-        }
-        if (!m_fields->fake) {
-            auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
-            if (!p) return false;
-            p->setVisible(false);
-            m_objectLayer->addChild(p);
-            m_fields->fake = p;
-            g_fakePlayer = p;
-        }
-        if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
-        return m_fields->fake && m_fields->cp && m_fields->draw;
-    }
-
-    std::vector<CCPoint> trajSim(bool hold, bool& died) {
-        std::vector<CCPoint> pts;
-        auto fake = m_fields->fake.data();
-        auto cp = m_fields->cp.data();
-        g_fakeDead = false;
-
-        m_player1->saveToCheckpoint(cp);
-        fake->loadFromCheckpoint(cp);
-        fake->setVisible(false);
-        if (hold) fake->pushButton(PlayerButton::Jump);
-        else fake->releaseButton(PlayerButton::Jump);
-
-        float step = 1.f / 240.f;
-        pts.push_back(fake->getPosition());
-        for (int i = 0; i < g_trajLen && !g_fakeDead; i++) {
-            fake->update(step);
-            this->checkCollisions(fake, step, false);
-            pts.push_back(fake->getPosition());
-        }
-        died = g_fakeDead;
-        g_fakeDead = false;
-        return pts;
-    }
-
-    void trajDraw(std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
-        auto d = m_fields->draw.data();
-        for (size_t i = 1; i < pts.size(); i++) {
-            d->drawSegment(pts[i - 1], pts[i], 0.8f, col);
-        }
-        if (died && !pts.empty()) {
-            d->drawDot(pts.back(), 3.f, ccc4f(1.f, 0.f, 0.f, 1.f));
-        }
-    }
-
-    void postUpdate(float dt) {
-        PlayLayer::postUpdate(dt);
-        if (!g_trajOn) {
-            if (m_fields->draw) m_fields->draw->clear();
-            return;
-        }
-        if (!this->trajReady()) return;
-        if (m_player1->m_isDead) {
-            m_fields->draw->clear();
-            return;
-        }
-        // only recalculate every other frame to keep it light
-        if ((m_fields->tick++ % 2) != 0) return;
-
-        m_fields->draw->clear();
-        bool d1 = false, d2 = false;
-        auto hold = this->trajSim(true, d1);
-        auto rel = this->trajSim(false, d2);
-        this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
-        this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
-    }
-};
-
-// END PART 3
