@@ -10,6 +10,8 @@ jobs:
   build:
     name: Android64
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Build the mod
@@ -21,3 +23,9 @@ jobs:
         with:
           name: Build Output
           path: ${{ steps.build.outputs.build-output }}
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          files: ${{ steps.build.outputs.build-output }}
