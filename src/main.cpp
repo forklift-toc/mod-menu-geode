@@ -187,6 +187,7 @@ static int g_liveEvent = 0; // 1 = restart, 2 = died
 static std::vector<char> g_liveBase; // the plan that has got furthest
 static int g_liveBest = 0, g_liveTry = 0, g_liveAttempts = 0;
 static float g_livePercent = 0.f;
+static int g_presses = 0; // presses sent this attempt, shown on screen
 
 // called on death: keep the plan if it got further, then change one press
 static void nextLivePlan() {
@@ -1239,16 +1240,24 @@ class $modify(TrajectoryPlayer, PlayerObject) {
             while (i >= static_cast<int>(g_plan.size())) g_plan.push_back(0);
         }
         if (i >= static_cast<int>(g_plan.size())) { g_playing = false; return; }
-        int const jump = static_cast<int>(PlayerButton::Jump);
         char a = g_plan[i];
         bool want = a == 1;
+        // press the player directly, the same way the simulation does
+        auto press = [pl](bool down) {
+            for (auto p : {pl->m_player1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
+                if (!p) continue;
+                if (down) p->pushButton(PlayerButton::Jump);
+                else p->releaseButton(PlayerButton::Jump);
+            }
+            if (down) g_presses++;
+        };
         if (want != g_planHeld) {
-            pl->handleButton(want, jump, true);
+            press(want);
             g_planHeld = want;
         }
         if (a == 2 && g_planTick % g_planStep == 0) {
-            pl->handleButton(true, jump, true);
-            pl->handleButton(false, jump, true);
+            press(true);
+            press(false);
         }
         g_planTick++;
     }
@@ -1481,6 +1490,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         g_playing = false;
+        g_presses = 0;
         PlayLayer::resetLevel();
         if (m_level != g_planLevel) g_plan.clear();
         bool autoOn = Mod::get()->getSavedValue<bool>("pf-auto", false);
@@ -1942,8 +1952,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         if (lbl) {
             lbl->setVisible(g_live);
-            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%",
-                g_liveAttempts + 1, g_livePercent).c_str());
+            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%\nticks {}, presses {}",
+                g_liveAttempts + 1, g_livePercent, g_planTick, g_presses).c_str());
         }
         if (g_live && g_liveEvent) {
             if (g_liveEvent == 2) {
@@ -2096,3 +2106,4 @@ class $modify(PathPlayLayer, PlayLayer) {
         hud->setString(t.c_str());
     }
 };
+ 
