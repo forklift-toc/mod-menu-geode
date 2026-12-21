@@ -184,6 +184,31 @@ static GJGameLevel* g_planLevel = nullptr;
 // live bot: learns on the real game, so moving objects and triggers are real
 static bool g_live = false;
 static int g_liveEvent = 0; // 1 = restart, 2 = died
+static std::vector<char> g_liveBase; // the plan that has got furthest
+static int g_liveBest = 0, g_liveTry = 0, g_liveAttempts = 0;
+static float g_livePercent = 0.f;
+
+// called on death: keep the plan if it got further, then change one press
+static void nextLivePlan() {
+    int died = g_planTick / g_planStep;
+    g_liveAttempts++;
+    if (died > g_liveBest) {
+        g_liveBase = g_plan;
+        g_liveBase.resize(died, 0);
+        g_liveBest = died;
+        g_liveTry = 0;
+    }
+    // first every distance back from the death with 4 lengths, then random
+    bool ordered = g_liveTry < 256;
+    int back = ordered ? g_liveTry / 4 + 1 : std::rand() % 96 + 1;
+    int len = ordered ? 1 << (g_liveTry % 4) : std::rand() % 12 + 1;
+    g_liveTry++;
+    int from = std::max(0, g_liveBest - back);
+    g_plan = g_liveBase;
+    if (static_cast<int>(g_plan.size()) < from + len) g_plan.resize(from + len, 0);
+    char value = g_plan[from] == 1 ? 0 : 1;
+    for (int i = from; i < from + len; i++) g_plan[i] = value;
+}
 static char const* pfLiveText() { return g_live ? "Live Bot: ON" : "Live Bot: OFF"; }
 static char const* pfAutoText() {
     return Mod::get()->getSavedValue<bool>("pf-auto", false) ? "Autoplay: ON" : "Autoplay: OFF";
@@ -776,6 +801,9 @@ protected:
         if (g_live) {
             g_plan.clear();
             g_planStep = pfStep();
+            g_liveBase.clear();
+            g_liveBest = g_liveTry = g_liveAttempts = 0;
+            g_livePercent = 0.f;
             g_planLevel = pl->m_level;
             g_liveEvent = 1;
         }
@@ -1430,6 +1458,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool linesClear = false;
         Ref<CCDrawNode> found; // best path from the last search
         CCLabelBMFont* foundLbl = nullptr;
+        CCLabelBMFont* liveLbl = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1903,12 +1932,23 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        auto& lbl = m_fields->liveLbl;
+        if (g_live && !lbl) {
+            lbl = CCLabelBMFont::create("", "chatFont.fnt");
+            lbl->setScale(0.6f);
+            auto win = CCDirector::get()->getWinSize();
+            lbl->setPosition({win.width / 2, win.height - 30.f});
+            this->addChild(lbl, 1000);
+        }
+        if (lbl) {
+            lbl->setVisible(g_live);
+            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%",
+                g_liveAttempts + 1, g_livePercent).c_str());
+        }
         if (g_live && g_liveEvent) {
             if (g_liveEvent == 2) {
-                // depth first: next action for the latest part, back up when all 3 failed
-                while (!g_plan.empty() && g_plan.back() == 2) g_plan.pop_back();
-                if (g_plan.empty()) g_live = false;
-                else g_plan.back()++;
+                g_livePercent = std::max(g_livePercent, this->getCurrentPercent());
+                nextLivePlan();
             }
             g_liveEvent = 0;
             // practice checkpoints would skip the start of the route
