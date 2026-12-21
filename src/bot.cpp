@@ -1,4 +1,3 @@
-
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -6,43 +5,53 @@
 #include <Geode/modify/CCScheduler.hpp>
 #include <algorithm>
 #include <chrono>
-#include <random>
-#include <string>
-#include <vector>
 
 using namespace geode::prelude;
 
-// Replay search bot (practice mode, no checkpoints).
-//
-// Every attempt starts at the beginning and replays the inputs found so far.
-// After a death it adds one input shortly before the death, latest first.
-// If the player then gets further, that input is kept. If nothing near the
-// death helps, the previous input is moved earlier (backtracking).
+// Branch tree bot. It simulates the hidden player ahead. When a branch dies,
+// child branches add one jump change shortly before that death (latest
+// first). The first branch that survives the whole horizon is played.
 
 namespace {
-    constexpr int STEP = 2;    // ticks between tried positions (240 = 1 second)
-    constexpr int GAIN = 4;    // ticks further that counts as progress
-    constexpr int TAP = 4;     // length of a tap in ticks
-
-    struct Node {
-        int death;             // where the run died before this input
-        size_t base;           // number of flips before this input
-        int k = 0;             // how far back from the death
-        int variant = 0;       // 0 = tap, 1 = press or release and keep it
-    };
+    constexpr int HORIZON = 180;  // ticks looked ahead (240 = 1 second)
+    constexpr int REPLAN = 24;    // ticks between checks
+    constexpr int STEP = 3;       // spacing between branches
+    constexpr int WIDTH = 40;     // branches per node
 
     struct State {
-        bool on = false, died = false, pendingReset = false;
-        GJGameLevel* level = nullptr;
-        std::vector<int> flips; // ticks where jump changes
-        std::vector<Node> stack;
-        int window = 240;       // how far before a death to search
-        int off = 0;
+        bool on = false;
+        std::vector<int> plan;    // flip ticks, counted from the last check
+        int off = REPLAN;
         size_t pos = 0;
         bool held = false;
-        int attempts = 0, sinceProgress = 0, backtracks = 0;
-        float record = 0.f;
+        int sims = 0, life = 0;
     } s;
+
+    struct Search {
+        PlayLayer* pl;
+        int limit, sims = 0, best = -1;
+        std::chrono::steady_clock::time_point end;
+        std::vector<int> flips, bestFlips;
+
+        int run() {
+            sims++;
+            int life = predictPlan(pl, HORIZON, flips);
+            if (life > best) { best = life; bestFlips = flips; }
+            return life;
+        }
+
+        void branch(int life) {
+            int lo = flips.empty() ? 0 : flips.back() + STEP;
+            for (int k = 0; k < WIDTH && best < HORIZON; k++) {
+                int at = life - 1 - k * STEP;
+                if (at < lo || sims >= limit || std::chrono::steady_clock::now() > end) return;
+                flips.push_back(at);
+                int child = run();
+                if (child > life && child < HORIZON) branch(child);
+                flips.pop_back();
+            }
+        }
+    };
 
     // ---- jump input -------------------------------------------------------
 
@@ -60,50 +69,28 @@ namespace {
         }
     }
 
-    // ---- search -----------------------------------------------------------
-
-    // puts the top node's input into the flip list, backtracking if used up
-    void applyTop() {
-        while (!s.stack.empty()) {
-            auto& n = s.stack.back();
-            s.flips.resize(n.base);
-            int lo = n.base ? s.flips.back() + 1 : 1;
-            int at = n.death - 1 - n.k * STEP;
-            if (at >= lo && n.death - at <= s.window) {
-                s.flips.push_back(at);
-                if (n.variant == 0) s.flips.push_back(at + TAP);
-                return;
-            }
-            s.stack.pop_back();
-            s.backtracks++;
-            if (!s.stack.empty()) {
-                auto& prev = s.stack.back();
-                if (++prev.variant > 1) { prev.variant = 0; prev.k++; }
-            }
+    void replan(PlayLayer* pl) {
+        bool deep = Mod::get()->getSavedValue<bool>("bot-boost", false);
+        Search q{pl, deep ? 600 : 200};
+        q.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 400 : 120);
+        // try what is left of the old plan first
+        for (size_t i = s.pos; i < s.plan.size(); i++) q.flips.push_back(std::max(0, s.plan[i] - s.off));
+        int life = q.run();
+        if (life < HORIZON) {
+            q.flips.clear();
+            life = q.run();
+            if (life < HORIZON) q.branch(life);
         }
-        // everything failed: search further back before each death
-        s.flips.clear();
-        s.window *= 2;
-    }
-
-    void onDeath(PlayLayer* pl) {
-        s.attempts++;
-        s.record = std::max(s.record, pl->getCurrentPercent());
-        if (s.stack.empty() || s.off > s.stack.back().death + GAIN) {
-            s.stack.push_back(Node{s.off, s.flips.size()});
-            s.sinceProgress = 0;
-        } else {
-            auto& n = s.stack.back();
-            if (++n.variant > 1) { n.variant = 0; n.k++; }
-            s.sinceProgress++;
-        }
-        applyTop();
-        pl->resetLevel();
+        s.plan = q.bestFlips;
+        s.life = q.best;
+        s.sims = q.sims;
+        s.off = 0;
+        s.pos = 0;
     }
 
     // runs inside the player 1 update, before the physics step
     void tick(PlayLayer* pl) {
-        while (s.pos < s.flips.size() && s.flips[s.pos] <= s.off) {
+        while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
             s.held = !s.held;
             setHold(pl, s.held);
             s.pos++;
@@ -111,28 +98,10 @@ namespace {
         s.off++;
     }
 
-    void saveMacro() {
-        std::string out = "# tick action, 240 ticks per second\n";
-        bool held = false;
-        for (size_t i = 0; i < s.pos; i++) {
-            held = !held;
-            out += fmt::format("{} {}\n", s.flips[i], held ? "down" : "up");
-        }
-        if (utils::file::writeString(Mod::get()->getSaveDir() / "bot-macro.txt", out).isOk()) {
-            Notification::create("Bot macro saved", NotificationIcon::Success, 2.f)->show();
-        }
-    }
-
-    // how many game updates to run per frame
     int updatesPerFrame() {
         auto pl = PlayLayer::get();
         if (!pl || !pl->m_isPracticeMode || pl->m_isPaused) return 1;
-        int v = bot::speed();
-        if (s.on && Mod::get()->getSavedValue<bool>("bot-boost", false)) {
-            if (s.sinceProgress >= 90) v *= 4;
-            else if (s.sinceProgress >= 30) v *= 2;
-        }
-        return std::clamp(v, 1, 20);
+        return bot::speed();
     }
 }
 
@@ -140,7 +109,7 @@ namespace bot {
     bool isOn() { return s.on; }
     char const* text() { return s.on ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
-        return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Stuck Boost: ON" : "Stuck Boost: OFF";
+        return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Deep Search: ON" : "Deep Search: OFF";
     }
     void toggleBoost() {
         Mod::get()->setSavedValue<bool>("bot-boost", !Mod::get()->getSavedValue<bool>("bot-boost", false));
@@ -159,28 +128,17 @@ namespace bot {
             Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
             return;
         }
-        if (pl->m_checkpointArray && pl->m_checkpointArray->count() > 0) {
-            static std::chrono::steady_clock::time_point warned{};
-            auto now = std::chrono::steady_clock::now();
-            if (now - warned > std::chrono::seconds(5)) {
-                warned = now;
-                Notification::create("Tap again to delete all checkpoints and start", NotificationIcon::Info, 3.f)->show();
-                return;
-            }
-            warned = {};
-        }
-        pl->removeAllCheckpoints();
         s = State();
+        s.held = holding(pl->m_player1);
         s.on = true;
-        s.level = pl->m_level;
-        s.pendingReset = true;
+        Notification::create("Bot on", NotificationIcon::Success, 1.f)->show();
     }
 }
 
 class $modify(BotPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (s.on && !s.died && !s.pendingReset && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
+        if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
     }
 };
@@ -188,27 +146,13 @@ class $modify(BotPlayer, PlayerObject) {
 class $modify(BotPlayLayer, PlayLayer) {
     struct Fields { CCLabelBMFont* label = nullptr; };
 
-    // no checkpoints while the bot runs (including auto checkpoints)
-    void storeCheckpoint(CheckpointObject* cp) {
-        if (!s.on) PlayLayer::storeCheckpoint(cp);
-    }
-
-    void destroyPlayer(PlayerObject* player, GameObject* obj) {
-        PlayLayer::destroyPlayer(player, obj);
-        if (s.on && (player == m_player1 || player == m_player2) && player->m_isDead) s.died = true;
-    }
-
     void resetLevel() {
         PlayLayer::resetLevel();
         if (!s.on) return;
-        if (!m_isPracticeMode || m_level != s.level) {
-            s.on = false;
-            return;
-        }
         setHold(this, false);
         s.held = false;
-        s.died = false;
-        s.off = 0;
+        s.plan.clear();
+        s.off = REPLAN;
         s.pos = 0;
     }
 
@@ -217,17 +161,10 @@ class $modify(BotPlayLayer, PlayLayer) {
         PlayLayer::onQuit();
     }
 
-    void levelComplete() {
-        if (s.on) {
-            saveMacro();
-            s.on = false;
-        }
-        PlayLayer::levelComplete();
-    }
-
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& label = m_fields->label;
+        if (s.on && m_isPracticeMode && !m_player1->m_isDead && s.off >= REPLAN) replan(this);
         if (!label) {
             if (!s.on) return;
             label = CCLabelBMFont::create("", "chatFont.fnt");
@@ -237,15 +174,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             this->addChild(label, 1000);
         }
         label->setVisible(s.on);
-        if (!s.on) return;
-        label->setString(fmt::format("Bot: try {}, best {:.1f}%, inputs {}, undos {}, {}x",
-            s.attempts + 1, s.record, s.stack.size(), s.backtracks, updatesPerFrame()).c_str());
-        if (s.pendingReset) {
-            s.pendingReset = false;
-            this->resetLevel();
-            return;
-        }
-        if (s.died) onDeath(this);
+        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks", s.sims, s.life, HORIZON).c_str());
     }
 };
 
