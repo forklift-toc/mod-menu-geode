@@ -50,7 +50,8 @@ namespace {
     }
 
     constexpr int MAX_DEPTH = 16;     // anchors kept = how far back it can undo
-    constexpr int STUCK_LIMIT = 400;  // deaths without progress before a fresh start
+    constexpr int STUCK_LIMIT = 2000; // deaths without progress before a fresh start
+    constexpr size_t TRIES_PER_ANCHOR = 80; // then the checkpoint is deleted
     constexpr float EPS = 0.05f;      // percent that counts as progress
 
     struct Anchor {
@@ -256,12 +257,12 @@ namespace {
 
         while (true) {
             auto& a = s.anchors.back();
-            if (a.next < a.plans.size()) {
+            if (a.next < a.plans.size() && (s.anchors.size() == 1 || a.next < TRIES_PER_ANCHOR)) {
                 a.cur = a.plans[a.next++];
                 break;
             }
             if (s.anchors.size() > 1) {
-                // every plan from this anchor died: undo it, the plan before it was wrong
+                // too many plans from this anchor died: undo it, the plan before it was wrong
                 if (!dropCheckpoint(pl, false)) return;
                 s.anchors.pop_back();
                 s.backtracks++;
@@ -336,8 +337,16 @@ namespace bot {
             return;
         }
         if (pl->m_checkpointArray && pl->m_checkpointArray->count() > 0) {
-            Notification::create("Remove your checkpoints first", NotificationIcon::Info, 2.f)->show();
-            return;
+            // first tap warns, a second tap within 5 seconds clears them and starts
+            static std::chrono::steady_clock::time_point warned{};
+            auto now = std::chrono::steady_clock::now();
+            if (now - warned > std::chrono::seconds(5)) {
+                warned = now;
+                Notification::create("Tap again to delete all checkpoints and start", NotificationIcon::Info, 3.f)->show();
+                return;
+            }
+            warned = {};
+            pl->removeAllCheckpoints();
         }
         s = State();
         s.rng.seed(std::random_device{}());
