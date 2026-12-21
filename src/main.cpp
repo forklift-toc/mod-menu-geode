@@ -67,6 +67,17 @@ static bool inGroup(GameObject* obj, int id) {
     return false;
 }
 
+// group a trigger targets (a Pulse on a color channel is not a group)
+static int targetOf(EffectGameObject* e) {
+    if (e->m_objectID == 1006 && e->m_pulseTargetType != 1) return 0;
+    return e->m_targetGroupID;
+}
+
+// second group some triggers use (move-to target, follow, rotate center)
+static int secondOf(EffectGameObject* e) {
+    return e->m_centerGroupID;
+}
+
 // FIX: must be a real trigger object AND actually target this group
 static bool targetsGroup(GameObject* obj, int id) {
     if (id <= 0 || !obj) return false;
@@ -74,7 +85,7 @@ static bool targetsGroup(GameObject* obj, int id) {
     if (isNotTrigger(obj->m_objectID)) return false;
     auto eff = typeinfo_cast<EffectGameObject*>(obj);
     if (!eff) return false;
-    return eff->m_targetGroupID == id;
+    return targetOf(eff) == id || secondOf(eff) == id;
 }
 
 struct GroupInfo {
@@ -403,8 +414,10 @@ protected:
             }
             if (isRealTrigger(obj)) {
                 auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = eff->m_targetGroupID;
+                int g = targetOf(eff);
+                int c = secondOf(eff);
                 if (g > 0) all[g].triggers[obj->m_objectID]++;
+                if (c > 0 && c != g) all[c].triggers[obj->m_objectID]++;
             }
         }
         m_groupList.assign(all.begin(), all.end());
@@ -412,7 +425,7 @@ protected:
 
     void rebuildList(bool reload) {
         this->dropRows();
-        if (reload) { this->collectGroups(); m_page = 0; }
+        if (reload) { this->collectGroups(); }
         int total = static_cast<int>(m_groupList.size());
         int pages = std::max(1, (total + ROWS - 1) / ROWS);
         m_page = std::clamp(m_page, 0, pages - 1);
@@ -614,7 +627,7 @@ protected:
             if (!obj) continue;
             if (isRealTrigger(obj)) {
                 auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = eff->m_targetGroupID;
+                int g = targetOf(eff);
                 if (g > 0 && (trigId == 0 || g < trigId)) trigId = g;
             }
             if (obj->m_groups) {
@@ -1129,7 +1142,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_stateRingJump = hold;
 
         // one physics tick = 1/TPS seconds. Speed triggers (time warp)
-        // stretch each tick, so follow that when "Match game" is on.
+        // stretch each tick, so follow the game's step.
         float step = g_realDt;
         // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
         int steps = std::min(static_cast<int>(g_trajLen * 0.25f / step), 4800);
