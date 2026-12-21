@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -27,6 +28,44 @@ namespace {
         bool held = false;
         int sims = 0, life = 0;
     } s;
+
+    // ---- moving objects ---------------------------------------------------
+
+    struct Seen { CCPoint pos; int hot = 0; };
+    std::vector<GameObject*> close, moving;
+    std::map<GameObject*, Seen> watch;
+    int rescan = 0;
+
+    void forgetMovers() {
+        close.clear();
+        moving.clear();
+        watch.clear();
+        rescan = 0;
+    }
+
+    // an object counts as moving for 60 frames after it last changed place
+    void findMovers(PlayLayer* pl) {
+        float x = pl->m_player1->getPositionX();
+        if (rescan-- <= 0 && pl->m_objects) {
+            rescan = 9;
+            close.clear();
+            for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+                if (!obj || obj->m_isTrigger || obj->m_objectType == GameObjectType::Decoration) continue;
+                float dx = obj->getPositionX() - x;
+                if (dx > -100.f && dx < 600.f) close.push_back(obj);
+            }
+        }
+        moving.clear();
+        for (auto obj : close) {
+            auto pos = obj->getPosition();
+            auto [it, fresh] = watch.try_emplace(obj, Seen{pos});
+            auto& w = it->second;
+            if (!fresh && (std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f)) w.hot = 60;
+            else if (w.hot > 0) w.hot--;
+            w.pos = pos;
+            if (w.hot > 0) moving.push_back(obj);
+        }
+    }
 
     // ---- jump input -------------------------------------------------------
 
@@ -158,6 +197,7 @@ namespace {
 }
 
 namespace bot {
+    std::vector<GameObject*> const& movers() { return moving; }
     bool isOn() { return s.on; }
     char const* text() { return s.on ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
@@ -174,6 +214,7 @@ namespace bot {
 
     void toggle() {
         q.active = false;
+        forgetMovers();
         auto pl = PlayLayer::get();
         if (s.on) {
             s.on = false;
@@ -205,6 +246,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
         q.active = false;
+        forgetMovers();
         if (!s.on) return;
         setHold(this, false);
         s.held = false;
@@ -216,13 +258,17 @@ class $modify(BotPlayLayer, PlayLayer) {
     void onQuit() {
         s.on = false;
         q.active = false;
+        forgetMovers();
         PlayLayer::onQuit();
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& label = m_fields->label;
-        if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= (s.life < HORIZON ? REPLAN / 2 : REPLAN)) {
+        if (s.on && !q.active) findMovers(this);
+        // check much more often when something nearby is moving
+        int due = !moving.empty() ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
+        if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
             begin(this);
             // spread off: do the whole search now
             while (q.active && !spreadOn()) step(this, q.budget);
