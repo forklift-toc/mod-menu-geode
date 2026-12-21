@@ -191,7 +191,7 @@ protected:
         this->buildGroupsTab();
         this->buildListTab();
         this->buildTrajTab();
-        this->selectTab(0);
+        this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
         return true;
     }
 
@@ -236,6 +236,7 @@ protected:
     }
 
     void selectTab(int index) {
+        Mod::get()->setSavedValue<int>("last-tab", index);
         for (int t = 0; t < static_cast<int>(m_tabs.size()); t++) {
             bool on = (t == index);
             for (auto n : m_tabs[t].nodes) n->setVisible(on);
@@ -282,6 +283,8 @@ protected:
         m_input = TextInput::create(90.f, "Group ID");
         m_input->setCommonFilter(CommonFilter::Uint);
         m_input->setMaxCharCount(5);
+        if (int last = Mod::get()->getSavedValue<int>("last-group", 0); last > 0)
+            m_input->setString(std::to_string(last));
         auto view = this->makeBtn("View", menu_selector(ModMenuWindow::onView), 0.5f);
         auto used = this->makeBtn("Selected", menu_selector(ModMenuWindow::onUseSelected), 0.5f);
         auto xs = rowX({90.f, view->getScaledContentSize().width, used->getScaledContentSize().width}, 8.f, cx);
@@ -316,7 +319,9 @@ protected:
 
     int getId() {
         std::string s(m_input->getString());
-        return s.empty() ? 0 : std::atoi(s.c_str());
+        int id = s.empty() ? 0 : std::atoi(s.c_str());
+        Mod::get()->setSavedValue<int>("last-group", id);
+        return id;
     }
 
     // id > 0: that group only. id <= 0 (empty box): the whole level.
@@ -370,6 +375,10 @@ protected:
         m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
         m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
         reg(prev); reg(next); reg(m_pageLabel);
+
+        auto free = this->makeBtn("Next Free Group", menu_selector(ModMenuWindow::onNextFree), 0.45f);
+        m_buttonMenu->addChildAtPosition(free, Anchor::Center, {cx, -73.f});
+        reg(free);
     }
 
     void dropRows() {
@@ -466,6 +475,20 @@ protected:
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 62.f - i * 28.f});
             m_rows.push_back(btn);
         }
+    }
+
+    // lowest group ID that no object uses or targets
+    void onNextFree(CCObject*) {
+        if (!this->needEditor()) return;
+        this->collectGroups();
+        int id = 1;
+        for (auto const& entry : m_groupList) { // sorted by ID
+            if (entry.first > id) break;
+            if (entry.first == id) id++;
+        }
+        m_input->setString(std::to_string(id));
+        this->selectTab(0);
+        m_info->setString(fmt::format("Group {} is free.", id).c_str());
     }
 
     void onPrevPage(CCObject*) { m_page--; this->rebuildList(false); }
@@ -565,7 +588,7 @@ protected:
         m_ui->selectObjects(arr, true);
         int got = 0;
         if (auto sel = m_ui->getSelectedObjects()) got = sel->count();
-        m_info->setString(fmt::format("v3: found {} {}\nEditor selected {}", list.size(), what, got).c_str());
+        m_info->setString(fmt::format("Found {} {}\nSelected {}", list.size(), what, got).c_str());
     }
 
     // View = select the group, jump to it and close the menu
@@ -968,13 +991,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // stretch each tick, so follow that when "Match game" is on.
         float warp = 1.f;
         if (g_trajAuto && m_gameState.m_timeWarp > 0.f) warp = m_gameState.m_timeWarp;
-        float step = (1.f / static_cast<float>(g_trajTps)) * warp;
+        float step = (60.f / static_cast<float>(g_trajTps)) * warp;
         pts.push_back(fake->getPosition());
         // stop once the line has reached the far edge of the screen
         float scale = std::max(0.2f, m_objectLayer->getScale());
-        float limitX = m_player1->getPositionX() + CCDirector::get()->getWinSize().width / scale;
-        for (int i = 0; i < g_trajLen && !g_fakeDead && fake->getPositionX() < limitX; i++) {
+        float startX = fake->getPositionX();
+        float reach = CCDirector::get()->getWinSize().width / scale;
+        pts.reserve(g_trajLen + 1);
+        for (int i = 0; i < g_trajLen && !g_fakeDead && std::abs(fake->getPositionX() - startX) < reach; i++) {
             fake->update(step);
+            fake->updateRotation(step);
             this->checkCollisions(fake, step, false);
             pts.push_back(fake->getPosition());
         }
@@ -1025,6 +1051,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
 
         double done = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
-        m_fields->nextAt = done + std::max((done - now) * 6.0, 1.0 / 40.0);
+        m_fields->nextAt = done + std::max((done - now) * 3.0, 1.0 / 120.0);
     }
 };
