@@ -1,10 +1,11 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GameObject.hpp>
+#include <Geode/modify/RingObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -121,8 +122,6 @@ static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
 static float g_realDt = 0.25f; // step the game last used for the real player
-static int g_trajTps = 240;      // physics ticks per second the line is simulated at
-static bool g_trajAuto = true;   // follow speed triggers (time warp)
 
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
@@ -131,8 +130,6 @@ static std::string lenText() {
 $on_mod(Loaded) {
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
     g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
-    g_trajTps = std::clamp(Mod::get()->getSavedValue<int>("traj-tps", 240), 60, 1000);
-    g_trajAuto = Mod::get()->getSavedValue<bool>("traj-auto", true);
 }
 
 // ---------------------------------------------------------------
@@ -173,8 +170,6 @@ protected:
     int m_page = 0;
     ButtonSprite* m_trajSpr = nullptr;
     CCLabelBMFont* m_trajLenLbl = nullptr;
-    CCLabelBMFont* m_trajTpsLbl = nullptr;
-    ButtonSprite* m_autoSpr = nullptr;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
 
@@ -555,20 +550,6 @@ protected:
         m_trajLenLbl->setString(lenText().c_str());
     }
 
-    void onTrajTps(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajTps = std::clamp(g_trajTps + d, 60, 1000);
-        Mod::get()->setSavedValue<int>("traj-tps", g_trajTps);
-        m_trajTpsLbl->setString(fmt::format("TPS: {}", g_trajTps).c_str());
-        m_trajLenLbl->setString(lenText().c_str());
-    }
-
-    void onAutoToggle(CCObject*) {
-        g_trajAuto = !g_trajAuto;
-        Mod::get()->setSavedValue<bool>("traj-auto", g_trajAuto);
-        m_autoSpr->setString(g_trajAuto ? "Match game: ON" : "Match game: OFF");
-    }
-
     void selectList(std::vector<GameObject*> const& list, char const* what) {
         if (list.empty()) {
             m_info->setString("Nothing to select.");
@@ -934,6 +915,15 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         if (pl && pl->m_player1 == this && dt > 0.f) g_realDt = dt;
         PlayerObject::update(dt);
     }
+
+    // no effects from the simulated player
+    void playBumpEffect(int type, GameObject* obj) {
+        if (!g_simulating) PlayerObject::playBumpEffect(type, obj);
+    }
+
+    void spawnCircle() {
+        if (!g_simulating) PlayerObject::spawnCircle();
+    }
 };
 
 // apply a mode portal to the simulated player only
@@ -978,6 +968,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::flipGravity(player, flip, noEffects);
     }
     void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
+        if (g_simulating) { g_fakeStop = true; return; }
         if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
         GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
     }
@@ -995,10 +986,29 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     }
 };
 
+class $modify(TrajectoryMirror, GJBaseGameLayer) {
+    void toggleFlipped(bool flip, bool noEffects) {
+        if (!g_simulating) GJBaseGameLayer::toggleFlipped(flip, noEffects);
+    }
+};
+
 class $modify(TrajectoryObject, EnhancedGameObject) {
     void activatedByPlayer(PlayerObject* player) {
         if (g_fakePlayer && player == g_fakePlayer) return;
         EnhancedGameObject::activatedByPlayer(player);
+    }
+};
+
+// no portal or pad glow while simulating
+class $modify(TrajectoryShine, GameObject) {
+    void playShineEffect() {
+        if (!g_simulating) GameObject::playShineEffect();
+    }
+};
+
+class $modify(TrajectoryRing, RingObject) {
+    void spawnCircle() {
+        if (!g_simulating) RingObject::spawnCircle();
     }
 };
 
@@ -1021,6 +1031,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
+    }
+
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        if (m_fields->draw) m_fields->draw->clear();
+        m_fields->nextAt = 0.0;
     }
 
     bool trajReady() {
@@ -1085,6 +1101,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isGoingLeft = src->m_isGoingLeft;
         fake->m_gravity = src->m_gravity;
         fake->setPosition(src->getPosition());
+        fake->m_isDead = false;
         fake->setVisible(false);
         if (hold) fake->pushButton(PlayerButton::Jump);
         else fake->releaseButton(PlayerButton::Jump);
