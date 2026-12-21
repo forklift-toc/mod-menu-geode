@@ -1,6 +1,8 @@
+
 #pragma once
 #include <Geode/Geode.hpp>
 #include <string>
+#include <vector>
 
 namespace bot {
     bool isOn();
@@ -12,6 +14,6 @@ namespace bot {
     void setSpeed(int v);
 }
 
-// provided by main.cpp: how many ticks the player survives if jump is
-// held from tick `from` up to (not including) tick `to`
-int predictSurvival(PlayLayer* pl, int ticks, int from, int to);
+// provided by main.cpp: ticks the hidden player survives when jump
+// flips at the given ticks (counted from now)
+int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips);
