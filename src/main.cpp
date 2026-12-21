@@ -19,6 +19,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <tuple>
 
 using namespace geode::prelude;
 
@@ -144,8 +145,33 @@ static float g_realDt = 0.25f; // step the game last used for the real player
 // hitbox tab settings
 static bool hbGet(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
 static int hbTrailLen() { return std::clamp(Mod::get()->getSavedValue<int>("hb-len", 120), 30, 480); }
-static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects"};
-static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes"};
+// the first four keep their old order, the two new ones are added at the end
+static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects", "hb-inf", "hb-opt"};
+static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes", "Infinite Trail", "Optimize"};
+static constexpr int HB_COUNT = 6;
+
+// how many extra boxes may overlap each other when Optimize is on (0 = none)
+static int hbOverlap() { return std::clamp(Mod::get()->getSavedValue<int>("hb-overlap", 0), 0, 20); }
+
+// "Infinite Trail" on = the trail is never trimmed, the length setting is ignored
+static std::string hbLenText() {
+    return hbGet("hb-inf")
+        ? std::string("Trail: infinite")
+        : fmt::format("Trail: {} frames", hbTrailLen());
+}
+
+// one saved trail box and which player it belongs to (0 = player 1, 1 = player 2)
+struct TrailBox { CCRect r; int who; };
+
+// "Optimize": a box is only kept when it has moved far enough from the last
+// kept one. With overlap 0 that is a full box (nothing overlaps); with overlap
+// N it is 1/(N+1) of a box, so up to N+1 boxes can cover the same spot
+static bool movedEnough(CCRect const& a, CCRect const& b) {
+    float dx = std::abs(a.getMidX() - b.getMidX());
+    float dy = std::abs(a.getMidY() - b.getMidY());
+    float k = static_cast<float>(hbOverlap() + 1);
+    return dx >= a.size.width / k || dy >= a.size.height / k;
+}
 
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
@@ -560,31 +586,56 @@ protected:
 
     // ---------- the "Hitbox" tab ----------
     CCLabelBMFont* m_hbLenLbl = nullptr;
+    CCLabelBMFont* m_hbOvLbl = nullptr;
 
     static std::string hbText(int i) {
         return fmt::format("{}: {}", HB_NAMES[i], hbGet(HB_KEYS[i]) ? "ON" : "OFF");
+    }
+
+    static std::string hbOvText() {
+        int n = hbOverlap();
+        return n == 0 ? std::string("Overlap: none") : fmt::format("Overlap: up to {}", n);
     }
 
     void buildHitboxTab() {
         int t = this->addTab("Hitbox");
         auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
         float cx = 51.f;
-        for (int i = 0; i < 4; i++) {
+        // 6 toggles: Player, Inner, Trail, Blocks, Infinite Trail, Optimize
+        for (int i = 0; i < HB_COUNT; i++) {
             auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
             btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 68.f - i * 32.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 78.f - i * 24.f});
             reg(btn);
         }
         auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onHbLen), 0.6f);
         minus->setTag(-30);
         auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onHbLen), 0.6f);
         plus->setTag(30);
-        m_hbLenLbl = CCLabelBMFont::create(fmt::format("Trail: {} frames", hbTrailLen()).c_str(), "chatFont.fnt");
+        m_hbLenLbl = CCLabelBMFont::create(hbLenText().c_str(), "chatFont.fnt");
         m_hbLenLbl->setScale(0.7f);
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 85.f, -70.f});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 85.f, -70.f});
-        m_mainLayer->addChildAtPosition(m_hbLenLbl, Anchor::Center, {cx, -70.f});
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 85.f, -68.f});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 85.f, -68.f});
+        m_mainLayer->addChildAtPosition(m_hbLenLbl, Anchor::Center, {cx, -68.f});
         reg(minus); reg(plus); reg(m_hbLenLbl);
+
+        // how many boxes may overlap (used by Optimize)
+        auto ovMinus = this->makeBtn("-", menu_selector(ModMenuWindow::onHbOverlap), 0.6f);
+        ovMinus->setTag(-1);
+        auto ovPlus = this->makeBtn("+", menu_selector(ModMenuWindow::onHbOverlap), 0.6f);
+        ovPlus->setTag(1);
+        m_hbOvLbl = CCLabelBMFont::create(hbOvText().c_str(), "chatFont.fnt");
+        m_hbOvLbl->setScale(0.7f);
+        m_buttonMenu->addChildAtPosition(ovMinus, Anchor::Center, {cx - 85.f, -92.f});
+        m_buttonMenu->addChildAtPosition(ovPlus, Anchor::Center, {cx + 85.f, -92.f});
+        m_mainLayer->addChildAtPosition(m_hbOvLbl, Anchor::Center, {cx, -92.f});
+        reg(ovMinus); reg(ovPlus); reg(m_hbOvLbl);
+    }
+
+    void onHbOverlap(CCObject* sender) {
+        int d = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(hbOverlap() + d, 0, 20));
+        m_hbOvLbl->setString(hbOvText().c_str());
     }
 
     void onHbToggle(CCObject* sender) {
@@ -592,12 +643,14 @@ protected:
         int i = btn->getTag();
         Mod::get()->setSavedValue<bool>(HB_KEYS[i], !hbGet(HB_KEYS[i]));
         static_cast<ButtonSprite*>(btn->getNormalImage())->setString(hbText(i).c_str());
+        // Infinite Trail changes what the length label says
+        m_hbLenLbl->setString(hbLenText().c_str());
     }
 
     void onHbLen(CCObject* sender) {
         int d = static_cast<CCNode*>(sender)->getTag();
         Mod::get()->setSavedValue<int>("hb-len", std::clamp(hbTrailLen() + d, 30, 480));
-        m_hbLenLbl->setString(fmt::format("Trail: {} frames", hbTrailLen()).c_str());
+        m_hbLenLbl->setString(hbLenText().c_str());
     }
 
     void onTrajToggle(CCObject*) {
@@ -1201,7 +1254,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> duals; // dual portals in this level
         bool dualsFound = false;
         Ref<CCDrawNode> boxes;
-        std::deque<CCRect> trail;
+        std::deque<TrailBox> trail;   // finite trail: one box per frame
+        // Infinite Trail: boxes are drawn once into their own node and never
+        // redrawn, so the cost per frame stays small however long it gets
+        Ref<CCDrawNode> trailNode;
+        int trailCount = 0;
+        CCRect lastKept[2];
+        bool hasLast[2] = {false, false};
         CCLabelBMFont* info = nullptr;
         std::vector<GameObject*> nearby; // hitbox candidates
         int nearbyAge = 0;
@@ -1230,8 +1289,17 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
         if (m_fields->boxes) m_fields->boxes->clear();
+        this->clearTrailNode();
         m_fields->left = 0;
         this->clearLines();
+    }
+
+    // wipes the Infinite Trail drawing and its bookkeeping
+    void clearTrailNode() {
+        if (m_fields->trailCount > 0 && m_fields->trailNode) m_fields->trailNode->clear();
+        m_fields->trailCount = 0;
+        m_fields->hasLast[0] = false;
+        m_fields->hasLast[1] = false;
     }
 
     void clearLines() {
@@ -1430,24 +1498,63 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         d->clear();
         bool outer = hbGet("hb-player"), inner = hbGet("hb-inner");
         bool trail = hbGet("hb-trail"), objects = hbGet("hb-objects");
+        bool inf = hbGet("hb-inf"), opt = hbGet("hb-opt");
 
         if (!outer && !inner && !trail && !objects) {
             m_fields->trail.clear();
+            this->clearTrailNode();
             return;
         }
 
         PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
-        if (!trail) m_fields->trail.clear();
-        for (auto p : players) {
+
+        // Infinite Trail lives in its own node, the finite one in the deque
+        if (!trail || !inf) this->clearTrailNode();
+        if (!trail || inf) m_fields->trail.clear();
+        if (trail && inf && !m_fields->trailNode) {
+            auto node = CCDrawNode::create();
+            m_objectLayer->addChild(node, 1001);
+            m_fields->trailNode = node;
+        }
+
+        auto const trailColor = ccc4f(1.f, 0.6f, 0.f, 0.5f);
+        for (int who = 0; who < 2; who++) {
+            auto p = players[who];
             if (!p) continue;
             CCRect box = p->getObjectRect();
-            if (trail && !p->m_isDead) m_fields->trail.push_back(box);
+            if (trail && !p->m_isDead) {
+                if (inf) {
+                    // Optimize: skip a box that still overlaps the last kept one
+                    auto& last = m_fields->lastKept[who];
+                    if (!opt || !m_fields->hasLast[who] || movedEnough(box, last)) {
+                        drawBox(m_fields->trailNode.data(), box, trailColor);
+                        last = box;
+                        m_fields->hasLast[who] = true;
+                        m_fields->trailCount++;
+                    }
+                } else {
+                    m_fields->trail.push_back({box, who});
+                }
+            }
             if (outer) drawBox(d, box, ccc4f(1.f, 0.f, 0.f, 1.f));
             if (inner) drawBox(d, static_cast<GameObject*>(p)->getObjectRect(0.3f, 0.3f), ccc4f(0.2f, 0.6f, 1.f, 1.f));
         }
-        while (static_cast<int>(m_fields->trail.size()) > hbTrailLen() * (players[1] ? 2 : 1))
-            m_fields->trail.pop_front();
-        for (auto const& r : m_fields->trail) drawBox(d, r, ccc4f(1.f, 0.6f, 0.f, 0.5f));
+
+        if (trail && !inf) {
+            size_t cap = static_cast<size_t>(hbTrailLen()) * (players[1] ? 2 : 1);
+            while (m_fields->trail.size() > cap) m_fields->trail.pop_front();
+            CCRect kept[2];
+            bool haveKept[2] = {false, false};
+            for (auto const& t : m_fields->trail) {
+                if (opt) {
+                    // overlapping boxes of the same player are not drawn
+                    if (haveKept[t.who] && !movedEnough(t.r, kept[t.who])) continue;
+                    kept[t.who] = t.r;
+                    haveKept[t.who] = true;
+                }
+                drawBox(d, t.r, trailColor);
+            }
+        }
 
         if (!objects || !m_objects) {
             m_fields->nearby.clear();
@@ -1469,13 +1576,24 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (isClose(obj, range * 1.5f)) m_fields->nearby.push_back(obj);
             }
         }
+        // Optimize: only the area around the player, and identical stacked boxes once
+        float objRange = opt ? range * 0.6f : range;
+        std::set<std::tuple<int, int, int, int>> seen;
         // current rects every frame, so moving objects stay accurate
         for (auto obj : m_fields->nearby) {
-            if (!isClose(obj, range)) continue;
+            if (!isClose(obj, objRange)) continue;
+            auto rect = obj->getObjectRect();
+            if (opt) {
+                auto key = std::make_tuple(
+                    static_cast<int>(rect.origin.x), static_cast<int>(rect.origin.y),
+                    static_cast<int>(rect.size.width), static_cast<int>(rect.size.height)
+                );
+                if (!seen.insert(key).second) continue;
+            }
             auto type = obj->m_objectType;
             bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
             bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-            drawBox(d, obj->getObjectRect(), hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
+            drawBox(d, rect, hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
                 : solid ? ccc4f(0.2f, 0.4f, 1.f, 0.9f) : ccc4f(0.2f, 1.f, 0.4f, 0.9f));
         }
     }
@@ -1548,4 +1666,3 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
 };
-
