@@ -193,22 +193,27 @@ static int g_presses = 0; // presses sent this attempt, shown on screen
 static void nextLivePlan() {
     int died = g_planTick / g_planStep;
     g_liveAttempts++;
-    if (died > g_liveBest) {
+    // a late jump only lives a few ticks longer: don't keep those
+    int margin = std::max(1, 30 / g_planStep);
+    if (g_liveAttempts == 1 || died > g_liveBest + margin) {
         g_liveBase = g_plan;
         g_liveBase.resize(died, 0);
         g_liveBest = died;
         g_liveTry = 0;
     }
-    // first every distance back from the death with 4 lengths, then random
-    bool ordered = g_liveTry < 256;
-    int back = ordered ? g_liveTry / 4 + 1 : std::rand() % 96 + 1;
-    int len = ordered ? 1 << (g_liveTry % 4) : std::rand() % 12 + 1;
+    // ticks before the death to press at, most likely jump timings first
+    static int const LEAD[] = {48, 36, 60, 28, 72, 20, 84, 42, 54, 32, 66, 24, 96, 16, 120, 12};
+    bool ordered = g_liveTry < 64;
+    int lead = ordered ? LEAD[g_liveTry % 16] : std::rand() % 384 + 4;
+    // lengths: a tap first, then longer holds
+    int ticks = ordered ? 4 << (g_liveTry / 16) * 2 : std::rand() % 96 + 4;
     g_liveTry++;
-    int from = std::max(0, g_liveBest - back);
+    int from = std::max(0, g_liveBest - std::max(1, lead / g_planStep));
+    int len = std::max(1, ticks / g_planStep);
     g_plan = g_liveBase;
-    if (static_cast<int>(g_plan.size()) < from + len) g_plan.resize(from + len, 0);
-    char value = g_plan[from] == 1 ? 0 : 1;
-    for (int i = from; i < from + len; i++) g_plan[i] = value;
+    bool held = from < static_cast<int>(g_plan.size()) && g_plan[from] == 1;
+    g_plan.resize(from, 0); // drop later presses, this one replaces them
+    g_plan.insert(g_plan.end(), len, held ? 0 : 1);
 }
 static char const* pfLiveText() { return g_live ? "Live Bot: ON" : "Live Bot: OFF"; }
 static char const* pfAutoText() {
@@ -2106,4 +2111,3 @@ class $modify(PathPlayLayer, PlayLayer) {
         hud->setString(t.c_str());
     }
 };
- 
