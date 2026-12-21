@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -170,6 +171,14 @@ static bool movedEnough(CCRect const& a, CCRect const& b) {
     float k = static_cast<float>(hbOverlap() + 1);
     return dx >= a.size.width / k || dy >= a.size.height / k;
 }
+
+// path search settings; the request is picked up by the next PlayLayer frame
+static bool g_pfRequest = false;
+static char const* PF_METHODS[] = {"Branch", "Wide", "Random"};
+static int pfMethod() { return std::clamp(Mod::get()->getSavedValue<int>("pf-method", 0), 0, 2); }
+static int pfStep() { return std::clamp(Mod::get()->getSavedValue<int>("pf-step", 4), 1, 8); }
+static std::string pfMethodText() { return fmt::format("Spread: {}", PF_METHODS[pfMethod()]); }
+static std::string pfStepText() { return fmt::format("Step: {} ticks", pfStep()); }
 
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
@@ -712,14 +721,41 @@ protected:
         reg(tog);
 
         auto note = CCLabelBMFont::create(
-            "Shows X, Y, speed and alignment in levels.\n"
-            "Alignment: Y offset inside a 30 unit block.\n"
-            "Swift: click and release in one frame.\n"
-            "Path searching is not added yet.", "chatFont.fnt"
+            "Search looks ahead by the Trajectory length.\n"
+            "Pause, tap Search, then resume.", "chatFont.fnt"
         );
         note->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 0.f});
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 32.f});
         reg(note);
+
+        auto method = this->makeBtn(pfMethodText().c_str(), menu_selector(ModMenuWindow::onPfMethod), 0.6f);
+        auto step = this->makeBtn(pfStepText().c_str(), menu_selector(ModMenuWindow::onPfStep), 0.6f);
+        auto go = this->makeBtn("Search", menu_selector(ModMenuWindow::onPfSearch), 0.6f);
+        m_buttonMenu->addChildAtPosition(method, Anchor::Center, {cx, -4.f});
+        m_buttonMenu->addChildAtPosition(step, Anchor::Center, {cx, -38.f});
+        m_buttonMenu->addChildAtPosition(go, Anchor::Center, {cx, -74.f});
+        reg(method); reg(step); reg(go);
+    }
+
+    static void relabel(CCObject* sender, std::string const& text) {
+        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
+        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text.c_str());
+    }
+
+    void onPfMethod(CCObject* sender) {
+        Mod::get()->setSavedValue<int>("pf-method", (pfMethod() + 1) % 3);
+        relabel(sender, pfMethodText());
+    }
+
+    void onPfStep(CCObject* sender) {
+        Mod::get()->setSavedValue<int>("pf-step", pfStep() >= 8 ? 1 : pfStep() * 2);
+        relabel(sender, pfStepText());
+    }
+
+    void onPfSearch(CCObject*) {
+        g_pfRequest = PlayLayer::get() != nullptr;
+        Notification::create(g_pfRequest ? "Search queued" : "Open a level first",
+            NotificationIcon::Info, 1.5f)->show();
     }
 
     void onPfToggle(CCObject* sender) {
@@ -1328,6 +1364,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> nearby; // hitbox candidates
         int nearbyAge = 0;
         bool linesClear = false;
+        Ref<CCDrawNode> found; // best path from the last search
+        CCLabelBMFont* foundLbl = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1662,8 +1700,123 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
+    // Tree search over inputs. Every node is replayed from the real player,
+    // so no half-restored state is reused. Actions: 0 release, 1 hold,
+    // 2 swift (press and release on the same frame).
+    void runSearch() {
+        if (!this->trajReady() || m_player1->m_isDead) return;
+        auto fake = m_fields->fake.data();
+        int method = pfMethod(), chunk = pfStep();
+        int goal = std::max(1, g_trajLen / chunk);
+        bool startHeld = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+
+        std::deque<std::vector<char>> open = {{}};
+        std::set<std::tuple<int, int, int, int>> seen;
+        std::vector<char> best;
+        std::vector<CCPoint> bestPts;
+        bool solved = false;
+        int tried = 0;
+        auto start = std::chrono::steady_clock::now();
+
+        // hard limit of 2 seconds, the game freezes while this runs
+        while (!open.empty() && !solved &&
+               std::chrono::steady_clock::now() - start < std::chrono::seconds(2)) {
+            // Branch = depth first, Wide = level by level, Random = any open node
+            if (method == 2) std::swap(open[std::rand() % open.size()], open.back());
+            auto node = method == 1 ? open.front() : open.back();
+            if (method == 1) open.pop_front(); else open.pop_back();
+
+            for (int action = 2; action >= 0 && !solved; action--) {
+                auto path = node;
+                path.push_back(static_cast<char>(action));
+                this->trajStart(m_player1, startHeld);
+                g_simulating = true;
+                std::vector<CCPoint> pts = {fake->getPosition()};
+                bool held = startHeld;
+                for (char a : path) {
+                    bool want = a == 1;
+                    if (want != held) {
+                        if (want) fake->pushButton(PlayerButton::Jump);
+                        else fake->releaseButton(PlayerButton::Jump);
+                        held = want;
+                    }
+                    g_fakeHold = want || a == 2;
+                    if (a == 2) {
+                        fake->pushButton(PlayerButton::Jump);
+                        fake->releaseButton(PlayerButton::Jump);
+                    }
+                    for (int i = 0; i < chunk && !g_fakeDead && !g_fakeStop; i++) {
+                        fake->update(g_realDt);
+                        fake->updateRotation(g_realDt);
+                        auto box = fake->getObjectRect();
+                        box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f,
+                            box.size.width + 16.f, box.size.height + 16.f);
+                        for (auto portal : m_fields->duals) {
+                            if (box.intersectsRect(portal->getObjectRect())) g_fakeStop = true;
+                        }
+                        if (g_fakeStop) break;
+                        this->checkCollisions(fake, g_realDt, false);
+                        pts.push_back(fake->getPosition());
+                    }
+                    if (g_fakeDead || g_fakeStop) break;
+                }
+                g_simulating = false;
+                tried++;
+                if (g_fakeDead || g_fakeStop) continue;
+                if (path.size() > best.size()) {
+                    best = path;
+                    bestPts = pts;
+                    solved = static_cast<int>(path.size()) >= goal;
+                }
+                // drop states that are almost the same as one already queued
+                auto key = std::make_tuple(static_cast<int>(path.size()),
+                    static_cast<int>(fake->getPositionY()),
+                    static_cast<int>(fake->m_yVelocity * 4.0),
+                    (fake->m_isUpsideDown ? 2 : 0) + (held ? 1 : 0));
+                if (seen.insert(key).second) open.push_back(path);
+            }
+        }
+        m_fields->left = 0;
+        m_fields->dirty = 15;
+
+        if (!m_fields->found) {
+            auto node = CCDrawNode::create();
+            m_objectLayer->addChild(node, 1002);
+            m_fields->found = node;
+            m_fields->foundLbl = CCLabelBMFont::create("", "chatFont.fnt");
+            m_fields->foundLbl->setScale(0.55f);
+            m_fields->foundLbl->setAnchorPoint({0.f, 0.f});
+            m_fields->foundLbl->setPosition({5.f, 10.f});
+            this->addChild(m_fields->foundLbl, 1000);
+        }
+        m_fields->found->clear();
+        for (size_t i = 1; i < bestPts.size(); i++) {
+            m_fields->found->drawSegment(bestPts[i - 1], bestPts[i], 0.8f, ccc4f(0.2f, 1.f, 1.f, 1.f));
+        }
+        // list the inputs as tick numbers from where the search started
+        std::string inputs;
+        int shown = 0;
+        bool held = startHeld;
+        for (size_t i = 0; i < best.size() && shown < 8; i++) {
+            bool want = best[i] == 1;
+            if (best[i] != 2 && want == held) continue;
+            inputs += fmt::format(" {}{}", best[i] == 2 ? "S" : want ? "D" : "U",
+                static_cast<int>(i) * chunk);
+            held = want;
+            shown++;
+        }
+        auto text = fmt::format("{}: {} {}/{} ticks, {} tried\n{}",
+            PF_METHODS[method], solved ? "solved" : "best", best.size() * chunk,
+            goal * chunk, tried, inputs);
+        m_fields->foundLbl->setString(text.c_str());
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        if (g_pfRequest) {
+            g_pfRequest = false;
+            this->runSearch();
+        }
         this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
