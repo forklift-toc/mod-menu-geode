@@ -1706,7 +1706,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     // run the hidden player, flipping jump at these ticks; returns ticks survived
-    int predict(int ticks, std::vector<int> const& flips, float* y, float* vy) {
+    int predict(int ticks, std::vector<int> const& flips, float* y, float* vy,
+                int* flags, bool* stopped) {
+        if (stopped) *stopped = false;
         if (!this->trajReady()) return 0;
         auto fake = m_fields->fake.data();
         bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
@@ -1739,9 +1741,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
+        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0);
         g_simulating = false;
-        // stopped by something unpredictable is not a death
-        int life = g_fakeDead ? i : ticks;
+        // only count the ticks that were really checked
+        int life = g_fakeDead || g_fakeStop ? i : ticks;
+        if (stopped) *stopped = g_fakeStop && !g_fakeDead;
         m_fields->left = 0;
         m_fields->dirty = 15;
         return life;
@@ -1886,6 +1890,7 @@ class $modify(PathPlayLayer, PlayLayer) {
     }
 };
 
-int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* y, float* vy) {
-    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips, y, vy);
+int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* y, float* vy,
+                int* flags, bool* stopped) {
+    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips, y, vy, flags, stopped);
 }
