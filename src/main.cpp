@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1278,6 +1277,16 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             if (type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin ||
                 type == GameObjectType::Collectible ||
                 obj->m_objectID == 286 || obj->m_objectID == 287) continue;
+            // the hidden player never touches a portal; the path ends there
+            static std::set<int> const portals = {10, 11, 12, 13, 45, 46, 47, 99, 101, 111,
+                200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
+            if (portals.count(obj->m_objectID)) {
+                if (obj->getPositionX() > player->getPositionX() &&
+                    player->getObjectRect().intersectsRect(obj->getObjectRect())) {
+                    g_stopWhy = "portal"; g_fakeStop = true;
+                }
+                continue;
+            }
             safe.push_back(obj);
         }
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
@@ -1691,7 +1700,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     // run the hidden player, flipping jump at these ticks; returns ticks survived
-    int predict(int ticks, std::vector<int> const& flips) {
+    int predict(int ticks, std::vector<int> const& flips, float* y, float* vy) {
         if (!this->trajReady()) return 0;
         auto fake = m_fields->fake.data();
         bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
@@ -1712,6 +1721,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             this->checkCollisions(fake, g_realDt, false);
             if (g_fakeDead || g_fakeStop) break;
         }
+        if (y) *y = fake->getPositionY();
+        if (vy) *vy = static_cast<float>(fake->m_yVelocity);
         g_simulating = false;
         // stopped by something unpredictable is not a death
         int life = g_fakeDead ? i : ticks;
@@ -1859,6 +1870,6 @@ class $modify(PathPlayLayer, PlayLayer) {
     }
 };
 
-int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips) {
-    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips);
+int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* y, float* vy) {
+    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips, y, vy);
 }
