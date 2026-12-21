@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1689,22 +1690,23 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
-    // run the hidden player with a given input pattern, count ticks survived
-    int predict(int ticks, int from, int to) {
+    // run the hidden player, flipping jump at these ticks; returns ticks survived
+    int predict(int ticks, std::vector<int> const& flips) {
         if (!this->trajReady()) return 0;
         auto fake = m_fields->fake.data();
         bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         this->trajStart(m_player1, held);
         g_simulating = true;
+        size_t pos = 0;
         int i = 0;
         for (; i < ticks; i++) {
-            bool want = i >= from && i < to;
-            if (want != held) {
-                if (want) fake->pushButton(PlayerButton::Jump);
+            while (pos < flips.size() && flips[pos] <= i) {
+                held = !held;
+                if (held) fake->pushButton(PlayerButton::Jump);
                 else fake->releaseButton(PlayerButton::Jump);
-                held = want;
+                pos++;
             }
-            g_fakeHold = want;
+            g_fakeHold = held;
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
@@ -1857,6 +1859,6 @@ class $modify(PathPlayLayer, PlayLayer) {
     }
 };
 
-int predictSurvival(PlayLayer* pl, int ticks, int from, int to) {
-    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, from, to);
+int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips) {
+    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips);
 }
