@@ -97,8 +97,9 @@ class $modify(DriftPlayLayer, PlayLayer) {
         pr.startX = m_player1->getPositionX();
         pr.tick = 0;
         float vy = 0.f;
-        pr.simLife = predictPlan(this, WINDOW, {}, &pr.simY, &vy);
-        pr.active = true;
+        bool stopped = false;
+        pr.simLife = predictPlan(this, WINDOW, {}, &pr.simY, &vy, nullptr, &stopped);
+        pr.active = !stopped; // nothing to compare if it couldn't finish
     }
 
     void onQuit() {
@@ -113,3 +114,4 @@ class $modify(DriftPlayLayer, PlayLayer) {
         PlayLayer::onQuit();
     }
 };
+ 
