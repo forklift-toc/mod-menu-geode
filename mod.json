@@ -18,6 +18,12 @@
 			"name": "Group Viewer Button",
 			"description": "Show the group viewer button in the editor.",
 			"default": true
+		},
+		"drift-logger": {
+			"type": "bool",
+			"name": "Drift Logger",
+			"description": "Log where predictions differ from real physics.",
+			"default": false
 		}
 	}
 }
