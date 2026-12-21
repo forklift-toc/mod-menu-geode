@@ -98,7 +98,7 @@ namespace {
         bool active = false;
         std::vector<Branch> beam, next;
         std::set<std::tuple<int, int, bool, int>> seen;
-        bool blind = false; // some branch reached something we can't simulate
+        bool blind = false; // the best path ends in something we can't simulate
         std::vector<int> best;
         int life = 0, sims = 0, t = 0, chunk = 12;
         size_t i = 0, width = 24;
@@ -173,8 +173,7 @@ namespace {
                 bool stopped = false;
                 int got = predictPlan(pl, len, c.flips, &c.y, &c.vy, &flags, &stopped);
                 q.sims++;
-                if (got > q.life) { q.life = got; q.best = c.flips; }
-                if (stopped) q.blind = true;
+                if (got > q.life) { q.life = got; q.best = c.flips; q.blind = stopped; }
                 if (got < len) continue;
                 if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held, flags).second)
                     q.next.push_back(std::move(c));
