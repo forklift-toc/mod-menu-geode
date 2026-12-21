@@ -22,7 +22,7 @@
 #include <set>
 #include <tuple>
 
-#include <fstream>
+#include <sstream>
 
 using namespace geode::prelude;
 
@@ -1140,14 +1140,15 @@ static void loadBoosts() {
     static bool loaded = false;
     if (loaded) return;
     loaded = true;
-    std::ifstream in(Mod::get()->getSaveDir() / "boosts.txt");
+    std::istringstream in(utils::file::readString(Mod::get()->getSaveDir() / "boosts.txt").unwrapOr(""));
     int key; double vel; bool flips;
     while (in >> key >> vel >> flips) g_learned[key] = {vel, flips};
 }
 
 static void saveBoosts() {
-    std::ofstream out(Mod::get()->getSaveDir() / "boosts.txt");
+    std::ostringstream out;
     for (auto const& [key, b] : g_learned) out << key << ' ' << b.yVel << ' ' << b.flips << '\n';
+    (void)utils::file::writeString(Mod::get()->getSaveDir() / "boosts.txt", out.str());
 }
 
 static int boostKey(PlayerObject* p, GameObject* obj) {
