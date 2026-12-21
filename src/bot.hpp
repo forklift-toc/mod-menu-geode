@@ -1,4 +1,3 @@
-
 #pragma once
 #include <Geode/Geode.hpp>
 #include <string>
@@ -16,4 +15,5 @@ namespace bot {
 
 // provided by main.cpp: ticks the hidden player survives when jump
 // flips at the given ticks (counted from now)
-int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips);
+int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips,
+                float* y = nullptr, float* vy = nullptr);
