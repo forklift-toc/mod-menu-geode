@@ -3,6 +3,9 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/EditorUI.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
@@ -114,11 +117,14 @@ static bool g_trajOn = false;
 static int g_trajLen = 90;
 static PlayerObject* g_fakePlayer = nullptr;
 static bool g_fakeDead = false;
+static bool g_fakeStop = false;  // prediction ends at things we must not activate
+static bool g_simulating = false;
+static float g_realDt = 0.25f; // step the game last used for the real player
 static int g_trajTps = 240;      // physics ticks per second the line is simulated at
 static bool g_trajAuto = true;   // follow speed triggers (time warp)
 
 static std::string lenText() {
-    return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / static_cast<float>(g_trajTps));
+    return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
 }
 
 $on_mod(Loaded) {
@@ -514,14 +520,9 @@ protected:
         m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
         reg(tog);
 
-        m_autoSpr = ButtonSprite::create(g_trajAuto ? "Match game: ON" : "Match game: OFF");
-        m_autoSpr->setScale(0.5f);
-        auto aut = CCMenuItemSpriteExtra::create(m_autoSpr, this, menu_selector(ModMenuWindow::onAutoToggle));
-        m_buttonMenu->addChildAtPosition(aut, Anchor::Center, {cx, 38.f});
-        reg(aut);
 
         auto note = CCLabelBMFont::create(
-            "Green: keep holding  Red: let go\nLine stops at the screen edge.\nSet TPS to your physics TPS.", "chatFont.fnt"
+            "Green: keep holding  Red: let go\nLine stops at the screen edge.\nFollows the game's step size.", "chatFont.fnt"
         );
         note->setScale(0.6f);
         m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
@@ -538,16 +539,6 @@ protected:
         m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -38.f});
         reg(minus); reg(plus); reg(m_trajLenLbl);
 
-        auto tminus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajTps), 0.6f);
-        tminus->setTag(-30);
-        auto tplus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajTps), 0.6f);
-        tplus->setTag(30);
-        m_trajTpsLbl = CCLabelBMFont::create(fmt::format("TPS: {}", g_trajTps).c_str(), "chatFont.fnt");
-        m_trajTpsLbl->setScale(0.8f);
-        m_buttonMenu->addChildAtPosition(tminus, Anchor::Center, {cx - 75.f, -68.f});
-        m_buttonMenu->addChildAtPosition(tplus, Anchor::Center, {cx + 75.f, -68.f});
-        m_mainLayer->addChildAtPosition(m_trajTpsLbl, Anchor::Center, {cx, -68.f});
-        reg(tminus); reg(tplus); reg(m_trajTpsLbl);
     }
 
     void onTrajToggle(CCObject*) {
@@ -935,6 +926,66 @@ class $modify(IconMenuLayer, MenuLayer) {
 // the game's own movement + collision code forward on the copy, and
 // draw where it ends up. Two paths: holding and not holding.
 // ---------------------------------------------------------------
+// record the real step, so TPS mods and time warp are followed
+class $modify(TrajectoryPlayer, PlayerObject) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (pl && pl->m_player1 == this && dt > 0.f) g_realDt = dt;
+        PlayerObject::update(dt);
+    }
+};
+
+// keep the simulated player from changing the level
+class $modify(TrajectoryGuard, GJBaseGameLayer) {
+    void playerTouchedRing(PlayerObject* player, RingObject* object) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::playerTouchedRing(player, object);
+    }
+    void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::playerTouchedTrigger(player, object);
+    }
+    void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::bumpPlayer(player, object);
+    }
+    void playerWillSwitchMode(PlayerObject* player, GameObject* object) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::playerWillSwitchMode(player, object);
+    }
+    void switchToFlyMode(PlayerObject* player, GameObject* object, bool noPortal, int type) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::switchToFlyMode(player, object, noPortal, type);
+    }
+    void flipGravity(PlayerObject* player, bool flip, bool noEffects) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::flipGravity(player, flip, noEffects);
+    }
+    void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
+    }
+    void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
+        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        GJBaseGameLayer::teleportPlayer(object, player);
+    }
+    void pickupItem(EffectGameObject* object) {
+        if (g_simulating) { g_fakeStop = true; return; }
+        GJBaseGameLayer::pickupItem(object);
+    }
+    void destroyObject(GameObject* object) {
+        if (g_simulating) { g_fakeStop = true; return; }
+        GJBaseGameLayer::destroyObject(object);
+    }
+};
+
+class $modify(TrajectoryObject, EnhancedGameObject) {
+    void activatedByPlayer(PlayerObject* player) {
+        if (g_fakePlayer && player == g_fakePlayer) return;
+        EnhancedGameObject::activatedByPlayer(player);
+    }
+};
+
 class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;
@@ -975,36 +1026,72 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         return m_fields->fake && m_fields->cp && m_fields->draw;
     }
 
-    std::vector<CCPoint> trajSim(bool hold, bool& died) {
+    std::vector<CCPoint> trajSim(PlayerObject* src, bool hold, bool& died) {
         std::vector<CCPoint> pts;
         auto fake = m_fields->fake.data();
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
+        g_fakeStop = false;
+        g_simulating = true;
 
-        m_player1->saveToCheckpoint(cp);
+        src->saveToCheckpoint(cp);
         fake->loadFromCheckpoint(cp);
+        // force the same mode and physics as the real player
+        fake->m_isShip = src->m_isShip;
+        fake->m_isBird = src->m_isBird;
+        fake->m_isBall = src->m_isBall;
+        fake->m_isDart = src->m_isDart;
+        fake->m_isRobot = src->m_isRobot;
+        fake->m_isSpider = src->m_isSpider;
+        fake->m_isSwing = src->m_isSwing;
+        fake->m_isUpsideDown = src->m_isUpsideDown;
+        fake->m_isSideways = src->m_isSideways;
+        fake->m_isOnGround = src->m_isOnGround;
+        fake->m_yVelocity = src->m_yVelocity;
+        fake->m_vehicleSize = src->m_vehicleSize;
+        fake->m_playerSpeed = src->m_playerSpeed;
+        fake->m_gravityMod = src->m_gravityMod;
+        fake->m_isDashing = src->m_isDashing;
+        fake->m_dashX = src->m_dashX;
+        fake->m_dashY = src->m_dashY;
+        fake->m_dashAngle = src->m_dashAngle;
+        fake->m_dashStartTime = src->m_dashStartTime;
+        fake->m_dashRing = src->m_dashRing;
+        fake->m_jumpBuffered = src->m_jumpBuffered;
+        fake->m_stateRingJump = src->m_stateRingJump;
+        fake->m_isOnSlope = src->m_isOnSlope;
+        fake->m_wasOnSlope = src->m_wasOnSlope;
+        fake->m_yVelocityBeforeSlope = src->m_yVelocityBeforeSlope;
+        fake->m_isOnGround2 = src->m_isOnGround2;
+        fake->m_accelerationOrSpeed = src->m_accelerationOrSpeed;
+        fake->m_isAccelerating = src->m_isAccelerating;
+        fake->m_platformerXVelocity = src->m_platformerXVelocity;
+        fake->m_isGoingLeft = src->m_isGoingLeft;
+        fake->m_gravity = src->m_gravity;
+        fake->setPosition(src->getPosition());
         fake->setVisible(false);
         if (hold) fake->pushButton(PlayerButton::Jump);
         else fake->releaseButton(PlayerButton::Jump);
 
         // one physics tick = 1/TPS seconds. Speed triggers (time warp)
         // stretch each tick, so follow that when "Match game" is on.
-        float warp = 1.f;
-        if (g_trajAuto && m_gameState.m_timeWarp > 0.f) warp = m_gameState.m_timeWarp;
-        float step = (60.f / static_cast<float>(g_trajTps)) * warp;
+        float step = g_realDt;
+        // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
+        int steps = std::min(static_cast<int>(g_trajLen * 0.25f / step), 4800);
         pts.push_back(fake->getPosition());
         // stop once the line has reached the far edge of the screen
         float scale = std::max(0.2f, m_objectLayer->getScale());
         float startX = fake->getPositionX();
         float reach = CCDirector::get()->getWinSize().width / scale;
-        pts.reserve(g_trajLen + 1);
-        for (int i = 0; i < g_trajLen && !g_fakeDead && std::abs(fake->getPositionX() - startX) < reach; i++) {
+        pts.reserve(steps + 1);
+        for (int i = 0; i < steps && !g_fakeDead && !g_fakeStop && std::abs(fake->getPositionX() - startX) < reach; i++) {
             fake->update(step);
             fake->updateRotation(step);
             this->checkCollisions(fake, step, false);
             pts.push_back(fake->getPosition());
         }
         died = g_fakeDead;
+        g_simulating = false;
         g_fakeDead = false;
         return pts;
     }
@@ -1044,13 +1131,17 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (now < m_fields->nextAt) return;
 
         m_fields->draw->clear();
-        bool d1 = false, d2 = false;
-        auto hold = this->trajSim(true, d1);
-        auto rel = this->trajSim(false, d2);
-        this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
-        this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+        PlayerObject* players[2] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
+        for (auto src : players) {
+            if (!src) continue;
+            bool d1 = false, d2 = false;
+            auto hold = this->trajSim(src, true, d1);
+            auto rel = this->trajSim(src, false, d2);
+            this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
+            this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+        }
 
         double done = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
-        m_fields->nextAt = done + std::max((done - now) * 3.0, 1.0 / 120.0);
+        m_fields->nextAt = done + std::max((done - now) * 8.0, 1.0 / 30.0);
     }
 };
