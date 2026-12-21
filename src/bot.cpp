@@ -1,3 +1,4 @@
+
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -5,19 +6,19 @@
 #include <Geode/modify/CCScheduler.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <set>
+#include <tuple>
 
 using namespace geode::prelude;
 
-// Branch tree bot. It simulates the hidden player ahead. When a branch dies,
-// child branches add one jump change shortly before that death (latest
-// first). The first branch that survives the whole horizon is played.
+// Branch tree bot. The tree grows one short chunk at a time, each branch
+// either holding or releasing. Branches that die are cut, and branches that
+// end up in nearly the same state are merged, so the ones kept are spread out.
 
 namespace {
     constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
-    constexpr int REPLAN = 24;    // ticks between checks
-    constexpr int STEP = 2;       // spacing between branches
-    constexpr int TAP = 4;        // ticks a tap lasts
-    constexpr int WIDTH = 60;     // branches per node
+    constexpr int REPLAN = 48;    // ticks between checks
 
     struct State {
         bool on = false;
@@ -27,38 +28,6 @@ namespace {
         bool held = false;
         int sims = 0, life = 0;
     } s;
-
-    struct Search {
-        PlayLayer* pl;
-        int limit, sims = 0, best = -1;
-        std::chrono::steady_clock::time_point end;
-        std::vector<int> flips, bestFlips;
-
-        int run() {
-            sims++;
-            int life = predictPlan(pl, HORIZON, flips);
-            if (life > best) { best = life; bestFlips = flips; }
-            return life;
-        }
-
-        void branch(int life) {
-            int lo = flips.empty() ? 0 : flips.back() + 1;
-            for (int k = 0; k < WIDTH && best < HORIZON; k++) {
-                int at = life - 1 - k * STEP;
-                if (at < lo) return;
-                // two moves: a short tap (change and change back), or a lasting change
-                for (int len : {TAP, 0}) {
-                    if (sims >= limit || std::chrono::steady_clock::now() > end) return;
-                    size_t old = flips.size();
-                    flips.push_back(at);
-                    if (len) flips.push_back(at + len);
-                    int child = run();
-                    if (child > life && child < HORIZON) branch(child);
-                    flips.resize(old);
-                }
-            }
-        }
-    };
 
     // ---- jump input -------------------------------------------------------
 
@@ -76,27 +45,59 @@ namespace {
         }
     }
 
+    struct Branch {
+        std::vector<int> flips;
+        bool held;
+        float y = 0.f, vy = 0.f;
+    };
+
     void replan(PlayLayer* pl) {
         bool deep = Mod::get()->getSavedValue<bool>("bot-boost", false);
-        Search q{pl, deep ? 1500 : 500};
-        q.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 1000 : 300);
-        // try what is left of the old plan first
-        for (size_t i = s.pos; i < s.plan.size(); i++) q.flips.push_back(std::max(0, s.plan[i] - s.off));
-        int life = q.run();
-        if (life < HORIZON) {
-            q.flips.clear();
-            life = q.run();
-            if (life < HORIZON) q.branch(life);
-            // holding: also search from letting go right now
-            if (s.held && q.best < HORIZON) {
-                q.flips = {0};
-                life = q.run();
-                if (life < HORIZON) q.branch(life);
+        int chunk = deep ? 8 : 12;
+        size_t width = deep ? 48 : 24;
+        auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 1500 : 500);
+
+        // keep the rest of the old plan if it is still safe
+        std::vector<int> old;
+        for (size_t i = s.pos; i < s.plan.size(); i++) old.push_back(std::max(0, s.plan[i] - s.off));
+        int life = predictPlan(pl, HORIZON, old);
+        int sims = 1, best = life;
+        std::vector<int> bestFlips = old;
+
+        std::vector<Branch> beam{{{}, s.held}};
+        for (int t = 0; best < HORIZON && t < HORIZON && !beam.empty(); t += chunk) {
+            std::vector<Branch> next;
+            std::set<std::tuple<int, int, bool>> seen;
+            int len = std::min(t + chunk, HORIZON);
+            for (auto const& b : beam) {
+                for (bool hold : {b.held, !b.held}) {
+                    if (best >= HORIZON || std::chrono::steady_clock::now() > end) break;
+                    Branch c = b;
+                    if (hold != c.held) c.flips.push_back(t);
+                    c.held = hold;
+                    int got = predictPlan(pl, len, c.flips, &c.y, &c.vy);
+                    sims++;
+                    bool alive = got >= len;
+                    int score = alive ? len : got;
+                    if (score > best) { best = score; bestFlips = c.flips; }
+                    if (!alive) continue;
+                    if (seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held).second)
+                        next.push_back(std::move(c));
+                }
             }
+            if (std::chrono::steady_clock::now() > end) break;
+            // too many: keep an even spread from lowest to highest
+            if (next.size() > width) {
+                std::sort(next.begin(), next.end(), [](Branch const& a, Branch const& b) { return a.y < b.y; });
+                std::vector<Branch> kept;
+                for (size_t i = 0; i < width; i++) kept.push_back(next[i * (next.size() - 1) / (width - 1)]);
+                next = std::move(kept);
+            }
+            beam = std::move(next);
         }
-        s.plan = q.bestFlips;
-        s.life = q.best;
-        s.sims = q.sims;
+        s.plan = bestFlips;
+        s.life = best;
+        s.sims = sims;
         s.off = 0;
         s.pos = 0;
     }
