@@ -335,13 +335,16 @@ namespace bot {
             Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
             return;
         }
+        if (pl->m_checkpointArray && pl->m_checkpointArray->count() > 0) {
+            Notification::create("Remove your checkpoints first", NotificationIcon::Info, 2.f)->show();
+            return;
+        }
         s = State();
         s.rng.seed(std::random_device{}());
         s.on = true;
         s.level = pl->m_level;
         s.needBase = true;       // the first anchor is made right after the level restarts
         s.pendingReset = true;   // restart on the next frame, not inside the button callback
-        pl->removeAllCheckpoints();
     }
 }
 
@@ -377,6 +380,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         if (s.anchors.empty()) return;
         beginAttempt(this);
+    }
+
+    // leaving the level must switch the bot off
+    void onQuit() {
+        s.on = false;
+        PlayLayer::onQuit();
     }
 
     void levelComplete() {
@@ -426,15 +435,12 @@ class $modify(BotScheduler, CCScheduler) {
             CCScheduler::update(dt);
             return;
         }
-        if (!s.on) {
-            CCScheduler::update(dt * n);     // plain speed-up when the bot is off
-            return;
-        }
+        bool botRun = s.on;
         auto t0 = std::chrono::steady_clock::now();
         float d = std::min(dt, 1.f / 30.f);
         for (int i = 0; i < n; i++) {
             CCScheduler::update(d);
-            if (!s.on) break;                // finished, stopped, or left practice mode
+            if (updatesPerFrame() <= 1 || (botRun && !s.on)) break;
             if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(60)) break;
         }
     }
