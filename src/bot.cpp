@@ -13,10 +13,11 @@ using namespace geode::prelude;
 // first). The first branch that survives the whole horizon is played.
 
 namespace {
-    constexpr int HORIZON = 180;  // ticks looked ahead (240 = 1 second)
+    constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
     constexpr int REPLAN = 24;    // ticks between checks
-    constexpr int STEP = 3;       // spacing between branches
-    constexpr int WIDTH = 40;     // branches per node
+    constexpr int STEP = 2;       // spacing between branches
+    constexpr int TAP = 4;        // ticks a tap lasts
+    constexpr int WIDTH = 60;     // branches per node
 
     struct State {
         bool on = false;
@@ -41,14 +42,20 @@ namespace {
         }
 
         void branch(int life) {
-            int lo = flips.empty() ? 0 : flips.back() + STEP;
+            int lo = flips.empty() ? 0 : flips.back() + 1;
             for (int k = 0; k < WIDTH && best < HORIZON; k++) {
                 int at = life - 1 - k * STEP;
-                if (at < lo || sims >= limit || std::chrono::steady_clock::now() > end) return;
-                flips.push_back(at);
-                int child = run();
-                if (child > life && child < HORIZON) branch(child);
-                flips.pop_back();
+                if (at < lo) return;
+                // two moves: a short tap (change and change back), or a lasting change
+                for (int len : {TAP, 0}) {
+                    if (sims >= limit || std::chrono::steady_clock::now() > end) return;
+                    size_t old = flips.size();
+                    flips.push_back(at);
+                    if (len) flips.push_back(at + len);
+                    int child = run();
+                    if (child > life && child < HORIZON) branch(child);
+                    flips.resize(old);
+                }
             }
         }
     };
@@ -71,8 +78,8 @@ namespace {
 
     void replan(PlayLayer* pl) {
         bool deep = Mod::get()->getSavedValue<bool>("bot-boost", false);
-        Search q{pl, deep ? 600 : 200};
-        q.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 400 : 120);
+        Search q{pl, deep ? 1500 : 500};
+        q.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 1000 : 300);
         // try what is left of the old plan first
         for (size_t i = s.pos; i < s.plan.size(); i++) q.flips.push_back(std::max(0, s.plan[i] - s.off));
         int life = q.run();
@@ -80,6 +87,12 @@ namespace {
             q.flips.clear();
             life = q.run();
             if (life < HORIZON) q.branch(life);
+            // holding: also search from letting go right now
+            if (s.held && q.best < HORIZON) {
+                q.flips = {0};
+                life = q.run();
+                if (life < HORIZON) q.branch(life);
+            }
         }
         s.plan = q.bestFlips;
         s.life = q.best;
