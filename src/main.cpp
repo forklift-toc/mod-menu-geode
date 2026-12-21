@@ -1016,15 +1016,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;
         Ref<PlayerCheckpoint> cp;
-        Ref<CCDrawNode> draw;
-        int tick = 0;
-        double nextAt = 0.0; // earliest time for the next recalculation
+        Ref<CCDrawNode> lines[4]; // hold/release for each player
+        int turn = 0;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
     };
 
     // the fake player must never really die
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("PlayLayer::destroyPlayer", Priority::First);
+    }
+
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         if (g_fakePlayer && player == g_fakePlayer) {
             g_fakeDead = true;
@@ -1035,16 +1038,22 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        if (m_fields->draw) m_fields->draw->clear();
-        m_fields->nextAt = 0.0;
+        this->clearLines();
+    }
+
+    void clearLines() {
+        for (auto& line : m_fields->lines) {
+            if (line) line->clear();
+        }
     }
 
     bool trajReady() {
         if (!m_player1 || !m_objectLayer) return false;
-        if (!m_fields->draw) {
+        for (auto& line : m_fields->lines) {
+            if (line) continue;
             auto d = CCDrawNode::create();
             m_objectLayer->addChild(d, 1000);
-            m_fields->draw = d;
+            line = d;
         }
         if (!m_fields->fake) {
             auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
@@ -1055,7 +1064,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_fakePlayer = p;
         }
         if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
-        return m_fields->fake && m_fields->cp && m_fields->draw;
+        return m_fields->fake && m_fields->cp;
     }
 
     std::vector<CCPoint> trajSim(PlayerObject* src, bool hold, bool& died) {
@@ -1142,8 +1151,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         return pts;
     }
 
-    void trajDraw(std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
-        auto d = m_fields->draw.data();
+    void trajDraw(CCDrawNode* d, std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
         if (pts.size() < 2) return;
         // draw at most ~220 segments, long lines don't need every point
         size_t stride = std::max<size_t>(1, pts.size() / 220);
@@ -1160,34 +1168,26 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (!g_trajOn) {
-            if (m_fields->draw) m_fields->draw->clear();
+        if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
+            this->clearLines();
             return;
         }
-        if (!this->trajReady()) return;
-        if (m_player1->m_isDead) {
-            m_fields->draw->clear();
-            return;
-        }
-        // the old line stays valid between updates (it lives in level space),
-        // so only recalculate when enough time has passed. A slow
-        // calculation automatically means fewer of them.
-        using clk = std::chrono::steady_clock;
-        double now = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
-        if (now < m_fields->nextAt) return;
 
-        m_fields->draw->clear();
-        PlayerObject* players[2] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
-        for (auto src : players) {
-            if (!src) continue;
-            bool d1 = false, d2 = false;
-            auto hold = this->trajSim(src, true, d1);
-            auto rel = this->trajSim(src, false, d2);
-            this->trajDraw(hold, d1, ccc4f(0.2f, 1.f, 0.2f, 0.9f));
-            this->trajDraw(rel, d2, ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+        // one path per frame: every line refreshes often and no frame
+        // has to pay for all of them at once
+        bool dual = m_gameState.m_isDualMode && m_player2;
+        int job = m_fields->turn++ % (dual ? 4 : 2);
+        if (!dual) {
+            m_fields->lines[2]->clear();
+            m_fields->lines[3]->clear();
         }
 
-        double done = std::chrono::duration<double>(clk::now().time_since_epoch()).count();
-        m_fields->nextAt = done + std::max((done - now) * 8.0, 1.0 / 30.0);
+        bool hold = job % 2 == 0;
+        bool died = false;
+        auto pts = this->trajSim(job < 2 ? m_player1 : m_player2, hold, died);
+        auto line = m_fields->lines[job].data();
+        line->clear();
+        this->trajDraw(line, pts, died,
+            hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
 };
