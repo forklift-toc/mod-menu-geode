@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -935,6 +936,21 @@ class $modify(TrajectoryPlayer, PlayerObject) {
     }
 };
 
+// apply a mode portal to the simulated player only
+static void switchFake(PlayerObject* p, GameObject* portal) {
+    if (!portal) return;
+    int id = portal->m_objectID;
+    if (id != 12 && id != 13 && id != 47 && id != 111 && id != 660 &&
+        id != 745 && id != 1331 && id != 1933) return;
+    p->toggleFlyMode(id == 13, true);
+    p->toggleRollMode(id == 47, true);
+    p->toggleBirdMode(id == 111, true);
+    p->toggleDartMode(id == 660, true);
+    p->toggleRobotMode(id == 745, true);
+    p->toggleSpiderMode(id == 1331, true);
+    p->toggleSwingMode(id == 1933, true);
+}
+
 // keep the simulated player from changing the level
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
@@ -950,15 +966,15 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::bumpPlayer(player, object);
     }
     void playerWillSwitchMode(PlayerObject* player, GameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { switchFake(player, object); return; }
         GJBaseGameLayer::playerWillSwitchMode(player, object);
     }
     void switchToFlyMode(PlayerObject* player, GameObject* object, bool noPortal, int type) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { switchFake(player, object); return; }
         GJBaseGameLayer::switchToFlyMode(player, object, noPortal, type);
     }
     void flipGravity(PlayerObject* player, bool flip, bool noEffects) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { player->flipGravity(flip, true); return; }
         GJBaseGameLayer::flipGravity(player, flip, noEffects);
     }
     void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
