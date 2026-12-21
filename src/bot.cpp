@@ -27,6 +27,7 @@ namespace {
         size_t pos = 0;
         bool held = false;
         int sims = 0, life = 0;
+        bool blind = false;       // last search ran into something unknown
     } s;
 
     // ---- moving objects ---------------------------------------------------
@@ -90,13 +91,14 @@ namespace {
     };
 
     bool deepOn() { return Mod::get()->getSavedValue<bool>("bot-boost", false); }
-    bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", false); }
+    bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", true); }
 
     // a search that can stop after any branch and carry on next frame
     struct Search {
         bool active = false;
         std::vector<Branch> beam, next;
-        std::set<std::tuple<int, int, bool>> seen;
+        std::set<std::tuple<int, int, bool, int>> seen;
+        bool blind = false; // some branch reached something we can't simulate
         std::vector<int> best;
         int life = 0, sims = 0, t = 0, chunk = 12;
         size_t i = 0, width = 24;
@@ -119,7 +121,7 @@ namespace {
         q.budget = deepOn() ? 1500.0 : 500.0;
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
-        q.life = predictPlan(pl, HORIZON, q.best);
+        q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, nullptr, &q.blind);
         q.sims = 1;
         restart(deepOn() ? 8 : 12);
     }
@@ -128,6 +130,7 @@ namespace {
         q.active = false;
         s.plan = q.best;
         s.life = q.life;
+        s.blind = q.blind;
         s.sims = q.sims;
         s.off = 0;
         s.pos = 0;
@@ -154,7 +157,7 @@ namespace {
                 q.t += q.chunk;
                 if (q.beam.empty() || q.t >= HORIZON) {
                     // dead end: try again with finer clicks
-                    if (q.chunk <= 3) break;
+                    if (q.chunk <= 3 || q.blind) break;
                     restart(q.chunk / 2);
                 }
                 continue;
@@ -166,16 +169,19 @@ namespace {
                 Branch c = b;
                 if (hold != c.held) c.flips.push_back(q.t);
                 c.held = hold;
-                int got = predictPlan(pl, len, c.flips, &c.y, &c.vy);
+                int flags = 0;
+                bool stopped = false;
+                int got = predictPlan(pl, len, c.flips, &c.y, &c.vy, &flags, &stopped);
                 q.sims++;
                 if (got > q.life) { q.life = got; q.best = c.flips; }
+                if (stopped) q.blind = true;
                 if (got < len) continue;
-                if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held).second)
+                if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held, flags).second)
                     q.next.push_back(std::move(c));
             }
         }
         q.spent += used();
-        if (q.life >= HORIZON || q.spent >= q.budget || (q.chunk <= 3 && (q.beam.empty() || q.t >= HORIZON)))
+        if (q.life >= HORIZON || q.spent >= q.budget || ((q.chunk <= 3 || q.blind) && (q.beam.empty() || q.t >= HORIZON)))
             finish();
     }
 
@@ -251,6 +257,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         setHold(this, false);
         s.held = false;
         s.plan.clear();
+        s.blind = false;
         s.off = REPLAN;
         s.pos = 0;
     }
@@ -268,6 +275,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
         int due = !moving.empty() ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
+        // unknown ahead: look again as soon as we reach it
+        if (s.blind) due = std::min(due, std::max(4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
             begin(this);
             // spread off: do the whole search now
