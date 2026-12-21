@@ -45,10 +45,17 @@ namespace {
         seg->tries++;
         int last = seg->plan.empty() ? -1 : seg->plan.back();
         // latest click times go on last, so they are tried first
-        for (int t = std::max(last + 1, tickNo - BACK); t < tickNo; t += seg->step) {
-            Plan next = seg->plan;
-            next.push_back(t);
-            seg->todo.push_back(std::move(next));
+        // pushed earliest first, so the time just before the death is tried first,
+        // and at each time a quick tap before a press that stays held
+        std::vector<int> times;
+        for (int t = tickNo - 3; t > last && t >= tickNo - BACK; t -= seg->step) times.push_back(t);
+        for (auto it = times.rbegin(); it != times.rend(); ++it) {
+            Plan hold = seg->plan;
+            hold.push_back(*it);
+            Plan tap = hold;
+            tap.push_back(*it + 4);
+            seg->todo.push_back(std::move(hold));
+            seg->todo.push_back(std::move(tap));
         }
         while (seg->todo.empty() || seg->tries >= MAX_TRIES) {
             if (seg->step > 1) {
