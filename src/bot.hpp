@@ -12,6 +12,11 @@ namespace bot {
     void toggleBoost();
     char const* spreadText();
     void toggleSpread();
+    char const* methodText();
+    void toggleMethod();
+    char const* swarmText();
+    void toggleSwarm();
+    std::vector<cocos2d::CCPoint>* trace(); // predictPlan writes its path here
     int speed();
     void setSpeed(int v);
 }
