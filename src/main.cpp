@@ -58,15 +58,21 @@ static bool isNotTrigger(int id) {
     }
 }
 
-// FIX: only look at the slots that are really used (m_groupCount),
-// old code also read stale/empty slots.
-static bool inGroup(GameObject* obj, int id) {
-    if (id <= 0 || !obj || !obj->m_groups) return false;
+// calls fn(groupID) for each group the object is really in
+template <class F>
+static void forEachGroup(GameObject* obj, F&& fn) {
+    if (!obj || !obj->m_groups) return;
     int n = std::min<int>(obj->m_groupCount, 10);
     for (int i = 0; i < n; i++) {
-        if ((*obj->m_groups)[i] == id) return true;
+        int g = (*obj->m_groups)[i];
+        if (g > 0) fn(g);
     }
-    return false;
+}
+
+static bool inGroup(GameObject* obj, int id) {
+    bool found = false;
+    forEachGroup(obj, [&](int g) { found = found || g == id; });
+    return found;
 }
 
 // group a trigger targets (a Pulse on a color channel is not a group)
@@ -80,16 +86,6 @@ static int secondOf(EffectGameObject* e) {
     return e->m_centerGroupID;
 }
 
-// FIX: must be a real trigger object AND actually target this group
-static bool targetsGroup(GameObject* obj, int id) {
-    if (id <= 0 || !obj) return false;
-    if (!obj->m_isTrigger) return false;
-    if (isNotTrigger(obj->m_objectID)) return false;
-    auto eff = typeinfo_cast<EffectGameObject*>(obj);
-    if (!eff) return false;
-    return targetOf(eff) == id || secondOf(eff) == id;
-}
-
 struct GroupInfo {
     int objs = 0;
     std::map<int, int> triggers; // trigger object id -> how many
@@ -99,6 +95,12 @@ static bool isRealTrigger(GameObject* obj) {
     if (!obj || !obj->m_isTrigger) return false;
     if (isNotTrigger(obj->m_objectID)) return false;
     return typeinfo_cast<EffectGameObject*>(obj) != nullptr;
+}
+
+static bool targetsGroup(GameObject* obj, int id) {
+    if (id <= 0 || !isRealTrigger(obj)) return false;
+    auto eff = static_cast<EffectGameObject*>(obj);
+    return targetOf(eff) == id || secondOf(eff) == id;
 }
 
 // same group id = same colour, like a colour channel swatch
@@ -417,13 +419,7 @@ protected:
         std::map<int, GroupInfo> all;
         for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
             if (!obj) continue;
-            if (obj->m_groups) {
-                int n = std::min<int>(obj->m_groupCount, 10);
-                for (int i = 0; i < n; i++) {
-                    int g = (*obj->m_groups)[i];
-                    if (g > 0) all[g].objs++;
-                }
-            }
+            forEachGroup(obj, [&](int g) { all[g].objs++; });
             if (isRealTrigger(obj)) {
                 auto eff = typeinfo_cast<EffectGameObject*>(obj);
                 int g = targetOf(eff);
@@ -635,6 +631,23 @@ protected:
     void onView(CCObject*) {
         if (!this->needEditor()) return;
         int id = this->getId();
+        if (id > 0) {
+            this->viewGroup(id);
+            return;
+        }
+        // empty box: ask before selecting everything
+        Ref<ModMenuWindow> self = this;
+        geode::createQuickPopup(
+            "Select All?", "No group ID entered.\nSelect the <cy>whole level</c>?",
+            "Cancel", "Select All",
+            [self](auto, bool yes) {
+                // skip if the menu was closed in the meantime
+                if (yes && s_instance == self.data()) self->viewGroup(0);
+            }
+        );
+    }
+
+    void viewGroup(int id) {
         auto s = this->scan(id);
         auto& list = s.members.empty() ? s.triggers : s.members;
         if (list.empty()) {
@@ -684,13 +697,9 @@ protected:
                 int g = targetOf(eff);
                 if (g > 0 && (trigId == 0 || g < trigId)) trigId = g;
             }
-            if (obj->m_groups) {
-                int n = std::min<int>(obj->m_groupCount, 10);
-                for (int i = 0; i < n; i++) {
-                    int g = (*obj->m_groups)[i];
-                    if (g > 0 && (groupId == 0 || g < groupId)) groupId = g;
-                }
-            }
+            forEachGroup(obj, [&](int g) {
+                if (groupId == 0 || g < groupId) groupId = g;
+            });
         }
         int startId = trigId > 0 ? trigId : groupId;
         if (startId <= 0) {
@@ -1094,7 +1103,6 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     }
     void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
         if (g_simulating) { g_stopWhy = "dual portal"; g_fakeStop = true; return; }
-        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "dual portal"; g_fakeStop = true; return; }
         GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
     }
     void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
@@ -1165,6 +1173,15 @@ class $modify(TrajectoryRing, RingObject) {
     }
 };
 
+static void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col, float width = 0.4f) {
+    CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
+    CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
+    d->drawSegment(a, b, width, col);
+    d->drawSegment(b, c, width, col);
+    d->drawSegment(c, e, width, col);
+    d->drawSegment(e, a, width, col);
+}
+
 class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;
@@ -1186,6 +1203,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         Ref<CCDrawNode> boxes;
         std::deque<CCRect> trail;
         CCLabelBMFont* info = nullptr;
+        std::vector<GameObject*> nearby; // hitbox candidates
+        int nearbyAge = 0;
+        bool linesClear = false;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1207,6 +1227,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
         m_fields->trail.clear();
+        m_fields->nearby.clear();
+        m_fields->nearbyAge = 0;
         if (m_fields->boxes) m_fields->boxes->clear();
         m_fields->left = 0;
         this->clearLines();
@@ -1311,8 +1333,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_touchedRings.clear();
         // set the input state directly, so click counters see nothing
         fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
-        fake->m_jumpBuffered = hold;
-        fake->m_stateRingJump = hold;
+        // if already holding, keep the real buffer state (no free new click)
+        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        fake->m_jumpBuffered = hold && (!held || src->m_jumpBuffered);
+        fake->m_stateRingJump = hold && (!held || src->m_stateRingJump);
 
         // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
         m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
@@ -1367,13 +1391,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (died) {
             // player hitbox where the path dies
             auto r = m_fields->fake->getObjectRect();
-            CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
-            CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
-            auto red = ccc4f(1.f, 0.f, 0.f, 1.f);
-            d->drawSegment(a, b, 0.5f, red);
-            d->drawSegment(b, c, 0.5f, red);
-            d->drawSegment(c, e, 0.5f, red);
-            d->drawSegment(e, a, 0.5f, red);
+            drawBox(d, r, ccc4f(1.f, 0.f, 0.f, 1.f), 0.5f);
         }
     }
 
@@ -1401,15 +1419,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         m_fields->dirty |= bits;
     }
 
-    static void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col) {
-        CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
-        CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
-        d->drawSegment(a, b, 0.4f, col);
-        d->drawSegment(b, c, 0.4f, col);
-        d->drawSegment(c, e, 0.4f, col);
-        d->drawSegment(e, a, 0.4f, col);
-    }
-
     void drawHitboxes() {
         if (!m_player1 || !m_objectLayer) return;
         if (!m_fields->boxes) {
@@ -1421,6 +1430,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         d->clear();
         bool outer = hbGet("hb-player"), inner = hbGet("hb-inner");
         bool trail = hbGet("hb-trail"), objects = hbGet("hb-objects");
+
+        if (!outer && !inner && !trail && !objects) {
+            m_fields->trail.clear();
+            return;
+        }
 
         PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
         if (!trail) m_fields->trail.clear();
@@ -1435,14 +1449,30 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_fields->trail.pop_front();
         for (auto const& r : m_fields->trail) drawBox(d, r, ccc4f(1.f, 0.6f, 0.f, 0.5f));
 
-        if (!objects || !m_objects) return;
+        if (!objects || !m_objects) {
+            m_fields->nearby.clear();
+            m_fields->nearbyAge = 0;
+            return;
+        }
         float range = CCDirector::get()->getWinSize().width / std::max(0.2f, m_objectLayer->getScale());
         auto centre = m_player1->getPosition();
-        for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
-            if (!obj || std::abs(obj->getPositionX() - centre.x) > range) continue;
-            if (std::abs(obj->getPositionY() - centre.y) > range) continue;
+        auto isClose = [&](GameObject* obj, float r) {
+            return std::abs(obj->getPositionX() - centre.x) <= r &&
+                std::abs(obj->getPositionY() - centre.y) <= r;
+        };
+        // scan the whole level only every 10 frames, with a wider margin
+        if (m_fields->nearbyAge-- <= 0) {
+            m_fields->nearbyAge = 9;
+            m_fields->nearby.clear();
+            for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
+                if (!obj || obj->m_isTrigger || obj->m_objectType == GameObjectType::Decoration) continue;
+                if (isClose(obj, range * 1.5f)) m_fields->nearby.push_back(obj);
+            }
+        }
+        // current rects every frame, so moving objects stay accurate
+        for (auto obj : m_fields->nearby) {
+            if (!isClose(obj, range)) continue;
             auto type = obj->m_objectType;
-            if (type == GameObjectType::Decoration || obj->m_isTrigger) continue;
             bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
             bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
             drawBox(d, obj->getObjectRect(), hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
@@ -1454,9 +1484,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
-            this->clearLines();
+            if (!m_fields->linesClear) {
+                this->clearLines();
+                m_fields->linesClear = true;
+            }
             return;
         }
+        m_fields->linesClear = false;
 
         bool dual = m_gameState.m_isDualMode && m_player2;
         if (!dual) {
@@ -1514,3 +1548,4 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
 };
+
