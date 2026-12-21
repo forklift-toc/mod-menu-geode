@@ -184,36 +184,67 @@ static GJGameLevel* g_planLevel = nullptr;
 // live bot: learns on the real game, so moving objects and triggers are real
 static bool g_live = false;
 static int g_liveEvent = 0; // 1 = restart, 2 = died
-static std::vector<char> g_liveBase; // the plan that has got furthest
-static int g_liveBest = 0, g_liveTry = 0, g_liveAttempts = 0;
-static float g_livePercent = 0.f;
-static int g_presses = 0; // presses sent this attempt, shown on screen
+// A route is a list of presses placed by X position. Depth first: keep a press
+// that gets further, undo the previous one when every timing for the next fails.
+struct LivePress { float x, end, prevBest; int tryIndex; };
+static std::vector<LivePress> g_kept;
+static LivePress g_cand = {0.f, 0.f, 0.f, -1}; // tryIndex -1 = no candidate
+static float g_liveBest = -1.f, g_liveDeathX = 0.f, g_liveSpeed = 0.9f;
+static float g_liveJitter = 0.f, g_livePercent = 0.f;
+static int g_liveTry = 0, g_liveAttempts = 0, g_presses = 0;
 
-// called on death: keep the plan if it got further, then change one press
+static void resetLiveSearch() {
+    g_kept.clear();
+    g_cand = {0.f, 0.f, 0.f, -1};
+    g_liveBest = -1.f;
+    g_liveJitter = g_livePercent = 0.f;
+    g_liveTry = g_liveAttempts = 0;
+}
+
+// called once per death
 static void nextLivePlan() {
-    int died = g_planTick / g_planStep;
+    // how far before the death to press, in level units at 1x speed
+    static float const LEAD[] = {75, 60, 90, 45, 105, 120, 30, 135, 150, 165, 190, 220, 260, 300, 360, 15};
+    static float const HOLD[] = {4, 50, 140, 400}; // tap, short, long, very long
     g_liveAttempts++;
-    // a late jump only lives a few ticks longer: don't keep those
-    int margin = std::max(1, 30 / g_planStep);
-    if (g_liveAttempts == 1 || died > g_liveBest + margin) {
-        g_liveBase = g_plan;
-        g_liveBase.resize(died, 0);
-        g_liveBest = died;
+    if (g_liveBest < 0.f) {
+        g_liveBest = g_liveDeathX;
+    } else if (g_cand.tryIndex >= 0 && g_liveDeathX > g_liveBest + 30.f) {
+        // one block further than before: keep this press
+        g_kept.push_back(g_cand);
+        g_liveBest = g_liveDeathX;
         g_liveTry = 0;
     }
-    // ticks before the death to press at, most likely jump timings first
-    static int const LEAD[] = {48, 36, 60, 28, 72, 20, 84, 42, 54, 32, 66, 24, 96, 16, 120, 12};
-    bool ordered = g_liveTry < 64;
-    int lead = ordered ? LEAD[g_liveTry % 16] : std::rand() % 384 + 4;
-    // lengths: a tap first, then longer holds
-    int ticks = ordered ? 4 << (g_liveTry / 16) * 2 : std::rand() % 96 + 4;
-    g_liveTry++;
-    int from = std::max(0, g_liveBest - std::max(1, lead / g_planStep));
-    int len = std::max(1, ticks / g_planStep);
-    g_plan = g_liveBase;
-    bool held = from < static_cast<int>(g_plan.size()) && g_plan[from] == 1;
-    g_plan.resize(from, 0); // drop later presses, this one replaces them
-    g_plan.insert(g_plan.end(), len, held ? 0 : 1);
+    float scale = g_liveSpeed / 0.9f;
+    for (int guard = 0; guard < 1000; guard++) {
+        if (g_liveTry >= 64) {
+            if (g_kept.empty()) {
+                g_liveTry = 0;
+                g_liveJitter = std::fmod(g_liveJitter + 7.f, 15.f);
+            } else {
+                // dead end: take the last press back and try its next timing
+                auto last = g_kept.back();
+                g_kept.pop_back();
+                g_liveBest = last.prevBest;
+                g_liveTry = last.tryIndex + 1;
+            }
+            continue;
+        }
+        int i = g_liveTry++;
+        float x = g_liveBest - (LEAD[i % 16] + g_liveJitter) * scale;
+        float after = g_kept.empty() ? 0.f : g_kept.back().end;
+        if (x <= after) continue; // would overlap the previous press
+        g_cand = {x, x + HOLD[i / 16] * scale, g_liveBest, i};
+        return;
+    }
+    g_cand.tryIndex = -1;
+}
+
+static bool liveHeld(float x) {
+    for (auto const& p : g_kept) {
+        if (x >= p.x && x < p.end) return true;
+    }
+    return g_cand.tryIndex >= 0 && x >= g_cand.x && x < g_cand.end;
 }
 static char const* pfLiveText() { return g_live ? "Live Bot: ON" : "Live Bot: OFF"; }
 static char const* pfAutoText() {
@@ -805,11 +836,7 @@ protected:
         g_live = !g_live;
         g_playing = false;
         if (g_live) {
-            g_plan.clear();
-            g_planStep = pfStep();
-            g_liveBase.clear();
-            g_liveBest = g_liveTry = g_liveAttempts = 0;
-            g_livePercent = 0.f;
+            resetLiveSearch();
             g_planLevel = pl->m_level;
             g_liveEvent = 1;
         }
@@ -1238,12 +1265,23 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
 
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
+    static void liveTick(PlayLayer* pl) {
+        auto p1 = pl->m_player1;
+        g_liveSpeed = p1->m_playerSpeed;
+        bool want = liveHeld(p1->getPositionX());
+        if (want == g_planHeld) return;
+        g_planHeld = want;
+        if (want) g_presses++;
+        for (auto p : {p1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
+            if (!p) continue;
+            if (want) p->pushButton(PlayerButton::Jump);
+            else p->releaseButton(PlayerButton::Jump);
+        }
+    }
+
     // press or release for this tick, following the plan
     static void playTick(PlayLayer* pl) {
         int i = g_planTick / g_planStep;
-        if (g_live) {
-            while (i >= static_cast<int>(g_plan.size())) g_plan.push_back(0);
-        }
         if (i >= static_cast<int>(g_plan.size())) { g_playing = false; return; }
         char a = g_plan[i];
         bool want = a == 1;
@@ -1271,7 +1309,10 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
-            if (!g_simulating && !m_isDead && g_playing) playTick(pl);
+            if (!g_simulating && !m_isDead && g_playing) {
+                if (g_live) liveTick(pl);
+                else playTick(pl);
+            }
         }
         PlayerObject::update(dt);
     }
@@ -1490,7 +1531,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         PlayLayer::destroyPlayer(player, obj);
         // checked afterwards: some calls here don't actually kill
-        if (g_live && player && player->m_isDead) g_liveEvent = 2;
+        if (g_live && g_liveEvent == 0 && player && player->m_isDead) {
+            g_liveDeathX = player->getPositionX();
+            g_liveEvent = 2;
+        }
     }
 
     void resetLevel() {
@@ -1957,8 +2001,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         if (lbl) {
             lbl->setVisible(g_live);
-            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%\nticks {}, presses {}",
-                g_liveAttempts + 1, g_livePercent, g_planTick, g_presses).c_str());
+            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%\njumps kept {}, pressed {}",
+                g_liveAttempts + 1, g_livePercent, g_kept.size(), g_presses).c_str());
         }
         if (g_live && g_liveEvent) {
             if (g_liveEvent == 2) {
