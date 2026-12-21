@@ -13,9 +13,7 @@
 
 using namespace geode::prelude;
 
-// Branch tree bot. The tree grows one short chunk at a time, each branch
-// either holding or releasing. Branches that die are cut, and branches that
-// end up in nearly the same state are merged, so the ones kept are spread out.
+// Path bot. Follows one path and only tries a new click when that path dies.
 
 namespace {
     constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
@@ -121,71 +119,38 @@ namespace {
         }
     }
 
-    struct Branch {
-        std::vector<int> flips;
-        bool held;
-        float y = 0.f, vy = 0.f;
-    };
-
     bool deepOn() { return Mod::get()->getSavedValue<bool>("bot-boost", false); }
     bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", true); }
 
-    // a search that can stop after any branch and carry on next frame
+    // Follow one path. Only when it dies, try a new click just before the death.
+    // Depth first, and it can stop after any path and carry on next frame.
     struct Search {
         bool active = false;
-        std::vector<Branch> beam, next;
-        std::set<std::tuple<int, int, bool, int>> seen;
-        bool blind = false; // the best path ends in something we can't simulate
+        std::vector<std::vector<int>> todo; // the back is tried next
+        std::set<std::tuple<int, int, int, int>> seen; // deaths already explored
         std::vector<int> best;
-        int life = 0, sims = 0, t = 0, chunk = 12;
-        size_t i = 0, width = 24;
+        bool blind = false; // the best path ends in something we can't simulate
+        int life = 0, sims = 0, gap = 4, back = 72, limit = 600;
         double spent = 0.0, budget = 500.0; // milliseconds
     } q;
 
-    void restart(int chunk) {
-        q.chunk = chunk;
-        q.t = 0;
-        q.i = 0;
-        q.next.clear();
-        q.seen.clear();
-        q.beam = {Branch{{}, s.held}};
-    }
-
-    // before the full search: do nothing, then one tap just before the death
-    void trySimple(PlayLayer* pl) {
-        if (q.life >= HORIZON) return;
-        auto attempt = [&](std::vector<int> const& flips) {
-            path.clear();
-            bool stopped = false;
-            int got = predictPlan(pl, HORIZON, flips, nullptr, nullptr, nullptr, &stopped);
-            q.sims++;
-            showBranch(got < HORIZON && !stopped);
-            if (got > q.life) { q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
-            return got;
-        };
-        std::vector<int> base;
-        if (s.held) base.push_back(0); // let go first
-        int death = attempt(base);
-        for (int t = death - 6; t > 0 && t >= death - 72 && q.life < HORIZON; t -= 6) {
-            auto flips = base;
-            flips.push_back(t);
-            flips.push_back(t + 4);
-            attempt(flips);
-        }
+    std::vector<int> straight() { // no new input: just let go
+        return s.held ? std::vector<int>{0} : std::vector<int>{};
     }
 
     void begin(PlayLayer* pl) {
         q = Search();
         q.active = true;
-        q.width = deepOn() ? 48 : 24;
+        q.back = deepOn() ? 144 : 72;
+        q.limit = deepOn() ? 2000 : 600;
         q.budget = deepOn() ? 1500.0 : 500.0;
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
         q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, nullptr, &q.blind);
         q.sims = 1;
         clearSwarm(pl);
-        restart(deepOn() ? 8 : 12);
-        trySimple(pl);
+        q.todo = {straight()};
+        if (!q.best.empty()) q.todo.push_back(q.best);
     }
 
     void finish() {
@@ -204,49 +169,51 @@ namespace {
         using clock = std::chrono::steady_clock;
         auto t0 = clock::now();
         auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
-        while (q.life < HORIZON && q.spent + used() < q.budget) {
-            if (q.i >= q.beam.size()) {
-                // this layer is done: keep an even spread from lowest to highest
-                if (q.next.size() > q.width) {
-                    std::sort(q.next.begin(), q.next.end(), [](Branch const& a, Branch const& b) { return a.y < b.y; });
-                    std::vector<Branch> kept;
-                    for (size_t k = 0; k < q.width; k++) kept.push_back(q.next[k * (q.next.size() - 1) / (q.width - 1)]);
-                    q.next = std::move(kept);
-                }
-                q.beam = std::move(q.next);
-                q.next.clear();
+        bool done = false;
+        while (!done && used() < slice) {
+            if (q.life >= HORIZON || q.sims >= q.limit || q.spent + used() >= q.budget) {
+                done = true;
+                break;
+            }
+            if (q.todo.empty()) {
+                if (q.gap == 1) { done = true; break; }
+                // nothing worked: go again with every tick
+                q.gap = 1;
                 q.seen.clear();
-                q.i = 0;
-                q.t += q.chunk;
-                if (q.beam.empty() || q.t >= HORIZON) {
-                    // dead end: try again with finer clicks
-                    if (q.chunk <= 3 || q.blind) break;
-                    restart(q.chunk / 2);
-                }
+                q.todo = {straight()};
                 continue;
             }
-            if (used() >= slice) break;
-            auto const& b = q.beam[q.i++];
-            int len = std::min(q.t + q.chunk, HORIZON);
-            for (bool hold : {b.held, !b.held}) {
-                Branch c = b;
-                if (hold != c.held) c.flips.push_back(q.t);
-                c.held = hold;
-                int flags = 0;
-                bool stopped = false;
-                path.clear();
-                int got = predictPlan(pl, len, c.flips, &c.y, &c.vy, &flags, &stopped);
-                q.sims++;
-                showBranch(got < len && !stopped);
-                if (got > q.life) { q.life = got; q.best = c.flips; q.blind = stopped; bestPath = path; }
-                if (got < len) continue;
-                if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held, flags).second)
-                    q.next.push_back(std::move(c));
+            auto flips = std::move(q.todo.back());
+            q.todo.pop_back();
+            float y = 0.f, vy = 0.f;
+            int flags = 0;
+            bool stopped = false;
+            path.clear();
+            int got = predictPlan(pl, HORIZON, flips, &y, &vy, &flags, &stopped);
+            q.sims++;
+            showBranch(got < HORIZON && !stopped);
+            if (got > q.life) { q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
+            if (got >= HORIZON || stopped) continue;
+            // same death as an earlier path: its alternatives are already queued
+            if (!q.seen.emplace(got, std::lround(y / 3.f), std::lround(vy * 2.f), flags).second) continue;
+
+            std::vector<int> kept;
+            for (int t : flips) if (t < got) kept.push_back(t);
+            int last = kept.empty() ? -1 : kept.back();
+            std::vector<int> times;
+            for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap) times.push_back(t);
+            // pushed earliest first: the latest click is tried first, tap before hold
+            for (auto it = times.rbegin(); it != times.rend(); ++it) {
+                auto hold = kept;
+                hold.push_back(*it);
+                auto tap = hold;
+                tap.push_back(*it + 4);
+                q.todo.push_back(std::move(hold));
+                q.todo.push_back(std::move(tap));
             }
         }
         q.spent += used();
-        if (q.life >= HORIZON || q.spent >= q.budget || ((q.chunk <= 3 || q.blind) && (q.beam.empty() || q.t >= HORIZON)))
-            finish();
+        if (done || q.life >= HORIZON) finish();
     }
 
     // runs inside the player 1 update, before the physics step
