@@ -11,7 +11,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
-#include <Geode/modify/CCScheduler.hpp>
+#include "bot.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -170,92 +170,6 @@ static bool movedEnough(CCRect const& a, CCRect const& b) {
     float dy = std::abs(a.getMidY() - b.getMidY());
     float k = static_cast<float>(hbOverlap() + 1);
     return dx >= a.size.width / k || dy >= a.size.height / k;
-}
-
-// ---------- the bot ----------
-// Plays the real level. A route is a list of presses placed by X position,
-// found depth first: keep a press that gets further, undo it at a dead end.
-struct Press { float x, end, prevBest; int tryIndex; };
-
-struct Bot {
-    bool on = false, held = false;
-    int event = 0; // 1 = restart, 2 = died
-    GJGameLevel* level = nullptr;
-    std::vector<Press> kept;
-    Press cand = {0.f, 0.f, 0.f, -1}; // tryIndex -1 = none
-    float best = -1.f, deathX = 0.f, speed = 0.9f, jitter = 0.f, percent = 0.f;
-    int tryIndex = 0, attempts = 0, sinceProgress = 0;
-
-    void start(GJGameLevel* lvl) {
-        *this = Bot();
-        on = true;
-        event = 1;
-        level = lvl;
-    }
-
-    bool wants(float x) const {
-        for (auto const& p : kept) {
-            if (x >= p.x && x < p.end) return true;
-        }
-        return cand.tryIndex >= 0 && x >= cand.x && x < cand.end;
-    }
-
-    // called once per death: pick what to try next
-    void next() {
-        // distance before the death to press, in level units at 1x speed
-        static float const LEAD[] = {75, 60, 90, 45, 105, 120, 30, 135, 150, 165, 190, 220, 260, 300, 360, 15};
-        static float const HOLD[] = {4, 50, 140, 400};
-        attempts++;
-        sinceProgress++;
-        if (best < 0.f) {
-            best = deathX;
-        } else if (cand.tryIndex >= 0 && deathX > best + 30.f) {
-            kept.push_back(cand);
-            best = deathX;
-            tryIndex = sinceProgress = 0;
-        }
-        float scale = speed / 0.9f;
-        for (int guard = 0; guard < 1000; guard++) {
-            if (tryIndex >= 64) {
-                if (kept.empty()) {
-                    tryIndex = 0;
-                    jitter = std::fmod(jitter + 7.f, 15.f);
-                } else {
-                    Press last = kept.back();
-                    kept.pop_back();
-                    best = last.prevBest;
-                    tryIndex = last.tryIndex + 1;
-                }
-                continue;
-            }
-            int i = tryIndex++;
-            float x = best - (LEAD[i % 16] + jitter) * scale;
-            if (x <= (kept.empty() ? 0.f : kept.back().end)) continue;
-            cand = {x, x + HOLD[i / 16] * scale, best, i};
-            return;
-        }
-        cand.tryIndex = -1;
-    }
-};
-static Bot g_bot;
-
-static char const* botText() { return g_bot.on ? "Live Bot: ON" : "Live Bot: OFF"; }
-static char const* boostText() {
-    return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Stuck Boost: ON" : "Stuck Boost: OFF";
-}
-static int speedSetting() { return std::clamp(Mod::get()->getSavedValue<int>("speed", 1), 1, 20); }
-
-// speed for this frame; only ever changed in practice mode
-static float gameSpeed() {
-    auto pl = PlayLayer::get();
-    if (!pl || !pl->m_isPracticeMode || pl->m_isPaused) return 1.f;
-    int v = speedSetting();
-    // boost: double after 30 attempts without progress, again after 90
-    if (g_bot.on && Mod::get()->getSavedValue<bool>("bot-boost", false)) {
-        if (g_bot.sinceProgress >= 90) v *= 4;
-        else if (g_bot.sinceProgress >= 30) v *= 2;
-    }
-    return static_cast<float>(std::min(v, 20));
 }
 
 static std::string lenText() {
@@ -805,13 +719,13 @@ protected:
             m_tabs[t].nodes.push_back(btn);
         };
         add(trackText(), menu_selector(ModMenuWindow::onTracker), 66.f);
-        add(botText(), menu_selector(ModMenuWindow::onBot), 28.f);
+        add(bot::text(), menu_selector(ModMenuWindow::onBot), 28.f);
         auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, -10.f, label, speedSetting(),
+        m_speedIn = this->numberRow(t, -10.f, label, bot::speed(),
             menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
-                Mod::get()->setSavedValue<int>("speed", std::clamp(v, 1, 20));
+                bot::setSpeed(v);
             });
-        add(boostText(), menu_selector(ModMenuWindow::onBoost), -48.f);
+        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -48.f);
 
         auto note = CCLabelBMFont::create("Speed and bot work in practice mode.", "chatFont.fnt");
         note->setScale(0.6f);
@@ -825,27 +739,18 @@ protected:
     }
 
     void onBot(CCObject* sender) {
-        auto pl = PlayLayer::get();
-        if (g_bot.on) {
-            g_bot.on = false;
-        } else if (pl && pl->m_isPracticeMode) {
-            g_bot.start(pl->m_level);
-        } else {
-            Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
-        }
-        relabel(sender, botText());
+        bot::toggle();
+        relabel(sender, bot::text());
     }
 
     void onSpeed(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        Mod::get()->setSavedValue<int>("speed", std::clamp(speedSetting() + d, 1, 20));
-        m_speedIn->setString(std::to_string(speedSetting()));
+        bot::setSpeed(bot::speed() + static_cast<CCNode*>(sender)->getTag());
+        m_speedIn->setString(std::to_string(bot::speed()));
     }
 
     void onBoost(CCObject* sender) {
-        bool on = !Mod::get()->getSavedValue<bool>("bot-boost", false);
-        Mod::get()->setSavedValue<bool>("bot-boost", on);
-        relabel(sender, boostText());
+        bot::toggleBoost();
+        relabel(sender, bot::boostText());
     }
 
     void selectList(std::vector<GameObject*> const& list, char const* what) {
@@ -1248,25 +1153,10 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
 
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
-    // press or release according to where the player is
-    static void botTick(PlayLayer* pl) {
-        auto p1 = pl->m_player1;
-        g_bot.speed = p1->m_playerSpeed;
-        bool want = g_bot.wants(p1->getPositionX());
-        if (want == g_bot.held) return;
-        g_bot.held = want;
-        for (auto p : {p1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
-            if (!p) continue;
-            if (want) p->pushButton(PlayerButton::Jump);
-            else p->releaseButton(PlayerButton::Jump);
-        }
-    }
-
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
-            if (!g_simulating && !m_isDead && g_bot.on) botTick(pl);
         }
         PlayerObject::update(dt);
     }
@@ -1465,7 +1355,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> nearby; // hitbox candidates
         int nearbyAge = 0;
         bool linesClear = false;
-        CCLabelBMFont* liveLbl = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1482,17 +1371,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
-        // checked afterwards: some calls here don't actually kill
-        if (g_bot.on && g_bot.event == 0 && player && player->m_isDead) {
-            g_bot.deathX = player->getPositionX();
-            g_bot.event = 2;
-        }
     }
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        g_bot.held = false;
-        if (!m_isPracticeMode || m_level != g_bot.level) g_bot.on = false;
         m_fields->trail.clear();
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
@@ -1807,33 +1689,37 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
+    // run the hidden player with a given input pattern, count ticks survived
+    int predict(int ticks, int from, int to) {
+        if (!this->trajReady()) return 0;
+        auto fake = m_fields->fake.data();
+        bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        this->trajStart(m_player1, held);
+        g_simulating = true;
+        int i = 0;
+        for (; i < ticks; i++) {
+            bool want = i >= from && i < to;
+            if (want != held) {
+                if (want) fake->pushButton(PlayerButton::Jump);
+                else fake->releaseButton(PlayerButton::Jump);
+                held = want;
+            }
+            g_fakeHold = want;
+            fake->update(g_realDt);
+            fake->updateRotation(g_realDt);
+            this->checkCollisions(fake, g_realDt, false);
+            if (g_fakeDead || g_fakeStop) break;
+        }
+        g_simulating = false;
+        // stopped by something unpredictable is not a death
+        int life = g_fakeDead ? i : ticks;
+        m_fields->left = 0;
+        m_fields->dirty = 15;
+        return life;
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        auto& lbl = m_fields->liveLbl;
-        if (g_bot.on && !lbl) {
-            lbl = CCLabelBMFont::create("", "chatFont.fnt");
-            lbl->setScale(0.6f);
-            auto win = CCDirector::get()->getWinSize();
-            lbl->setPosition({win.width / 2, win.height - 30.f});
-            this->addChild(lbl, 1000);
-        }
-        if (lbl) {
-            lbl->setVisible(g_bot.on);
-            lbl->setString(fmt::format("Bot: attempt {}, furthest {:.1f}%, kept {}, speed {}x",
-                g_bot.attempts + 1, g_bot.percent, g_bot.kept.size(),
-                static_cast<int>(gameSpeed())).c_str());
-        }
-        if (g_bot.on && g_bot.event) {
-            if (g_bot.event == 2) {
-                g_bot.percent = std::max(g_bot.percent, this->getCurrentPercent());
-                g_bot.next();
-            }
-            g_bot.event = 0;
-            // practice checkpoints would skip the start of the route
-            this->removeAllCheckpoints();
-            this->resetLevel();
-            return;
-        }
         this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
@@ -1971,9 +1857,6 @@ class $modify(PathPlayLayer, PlayLayer) {
     }
 };
 
-// ---------- speed hack ----------
-class $modify(SpeedScheduler, CCScheduler) {
-    void update(float dt) {
-        CCScheduler::update(dt * gameSpeed());
-    }
-};
+int predictSurvival(PlayLayer* pl, int ticks, int from, int to) {
+    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, from, to);
+}
