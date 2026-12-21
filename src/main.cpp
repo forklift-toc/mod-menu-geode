@@ -719,13 +719,14 @@ protected:
             m_tabs[t].nodes.push_back(btn);
         };
         add(trackText(), menu_selector(ModMenuWindow::onTracker), 66.f);
-        add(bot::text(), menu_selector(ModMenuWindow::onBot), 28.f);
+        add(bot::text(), menu_selector(ModMenuWindow::onBot), 36.f);
         auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, -10.f, label, bot::speed(),
+        m_speedIn = this->numberRow(t, 6.f, label, bot::speed(),
             menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
                 bot::setSpeed(v);
             });
-        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -48.f);
+        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -24.f);
+        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), -54.f);
 
         auto note = CCLabelBMFont::create("Speed and bot work in practice mode.", "chatFont.fnt");
         note->setScale(0.6f);
@@ -746,6 +747,11 @@ protected:
     void onSpeed(CCObject* sender) {
         bot::setSpeed(bot::speed() + static_cast<CCNode*>(sender)->getTag());
         m_speedIn->setString(std::to_string(bot::speed()));
+    }
+
+    void onSpread(CCObject* sender) {
+        bot::toggleSpread();
+        relabel(sender, bot::spreadText());
     }
 
     void onBoost(CCObject* sender) {
