@@ -1062,6 +1062,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int dirty = 15;       // one bit per line that needs recalculating
         int state[2] = {-1, -1};
         int age = 0;
+        std::vector<GameObject*> duals; // dual portals in this level
+        bool dualsFound = false;
         CCLabelBMFont* info = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
@@ -1124,6 +1126,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeHold = hold;
         g_used.clear();
         g_stopWhy = "";
+        if (!m_fields->dualsFound && m_objects) {
+            m_fields->dualsFound = true;
+            for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
+                if (obj && (obj->m_objectID == 286 || obj->m_objectID == 287))
+                    m_fields->duals.push_back(obj);
+            }
+        }
         g_simulating = true;
 
         src->saveToCheckpoint(cp);
@@ -1203,6 +1212,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(1000)) break;
             fake->update(step);
             fake->updateRotation(step);
+            // never let the hidden player touch a dual portal
+            auto box = fake->getObjectRect();
+            box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f, box.size.width + 16.f, box.size.height + 16.f);
+            for (auto portal : m_fields->duals) {
+                if (box.intersectsRect(portal->getObjectRect())) {
+                    g_stopWhy = "dual portal"; g_fakeStop = true; break;
+                }
+            }
+            if (g_fakeStop) break;
             this->checkCollisions(fake, step, false);
             m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
