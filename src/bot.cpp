@@ -1,4 +1,5 @@
 #include "bot.hpp"
+#include "brute.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -29,6 +30,42 @@ namespace {
         int sims = 0, life = 0;
         bool blind = false;       // last search ran into something unknown
     } s;
+
+    // ---- swarm view -------------------------------------------------------
+
+    constexpr int MAX_PATHS = 400;
+    Ref<CCDrawNode> swarm;
+    std::vector<CCPoint> path, bestPath;
+    int drawn = 0;
+
+    bool trialOn() { return Mod::get()->getSavedValue<bool>("bot-trial", false); }
+    bool swarmOn() { return Mod::get()->getSavedValue<bool>("bot-swarm", false); }
+
+    void drawPath(std::vector<CCPoint> const& pts, ccColor4F col, float width) {
+        for (size_t i = 1; i < pts.size(); i++) swarm->drawSegment(pts[i - 1], pts[i], width, col);
+    }
+
+    void clearSwarm(PlayLayer* pl) {
+        if (swarm) swarm->removeFromParent();
+        swarm = nullptr;
+        drawn = 0;
+        bestPath.clear();
+        if (!pl || !swarmOn() || !pl->m_objectLayer) return;
+        swarm = CCDrawNode::create();
+        pl->m_objectLayer->addChild(swarm, 999);
+    }
+
+    // green survived, red with an X died
+    void showBranch(bool died) {
+        if (!swarm || path.empty() || drawn >= MAX_PATHS) return;
+        drawn++;
+        auto col = died ? ccc4f(1.f, 0.2f, 0.2f, 0.35f) : ccc4f(0.2f, 1.f, 0.3f, 0.35f);
+        drawPath(path, col, 0.4f);
+        if (!died) return;
+        auto p = path.back();
+        swarm->drawSegment({p.x - 3.f, p.y - 3.f}, {p.x + 3.f, p.y + 3.f}, 0.6f, col);
+        swarm->drawSegment({p.x - 3.f, p.y + 3.f}, {p.x + 3.f, p.y - 3.f}, 0.6f, col);
+    }
 
     // ---- moving objects ---------------------------------------------------
 
@@ -123,11 +160,13 @@ namespace {
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
         q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, nullptr, &q.blind);
         q.sims = 1;
+        clearSwarm(pl);
         restart(deepOn() ? 8 : 12);
     }
 
     void finish() {
         q.active = false;
+        if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         s.plan = q.best;
         s.life = q.life;
         s.blind = q.blind;
@@ -171,9 +210,11 @@ namespace {
                 c.held = hold;
                 int flags = 0;
                 bool stopped = false;
+                path.clear();
                 int got = predictPlan(pl, len, c.flips, &c.y, &c.vy, &flags, &stopped);
                 q.sims++;
-                if (got > q.life) { q.life = got; q.best = c.flips; q.blind = stopped; }
+                showBranch(got < len && !stopped);
+                if (got > q.life) { q.life = got; q.best = c.flips; q.blind = stopped; bestPath = path; }
                 if (got < len) continue;
                 if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held, flags).second)
                     q.next.push_back(std::move(c));
@@ -203,8 +244,19 @@ namespace {
 
 namespace bot {
     std::vector<GameObject*> const& movers() { return moving; }
-    bool isOn() { return s.on; }
-    char const* text() { return s.on ? "Live Bot: ON" : "Live Bot: OFF"; }
+    std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
+    char const* methodText() { return trialOn() ? "Method: Trial & Error" : "Method: Simulate"; }
+    void toggleMethod() {
+        if (s.on || brute::isOn()) toggle(); // switch the running bot off first
+        Mod::get()->setSavedValue<bool>("bot-trial", !trialOn());
+    }
+    char const* swarmText() { return swarmOn() ? "Swarm View: ON" : "Swarm View: OFF"; }
+    void toggleSwarm() {
+        Mod::get()->setSavedValue<bool>("bot-swarm", !swarmOn());
+        clearSwarm(PlayLayer::get());
+    }
+    bool isOn() { return s.on || brute::isOn(); }
+    char const* text() { return s.on || brute::isOn() ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
         return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Deep Search: ON" : "Deep Search: OFF";
     }
@@ -218,6 +270,7 @@ namespace bot {
     void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
 
     void toggle() {
+        if (trialOn() || brute::isOn()) return brute::toggle();
         q.active = false;
         forgetMovers();
         auto pl = PlayLayer::get();
@@ -252,6 +305,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         q.active = false;
         forgetMovers();
+        if (swarm) swarm->clear();
         if (!s.on) return;
         setHold(this, false);
         s.held = false;
@@ -262,6 +316,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        swarm = nullptr;
         s.on = false;
         q.active = false;
         forgetMovers();
