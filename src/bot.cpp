@@ -33,7 +33,7 @@ namespace {
 
     // ---- swarm view -------------------------------------------------------
 
-    constexpr int MAX_PATHS = 400;
+    constexpr int MAX_PATHS = 120;
     Ref<CCDrawNode> swarm;
     std::vector<CCPoint> path, bestPath;
     int drawn = 0;
@@ -151,6 +151,29 @@ namespace {
         q.beam = {Branch{{}, s.held}};
     }
 
+    // before the full search: do nothing, then one tap just before the death
+    void trySimple(PlayLayer* pl) {
+        if (q.life >= HORIZON) return;
+        auto attempt = [&](std::vector<int> const& flips) {
+            path.clear();
+            bool stopped = false;
+            int got = predictPlan(pl, HORIZON, flips, nullptr, nullptr, nullptr, &stopped);
+            q.sims++;
+            showBranch(got < HORIZON && !stopped);
+            if (got > q.life) { q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
+            return got;
+        };
+        std::vector<int> base;
+        if (s.held) base.push_back(0); // let go first
+        int death = attempt(base);
+        for (int t = death - 6; t > 0 && t >= death - 72 && q.life < HORIZON; t -= 6) {
+            auto flips = base;
+            flips.push_back(t);
+            flips.push_back(t + 4);
+            attempt(flips);
+        }
+    }
+
     void begin(PlayLayer* pl) {
         q = Search();
         q.active = true;
@@ -162,6 +185,7 @@ namespace {
         q.sims = 1;
         clearSwarm(pl);
         restart(deepOn() ? 8 : 12);
+        trySimple(pl);
     }
 
     void finish() {
