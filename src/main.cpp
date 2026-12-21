@@ -1383,6 +1383,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         if (g_fakePlayer && player == g_fakePlayer) {
+            // GD's anti-cheat spike at level start is not a real hazard
+            if (obj && obj == m_anticheatSpike) return;
             g_fakeDead = true;
             return;
         }
