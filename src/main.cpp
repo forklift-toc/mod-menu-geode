@@ -174,6 +174,13 @@ static bool movedEnough(CCRect const& a, CCRect const& b) {
 
 // path search settings; the request is picked up by the next PlayLayer frame
 static bool g_pfRequest = false;
+// autoplay: the plan from the last search, one action per "step" ticks
+static std::vector<char> g_plan;
+static int g_planTick = 0, g_planStep = 4;
+static bool g_planHeld = false;
+static char const* pfAutoText() {
+    return Mod::get()->getSavedValue<bool>("pf-auto", false) ? "Autoplay: ON" : "Autoplay: OFF";
+}
 static char const* PF_METHODS[] = {"Branch", "Wide", "Random"};
 static int pfMethod() { return std::clamp(Mod::get()->getSavedValue<int>("pf-method", 0), 0, 2); }
 static int pfStep() { return std::clamp(Mod::get()->getSavedValue<int>("pf-step", 4), 1, 8); }
@@ -720,13 +727,9 @@ protected:
         m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
         reg(tog);
 
-        auto note = CCLabelBMFont::create(
-            "Search looks ahead by the Trajectory length.\n"
-            "Pause, tap Search, then resume.", "chatFont.fnt"
-        );
-        note->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 32.f});
-        reg(note);
+        auto autoBtn = this->makeBtn(pfAutoText(), menu_selector(ModMenuWindow::onPfAuto), 0.6f);
+        m_buttonMenu->addChildAtPosition(autoBtn, Anchor::Center, {cx, 30.f});
+        reg(autoBtn);
 
         auto method = this->makeBtn(pfMethodText().c_str(), menu_selector(ModMenuWindow::onPfMethod), 0.6f);
         auto step = this->makeBtn(pfStepText().c_str(), menu_selector(ModMenuWindow::onPfStep), 0.6f);
@@ -750,6 +753,14 @@ protected:
     void onPfStep(CCObject* sender) {
         Mod::get()->setSavedValue<int>("pf-step", pfStep() >= 8 ? 1 : pfStep() * 2);
         relabel(sender, pfStepText());
+    }
+
+    void onPfAuto(CCObject* sender) {
+        bool on = !Mod::get()->getSavedValue<bool>("pf-auto", false);
+        Mod::get()->setSavedValue<bool>("pf-auto", on);
+        relabel(sender, pfAutoText());
+        g_plan.clear();
+        g_pfRequest = on && PlayLayer::get();
     }
 
     void onPfSearch(CCObject*) {
@@ -1164,9 +1175,33 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
 
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
+    // press or release for this tick, following the plan
+    static void playTick(PlayLayer* pl) {
+        int i = g_planTick / g_planStep;
+        if (i >= static_cast<int>(g_plan.size())) { g_plan.clear(); return; }
+        int const jump = static_cast<int>(PlayerButton::Jump);
+        char a = g_plan[i];
+        bool want = a == 1;
+        if (want != g_planHeld) {
+            pl->handleButton(want, jump, true);
+            g_planHeld = want;
+        }
+        if (a == 2 && g_planTick % g_planStep == 0) {
+            pl->handleButton(true, jump, true);
+            pl->handleButton(false, jump, true);
+        }
+        g_planTick++;
+        // plan the next part before this one runs out
+        if (g_planTick == std::max(1, static_cast<int>(g_plan.size()) * g_planStep / 2))
+            g_pfRequest = true;
+    }
+
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (pl && pl->m_player1 == this && dt > 0.f) g_realDt = dt;
+        if (pl && pl->m_player1 == this && dt > 0.f) {
+            g_realDt = dt;
+            if (!g_simulating && !m_isDead && !g_plan.empty()) playTick(pl);
+        }
         PlayerObject::update(dt);
     }
 
@@ -1385,7 +1420,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        g_plan.clear();
         PlayLayer::resetLevel();
+        g_pfRequest = Mod::get()->getSavedValue<bool>("pf-auto", false);
         m_fields->trail.clear();
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
@@ -1778,6 +1815,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         m_fields->left = 0;
         m_fields->dirty = 15;
+
+        if (Mod::get()->getSavedValue<bool>("pf-auto", false)) {
+            g_plan = best;
+            g_planTick = 0;
+            g_planStep = chunk;
+            g_planHeld = startHeld;
+        }
 
         if (!m_fields->found) {
             auto node = CCDrawNode::create();
