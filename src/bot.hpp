@@ -5,6 +5,7 @@
 
 namespace bot {
     bool isOn();
+    std::vector<GameObject*> const& movers(); // moving objects near the player
     void toggle();                  // needs practice mode to switch on
     char const* text();
     char const* boostText();
