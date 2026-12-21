@@ -1063,12 +1063,12 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
 
 class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // the hidden player never sees coins, collectibles or dual portals
-    void collisionCheckObjects(PlayerObject* player, gd::vector<GameObject*>* objects, int count, float dt) {
+    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!g_fakePlayer || player != g_fakePlayer || !objects) {
             GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
             return;
         }
-        gd::vector<GameObject*> safe;
+        std::vector<GameObject*> safe;
         for (int i = 0; i < count; i++) {
             auto obj = (*objects)[i];
             if (!obj) continue;
