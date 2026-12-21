@@ -1031,6 +1031,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         Ref<PlayerCheckpoint> cp;
         Ref<CCDrawNode> lines[4]; // hold/release for each player
         int turn = 0;
+        // path being built, a few steps per frame
+        std::vector<CCPoint> pts;
+        int job = 0;
+        int left = 0;
+        float startX = 0.f;
+        // cache: finished paths stay on screen until something changes
+        std::vector<CCPoint> drawn[4];
+        int dirty = 15;       // one bit per line that needs recalculating
+        int state[2] = {-1, -1};
+        int age = 0;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1051,6 +1061,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        m_fields->left = 0;
         this->clearLines();
     }
 
@@ -1058,6 +1069,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         for (auto& line : m_fields->lines) {
             if (line) line->clear();
         }
+        for (auto& path : m_fields->drawn) path.clear();
+        m_fields->dirty = 15;
+        m_fields->left = 0;
     }
 
     bool trajReady() {
@@ -1080,8 +1094,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         return m_fields->fake && m_fields->cp;
     }
 
-    std::vector<CCPoint> trajSim(PlayerObject* src, bool hold, bool& died) {
-        std::vector<CCPoint> pts;
+    void trajStart(PlayerObject* src, bool hold) {
         auto fake = m_fields->fake.data();
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
@@ -1141,27 +1154,33 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_jumpBuffered = hold;
         fake->m_stateRingJump = hold;
 
-        // one physics tick = 1/TPS seconds. Speed triggers (time warp)
-        // stretch each tick, so follow the game's step.
-        float step = g_realDt;
         // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
-        int steps = std::min(static_cast<int>(g_trajLen * 0.25f / step), 4800);
-        pts.push_back(fake->getPosition());
-        // stop once the line has reached the far edge of the screen
+        m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
+        m_fields->startX = fake->getPositionX();
+        m_fields->pts.clear();
+        m_fields->pts.push_back(fake->getPosition());
+        g_simulating = false;
+    }
+
+    // run a small slice of the path; true when the path is finished
+    bool trajStep(bool& died) {
+        auto fake = m_fields->fake.data();
+        float step = g_realDt;
         float scale = std::max(0.2f, m_objectLayer->getScale());
-        float startX = fake->getPositionX();
         float reach = CCDirector::get()->getWinSize().width / scale;
-        pts.reserve(steps + 1);
-        for (int i = 0; i < steps && !g_fakeDead && !g_fakeStop && std::abs(fake->getPositionX() - startX) < reach; i++) {
+        auto inRange = [&] { return std::abs(fake->getPositionX() - m_fields->startX) < reach; };
+        g_simulating = true;
+        // lower this number for more FPS, raise it for a faster-updating line
+        for (int i = 0; i < 80 && m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
             fake->update(step);
             fake->updateRotation(step);
             this->checkCollisions(fake, step, false);
-            pts.push_back(fake->getPosition());
+            m_fields->pts.push_back(fake->getPosition());
+            m_fields->left--;
         }
-        died = g_fakeDead;
         g_simulating = false;
-        g_fakeDead = false;
-        return pts;
+        died = g_fakeDead;
+        return m_fields->left <= 0 || g_fakeDead || g_fakeStop || !inRange();
     }
 
     void trajDraw(CCDrawNode* d, std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
@@ -1179,6 +1198,30 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
+    // mark lines as outdated only when the player does something new
+    void checkChanges(PlayerObject* p, int i) {
+        bool hold = p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        int flags[] = {hold, p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
+            p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
+            p->m_isGoingLeft, p->m_vehicleSize < 1.f};
+        int state = static_cast<int>(p->m_playerSpeed * 100.f);
+        for (int f : flags) state = state * 2 + (f ? 1 : 0);
+        int bits = 3 << (i * 2);
+        if (state != m_fields->state[i]) {
+            m_fields->state[i] = state;
+            m_fields->dirty |= bits;
+        }
+        // drifted away from the line that matches the current input?
+        auto const& path = m_fields->drawn[i * 2 + (hold ? 0 : 1)];
+        if (path.empty()) return;
+        auto pos = p->getPosition();
+        for (auto const& pt : path) {
+            float dx = pt.x - pos.x, dy = pt.y - pos.y;
+            if (dx * dx + dy * dy < 64.f) return;
+        }
+        m_fields->dirty |= bits;
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
@@ -1186,20 +1229,45 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             return;
         }
 
-        // one path per frame: every line refreshes often and no frame
-        // has to pay for all of them at once
         bool dual = m_gameState.m_isDualMode && m_player2;
-        int job = m_fields->turn++ % (dual ? 4 : 2);
         if (!dual) {
             m_fields->lines[2]->clear();
             m_fields->lines[3]->clear();
         }
 
-        bool hold = job % 2 == 0;
+        this->checkChanges(m_player1, 0);
+        if (dual) this->checkChanges(m_player2, 1);
+
+        // slow refresh for moving objects and newly visible parts of the level
+        m_fields->age++;
+        if (m_fields->age > 20) { // every 20 frames
+            m_fields->age = 0;
+            m_fields->dirty = 15;
+        }
+
+        // start the next outdated path once the last one is done
+        if (m_fields->left <= 0) {
+            int count = dual ? 4 : 2;
+            int job = -1;
+            for (int n = 1; n <= count && job < 0; n++) {
+                int j = (m_fields->job + n) % count;
+                if (m_fields->dirty & (1 << j)) job = j;
+            }
+            if (job < 0) return; // everything cached: costs almost nothing
+            m_fields->job = job;
+            m_fields->dirty &= ~(1 << job);
+            this->trajStart(job < 2 ? m_player1 : m_player2, job % 2 == 0);
+        }
         bool died = false;
-        auto pts = this->trajSim(job < 2 ? m_player1 : m_player2, hold, died);
+        if (!this->trajStep(died)) return; // old line stays on screen meanwhile
+        m_fields->left = 0;
+
+        int job = m_fields->job;
+        bool hold = job % 2 == 0;
+        auto const& pts = m_fields->pts;
         auto line = m_fields->lines[job].data();
         line->clear();
+        m_fields->drawn[job] = pts;
         this->trajDraw(line, pts, died,
             hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
