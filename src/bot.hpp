@@ -17,6 +17,8 @@ namespace bot {
 }
 
 // provided by main.cpp: ticks the hidden player survives when jump
-// flips at the given ticks (counted from now)
+// flips at the given ticks (counted from now). "stopped" is set when the
+// prediction hit something it can't simulate: unknown from there, not safe
 int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips,
-                float* y = nullptr, float* vy = nullptr);
+                float* y = nullptr, float* vy = nullptr,
+                int* flags = nullptr, bool* stopped = nullptr);
