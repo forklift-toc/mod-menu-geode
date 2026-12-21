@@ -1725,6 +1725,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
+            // keep a gap from moving objects, since they are only known where they are now
+            auto me = fake->getObjectRect();
+            CCRect wide(me.origin.x - 6.f, me.origin.y - 6.f, me.size.width + 12.f, me.size.height + 12.f);
+            bool flying = fake->m_isShip || fake->m_isDart || fake->m_isSwing || fake->m_isBird;
+            for (auto obj : bot::movers()) {
+                auto type = obj->m_objectType;
+                bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
+                bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+                if ((hazard || (flying && solid)) && wide.intersectsRect(obj->getObjectRect())) g_fakeDead = true;
+            }
             if (g_fakeDead || g_fakeStop) break;
         }
         if (y) *y = fake->getPositionY();
