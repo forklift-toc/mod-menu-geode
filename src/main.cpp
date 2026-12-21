@@ -11,6 +11,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -171,90 +172,91 @@ static bool movedEnough(CCRect const& a, CCRect const& b) {
     return dx >= a.size.width / k || dy >= a.size.height / k;
 }
 
-// path search settings; the request is picked up by the next PlayLayer frame
-static bool g_pfRequest = false;
-// autoplay: the plan from the last search, one action per "step" ticks
-static std::vector<char> g_plan;
-static int g_planTick = 0, g_planStep = 4;
-static bool g_planHeld = false;
-// the route is kept and replayed on restarts, only for the same level and start
-static bool g_playing = false, g_planStartHeld = false;
-static float g_planStartX = 0.f;
-static GJGameLevel* g_planLevel = nullptr;
-// live bot: learns on the real game, so moving objects and triggers are real
-static bool g_live = false;
-static int g_liveEvent = 0; // 1 = restart, 2 = died
-// A route is a list of presses placed by X position. Depth first: keep a press
-// that gets further, undo the previous one when every timing for the next fails.
-struct LivePress { float x, end, prevBest; int tryIndex; };
-static std::vector<LivePress> g_kept;
-static LivePress g_cand = {0.f, 0.f, 0.f, -1}; // tryIndex -1 = no candidate
-static float g_liveBest = -1.f, g_liveDeathX = 0.f, g_liveSpeed = 0.9f;
-static float g_liveJitter = 0.f, g_livePercent = 0.f;
-static int g_liveTry = 0, g_liveAttempts = 0, g_presses = 0;
+// ---------- the bot ----------
+// Plays the real level. A route is a list of presses placed by X position,
+// found depth first: keep a press that gets further, undo it at a dead end.
+struct Press { float x, end, prevBest; int tryIndex; };
 
-static void resetLiveSearch() {
-    g_kept.clear();
-    g_cand = {0.f, 0.f, 0.f, -1};
-    g_liveBest = -1.f;
-    g_liveJitter = g_livePercent = 0.f;
-    g_liveTry = g_liveAttempts = 0;
-}
+struct Bot {
+    bool on = false, held = false;
+    int event = 0; // 1 = restart, 2 = died
+    GJGameLevel* level = nullptr;
+    std::vector<Press> kept;
+    Press cand = {0.f, 0.f, 0.f, -1}; // tryIndex -1 = none
+    float best = -1.f, deathX = 0.f, speed = 0.9f, jitter = 0.f, percent = 0.f;
+    int tryIndex = 0, attempts = 0, sinceProgress = 0;
 
-// called once per death
-static void nextLivePlan() {
-    // how far before the death to press, in level units at 1x speed
-    static float const LEAD[] = {75, 60, 90, 45, 105, 120, 30, 135, 150, 165, 190, 220, 260, 300, 360, 15};
-    static float const HOLD[] = {4, 50, 140, 400}; // tap, short, long, very long
-    g_liveAttempts++;
-    if (g_liveBest < 0.f) {
-        g_liveBest = g_liveDeathX;
-    } else if (g_cand.tryIndex >= 0 && g_liveDeathX > g_liveBest + 30.f) {
-        // one block further than before: keep this press
-        g_kept.push_back(g_cand);
-        g_liveBest = g_liveDeathX;
-        g_liveTry = 0;
+    void start(GJGameLevel* lvl) {
+        *this = Bot();
+        on = true;
+        event = 1;
+        level = lvl;
     }
-    float scale = g_liveSpeed / 0.9f;
-    for (int guard = 0; guard < 1000; guard++) {
-        if (g_liveTry >= 64) {
-            if (g_kept.empty()) {
-                g_liveTry = 0;
-                g_liveJitter = std::fmod(g_liveJitter + 7.f, 15.f);
-            } else {
-                // dead end: take the last press back and try its next timing
-                auto last = g_kept.back();
-                g_kept.pop_back();
-                g_liveBest = last.prevBest;
-                g_liveTry = last.tryIndex + 1;
-            }
-            continue;
+
+    bool wants(float x) const {
+        for (auto const& p : kept) {
+            if (x >= p.x && x < p.end) return true;
         }
-        int i = g_liveTry++;
-        float x = g_liveBest - (LEAD[i % 16] + g_liveJitter) * scale;
-        float after = g_kept.empty() ? 0.f : g_kept.back().end;
-        if (x <= after) continue; // would overlap the previous press
-        g_cand = {x, x + HOLD[i / 16] * scale, g_liveBest, i};
-        return;
+        return cand.tryIndex >= 0 && x >= cand.x && x < cand.end;
     }
-    g_cand.tryIndex = -1;
-}
 
-static bool liveHeld(float x) {
-    for (auto const& p : g_kept) {
-        if (x >= p.x && x < p.end) return true;
+    // called once per death: pick what to try next
+    void next() {
+        // distance before the death to press, in level units at 1x speed
+        static float const LEAD[] = {75, 60, 90, 45, 105, 120, 30, 135, 150, 165, 190, 220, 260, 300, 360, 15};
+        static float const HOLD[] = {4, 50, 140, 400};
+        attempts++;
+        sinceProgress++;
+        if (best < 0.f) {
+            best = deathX;
+        } else if (cand.tryIndex >= 0 && deathX > best + 30.f) {
+            kept.push_back(cand);
+            best = deathX;
+            tryIndex = sinceProgress = 0;
+        }
+        float scale = speed / 0.9f;
+        for (int guard = 0; guard < 1000; guard++) {
+            if (tryIndex >= 64) {
+                if (kept.empty()) {
+                    tryIndex = 0;
+                    jitter = std::fmod(jitter + 7.f, 15.f);
+                } else {
+                    Press last = kept.back();
+                    kept.pop_back();
+                    best = last.prevBest;
+                    tryIndex = last.tryIndex + 1;
+                }
+                continue;
+            }
+            int i = tryIndex++;
+            float x = best - (LEAD[i % 16] + jitter) * scale;
+            if (x <= (kept.empty() ? 0.f : kept.back().end)) continue;
+            cand = {x, x + HOLD[i / 16] * scale, best, i};
+            return;
+        }
+        cand.tryIndex = -1;
     }
-    return g_cand.tryIndex >= 0 && x >= g_cand.x && x < g_cand.end;
+};
+static Bot g_bot;
+
+static char const* botText() { return g_bot.on ? "Live Bot: ON" : "Live Bot: OFF"; }
+static char const* boostText() {
+    return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Stuck Boost: ON" : "Stuck Boost: OFF";
 }
-static char const* pfLiveText() { return g_live ? "Live Bot: ON" : "Live Bot: OFF"; }
-static char const* pfAutoText() {
-    return Mod::get()->getSavedValue<bool>("pf-auto", false) ? "Autoplay: ON" : "Autoplay: OFF";
+static int speedSetting() { return std::clamp(Mod::get()->getSavedValue<int>("speed", 1), 1, 20); }
+
+// speed for this frame; only ever changed in practice mode
+static float gameSpeed() {
+    auto pl = PlayLayer::get();
+    if (!pl || !pl->m_isPracticeMode || pl->m_isPaused) return 1.f;
+    int v = speedSetting();
+    // boost: double after 30 attempts without progress, again after 90
+    if (g_bot.on && Mod::get()->getSavedValue<bool>("bot-boost", false)) {
+        if (g_bot.sinceProgress >= 90) v *= 4;
+        else if (g_bot.sinceProgress >= 30) v *= 2;
+    }
+    return static_cast<float>(std::min(v, 20));
 }
-static char const* PF_METHODS[] = {"Branch", "Wide", "Random"};
-static int pfMethod() { return std::clamp(Mod::get()->getSavedValue<int>("pf-method", 0), 0, 2); }
-static int pfStep() { return std::clamp(Mod::get()->getSavedValue<int>("pf-step", 4), 1, 8); }
-static std::string pfMethodText() { return fmt::format("Spread: {}", PF_METHODS[pfMethod()]); }
-static std::string pfStepText() { return fmt::format("Step: {} ticks", pfStep()); }
 
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
@@ -783,86 +785,67 @@ protected:
     }
 
     // ---------- the "Pathfinder" tab ----------
-    static char const* pfText() {
+    TextInput* m_speedIn = nullptr;
+
+    static char const* trackText() {
         return hbGet("pf-on") ? "Tracker: ON" : "Tracker: OFF";
+    }
+
+    static void relabel(CCObject* sender, char const* text) {
+        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
+        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text);
     }
 
     void buildPathTab() {
         int t = this->addTab("Pathfinder");
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
         float cx = 51.f;
+        auto add = [&](char const* text, SEL_MenuHandler cb, float y) {
+            auto btn = this->makeBtn(text, cb, 0.6f);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, y});
+            m_tabs[t].nodes.push_back(btn);
+        };
+        add(trackText(), menu_selector(ModMenuWindow::onTracker), 66.f);
+        add(botText(), menu_selector(ModMenuWindow::onBot), 28.f);
+        auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
+        m_speedIn = this->numberRow(t, -10.f, label, speedSetting(),
+            menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
+                Mod::get()->setSavedValue<int>("speed", std::clamp(v, 1, 20));
+            });
+        add(boostText(), menu_selector(ModMenuWindow::onBoost), -48.f);
 
-        auto tog = this->makeBtn(pfText(), menu_selector(ModMenuWindow::onPfToggle), 0.6f);
-        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
-        reg(tog);
-
-        auto autoBtn = this->makeBtn(pfAutoText(), menu_selector(ModMenuWindow::onPfAuto), 0.6f);
-        m_buttonMenu->addChildAtPosition(autoBtn, Anchor::Center, {cx, 30.f});
-        reg(autoBtn);
-
-        auto method = this->makeBtn(pfMethodText().c_str(), menu_selector(ModMenuWindow::onPfMethod), 0.6f);
-        auto step = this->makeBtn(pfStepText().c_str(), menu_selector(ModMenuWindow::onPfStep), 0.6f);
-        auto go = this->makeBtn("Search", menu_selector(ModMenuWindow::onPfSearch), 0.6f);
-        m_buttonMenu->addChildAtPosition(method, Anchor::Center, {cx, -4.f});
-        m_buttonMenu->addChildAtPosition(step, Anchor::Center, {cx, -38.f});
-        m_buttonMenu->addChildAtPosition(go, Anchor::Center, {cx, -74.f});
-        reg(method); reg(step); reg(go);
-        auto live = this->makeBtn(pfLiveText(), menu_selector(ModMenuWindow::onPfLive), 0.6f);
-        m_buttonMenu->addChildAtPosition(live, Anchor::Center, {cx, -104.f});
-        reg(live);
+        auto note = CCLabelBMFont::create("Speed and bot work in practice mode.", "chatFont.fnt");
+        note->setScale(0.6f);
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, -82.f});
+        m_tabs[t].nodes.push_back(note);
     }
 
-    static void relabel(CCObject* sender, std::string const& text) {
-        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text.c_str());
-    }
-
-    void onPfMethod(CCObject* sender) {
-        Mod::get()->setSavedValue<int>("pf-method", (pfMethod() + 1) % 3);
-        relabel(sender, pfMethodText());
-    }
-
-    void onPfStep(CCObject* sender) {
-        Mod::get()->setSavedValue<int>("pf-step", pfStep() >= 8 ? 1 : pfStep() * 2);
-        relabel(sender, pfStepText());
-    }
-
-    void onPfLive(CCObject* sender) {
-        auto pl = PlayLayer::get();
-        if (!g_live && (!pl || !pl->m_isPracticeMode)) {
-            Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
-            return;
-        }
-        g_live = !g_live;
-        g_playing = false;
-        if (g_live) {
-            resetLiveSearch();
-            g_planLevel = pl->m_level;
-            g_liveEvent = 1;
-        }
-        relabel(sender, pfLiveText());
-    }
-
-    void onPfAuto(CCObject* sender) {
-        g_live = false;
-        bool on = !Mod::get()->getSavedValue<bool>("pf-auto", false);
-        Mod::get()->setSavedValue<bool>("pf-auto", on);
-        relabel(sender, pfAutoText());
-        g_playing = false;
-        g_pfRequest = on && g_plan.empty() && PlayLayer::get();
-    }
-
-    void onPfSearch(CCObject*) {
-        g_live = false;
-        g_pfRequest = PlayLayer::get() != nullptr;
-        Notification::create(g_pfRequest ? "Search queued" : "Open a level first",
-            NotificationIcon::Info, 1.5f)->show();
-    }
-
-    void onPfToggle(CCObject* sender) {
+    void onTracker(CCObject* sender) {
         Mod::get()->setSavedValue<bool>("pf-on", !hbGet("pf-on"));
-        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(pfText());
+        relabel(sender, trackText());
+    }
+
+    void onBot(CCObject* sender) {
+        auto pl = PlayLayer::get();
+        if (g_bot.on) {
+            g_bot.on = false;
+        } else if (pl && pl->m_isPracticeMode) {
+            g_bot.start(pl->m_level);
+        } else {
+            Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
+        }
+        relabel(sender, botText());
+    }
+
+    void onSpeed(CCObject* sender) {
+        int d = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<int>("speed", std::clamp(speedSetting() + d, 1, 20));
+        m_speedIn->setString(std::to_string(speedSetting()));
+    }
+
+    void onBoost(CCObject* sender) {
+        bool on = !Mod::get()->getSavedValue<bool>("bot-boost", false);
+        Mod::get()->setSavedValue<bool>("bot-boost", on);
+        relabel(sender, boostText());
     }
 
     void selectList(std::vector<GameObject*> const& list, char const* what) {
@@ -1265,13 +1248,13 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
 
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
-    static void liveTick(PlayLayer* pl) {
+    // press or release according to where the player is
+    static void botTick(PlayLayer* pl) {
         auto p1 = pl->m_player1;
-        g_liveSpeed = p1->m_playerSpeed;
-        bool want = liveHeld(p1->getPositionX());
-        if (want == g_planHeld) return;
-        g_planHeld = want;
-        if (want) g_presses++;
+        g_bot.speed = p1->m_playerSpeed;
+        bool want = g_bot.wants(p1->getPositionX());
+        if (want == g_bot.held) return;
+        g_bot.held = want;
         for (auto p : {p1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
             if (!p) continue;
             if (want) p->pushButton(PlayerButton::Jump);
@@ -1279,40 +1262,11 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         }
     }
 
-    // press or release for this tick, following the plan
-    static void playTick(PlayLayer* pl) {
-        int i = g_planTick / g_planStep;
-        if (i >= static_cast<int>(g_plan.size())) { g_playing = false; return; }
-        char a = g_plan[i];
-        bool want = a == 1;
-        // press the player directly, the same way the simulation does
-        auto press = [pl](bool down) {
-            for (auto p : {pl->m_player1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
-                if (!p) continue;
-                if (down) p->pushButton(PlayerButton::Jump);
-                else p->releaseButton(PlayerButton::Jump);
-            }
-            if (down) g_presses++;
-        };
-        if (want != g_planHeld) {
-            press(want);
-            g_planHeld = want;
-        }
-        if (a == 2 && g_planTick % g_planStep == 0) {
-            press(true);
-            press(false);
-        }
-        g_planTick++;
-    }
-
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
-            if (!g_simulating && !m_isDead && g_playing) {
-                if (g_live) liveTick(pl);
-                else playTick(pl);
-            }
+            if (!g_simulating && !m_isDead && g_bot.on) botTick(pl);
         }
         PlayerObject::update(dt);
     }
@@ -1511,8 +1465,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> nearby; // hitbox candidates
         int nearbyAge = 0;
         bool linesClear = false;
-        Ref<CCDrawNode> found; // best path from the last search
-        CCLabelBMFont* foundLbl = nullptr;
         CCLabelBMFont* liveLbl = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
@@ -1531,31 +1483,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         PlayLayer::destroyPlayer(player, obj);
         // checked afterwards: some calls here don't actually kill
-        if (g_live && g_liveEvent == 0 && player && player->m_isDead) {
-            g_liveDeathX = player->getPositionX();
-            g_liveEvent = 2;
+        if (g_bot.on && g_bot.event == 0 && player && player->m_isDead) {
+            g_bot.deathX = player->getPositionX();
+            g_bot.event = 2;
         }
     }
 
     void resetLevel() {
-        g_playing = false;
-        g_presses = 0;
         PlayLayer::resetLevel();
-        if (m_level != g_planLevel) g_plan.clear();
-        bool autoOn = Mod::get()->getSavedValue<bool>("pf-auto", false);
-        // replay only if we respawned where the route was searched from
-        g_playing = autoOn && !g_plan.empty() && m_player1 &&
-            std::abs(m_player1->getPositionX() - g_planStartX) < 1.f;
-        g_planTick = 0;
-        g_planHeld = g_planStartHeld;
-        g_pfRequest = autoOn && g_plan.empty();
-        if (g_live && m_isPracticeMode && m_level == g_planLevel) {
-            g_playing = true;
-            g_planHeld = false;
-            g_pfRequest = false;
-        } else {
-            g_live = false;
-        }
+        g_bot.held = false;
+        if (!m_isPracticeMode || m_level != g_bot.level) g_bot.on = false;
         m_fields->trail.clear();
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
@@ -1870,129 +1807,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
-    // Tree search over inputs. Every node is replayed from the real player,
-    // so no half-restored state is reused. Actions: 0 release, 1 hold,
-    // 2 swift (press and release on the same frame).
-    void runSearch() {
-        if (!this->trajReady() || m_player1->m_isDead) return;
-        auto fake = m_fields->fake.data();
-        int method = pfMethod(), chunk = pfStep();
-        int goal = 14400 / chunk; // up to 60s of route in one search
-        bool startHeld = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-
-        std::deque<std::vector<char>> open = {{}};
-        std::set<std::tuple<int, int, int, int>> seen;
-        std::vector<char> best;
-        std::vector<CCPoint> bestPts;
-        bool solved = false;
-        int tried = 0;
-        auto start = std::chrono::steady_clock::now();
-
-        // hard limit of 10 seconds, the game freezes while this runs
-        while (!open.empty() && !solved &&
-               std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
-            // Branch = depth first, Wide = level by level, Random = any open node
-            if (method == 2) std::swap(open[std::rand() % open.size()], open.back());
-            auto node = method == 1 ? open.front() : open.back();
-            if (method == 1) open.pop_front(); else open.pop_back();
-
-            for (int action = 2; action >= 0 && !solved; action--) {
-                auto path = node;
-                path.push_back(static_cast<char>(action));
-                this->trajStart(m_player1, startHeld);
-                g_simulating = true;
-                std::vector<CCPoint> pts = {fake->getPosition()};
-                bool held = startHeld;
-                for (char a : path) {
-                    bool want = a == 1;
-                    if (want != held) {
-                        if (want) fake->pushButton(PlayerButton::Jump);
-                        else fake->releaseButton(PlayerButton::Jump);
-                        held = want;
-                    }
-                    g_fakeHold = want || a == 2;
-                    if (a == 2) {
-                        fake->pushButton(PlayerButton::Jump);
-                        fake->releaseButton(PlayerButton::Jump);
-                    }
-                    for (int i = 0; i < chunk && !g_fakeDead && !g_fakeStop; i++) {
-                        fake->update(g_realDt);
-                        fake->updateRotation(g_realDt);
-                        auto box = fake->getObjectRect();
-                        box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f,
-                            box.size.width + 16.f, box.size.height + 16.f);
-                        for (auto portal : m_fields->duals) {
-                            if (box.intersectsRect(portal->getObjectRect())) g_fakeStop = true;
-                        }
-                        if (g_fakeStop) break;
-                        this->checkCollisions(fake, g_realDt, false);
-                        pts.push_back(fake->getPosition());
-                    }
-                    if (g_fakeDead || g_fakeStop) break;
-                }
-                g_simulating = false;
-                tried++;
-                if (g_fakeDead || g_fakeStop) continue;
-                if (path.size() > best.size()) {
-                    best = path;
-                    bestPts = pts;
-                    solved = static_cast<int>(path.size()) >= goal;
-                }
-                // drop states that are almost the same as one already queued
-                auto key = std::make_tuple(static_cast<int>(path.size()),
-                    static_cast<int>(fake->getPositionY()),
-                    static_cast<int>(fake->m_yVelocity * 4.0),
-                    (fake->m_isUpsideDown ? 2 : 0) + (held ? 1 : 0));
-                if (seen.insert(key).second) open.push_back(path);
-            }
-        }
-        m_fields->left = 0;
-        m_fields->dirty = 15;
-
-        g_plan = best;
-        g_planTick = 0;
-        g_planStep = chunk;
-        g_planHeld = g_planStartHeld = startHeld;
-        g_planStartX = m_player1->getPositionX();
-        g_planLevel = m_level;
-        g_playing = Mod::get()->getSavedValue<bool>("pf-auto", false);
-
-        if (!m_fields->found) {
-            auto node = CCDrawNode::create();
-            m_objectLayer->addChild(node, 1002);
-            m_fields->found = node;
-            m_fields->foundLbl = CCLabelBMFont::create("", "chatFont.fnt");
-            m_fields->foundLbl->setScale(0.55f);
-            m_fields->foundLbl->setAnchorPoint({0.f, 0.f});
-            m_fields->foundLbl->setPosition({5.f, 10.f});
-            this->addChild(m_fields->foundLbl, 1000);
-        }
-        m_fields->found->clear();
-        for (size_t i = 1; i < bestPts.size(); i++) {
-            m_fields->found->drawSegment(bestPts[i - 1], bestPts[i], 0.8f, ccc4f(0.2f, 1.f, 1.f, 1.f));
-        }
-        // list the inputs as tick numbers from where the search started
-        std::string inputs;
-        int shown = 0;
-        bool held = startHeld;
-        for (size_t i = 0; i < best.size() && shown < 8; i++) {
-            bool want = best[i] == 1;
-            if (best[i] != 2 && want == held) continue;
-            inputs += fmt::format(" {}{}", best[i] == 2 ? "S" : want ? "D" : "U",
-                static_cast<int>(i) * chunk);
-            held = want;
-            shown++;
-        }
-        auto text = fmt::format("{}: {} {}/{} ticks, {} tried\n{}",
-            PF_METHODS[method], solved ? "solved" : "best", best.size() * chunk,
-            goal * chunk, tried, inputs);
-        m_fields->foundLbl->setString(text.c_str());
-    }
-
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& lbl = m_fields->liveLbl;
-        if (g_live && !lbl) {
+        if (g_bot.on && !lbl) {
             lbl = CCLabelBMFont::create("", "chatFont.fnt");
             lbl->setScale(0.6f);
             auto win = CCDirector::get()->getWinSize();
@@ -2000,24 +1818,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             this->addChild(lbl, 1000);
         }
         if (lbl) {
-            lbl->setVisible(g_live);
-            lbl->setString(fmt::format("Live Bot: attempt {}, furthest {:.1f}%\njumps kept {}, pressed {}",
-                g_liveAttempts + 1, g_livePercent, g_kept.size(), g_presses).c_str());
+            lbl->setVisible(g_bot.on);
+            lbl->setString(fmt::format("Bot: attempt {}, furthest {:.1f}%, kept {}, speed {}x",
+                g_bot.attempts + 1, g_bot.percent, g_bot.kept.size(),
+                static_cast<int>(gameSpeed())).c_str());
         }
-        if (g_live && g_liveEvent) {
-            if (g_liveEvent == 2) {
-                g_livePercent = std::max(g_livePercent, this->getCurrentPercent());
-                nextLivePlan();
+        if (g_bot.on && g_bot.event) {
+            if (g_bot.event == 2) {
+                g_bot.percent = std::max(g_bot.percent, this->getCurrentPercent());
+                g_bot.next();
             }
-            g_liveEvent = 0;
+            g_bot.event = 0;
             // practice checkpoints would skip the start of the route
             this->removeAllCheckpoints();
             this->resetLevel();
             return;
-        }
-        if (g_pfRequest) {
-            g_pfRequest = false;
-            this->runSearch();
         }
         this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
@@ -2153,5 +1968,12 @@ class $modify(PathPlayLayer, PlayLayer) {
                 len, c.x, c.y, align(c.y), speedName(c.speed));
         }
         hud->setString(t.c_str());
+    }
+};
+
+// ---------- speed hack ----------
+class $modify(SpeedScheduler, CCScheduler) {
+    void update(float dt) {
+        CCScheduler::update(dt * gameSpeed());
     }
 };
