@@ -720,19 +720,21 @@ protected:
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, y});
             m_tabs[t].nodes.push_back(btn);
         };
-        add(trackText(), menu_selector(ModMenuWindow::onTracker), 66.f);
-        add(bot::text(), menu_selector(ModMenuWindow::onBot), 36.f);
+        add(trackText(), menu_selector(ModMenuWindow::onTracker), 72.f);
+        add(bot::text(), menu_selector(ModMenuWindow::onBot), 48.f);
         auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, 6.f, label, bot::speed(),
+        m_speedIn = this->numberRow(t, 22.f, label, bot::speed(),
             menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
                 bot::setSpeed(v);
             });
-        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -24.f);
-        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), -54.f);
+        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -4.f);
+        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), -28.f);
+        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), -52.f);
+        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), -76.f);
 
         auto note = CCLabelBMFont::create("Speed and bot work in practice mode.", "chatFont.fnt");
         note->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, -82.f});
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, -98.f});
         m_tabs[t].nodes.push_back(note);
     }
 
@@ -749,6 +751,16 @@ protected:
     void onSpeed(CCObject* sender) {
         bot::setSpeed(bot::speed() + static_cast<CCNode*>(sender)->getTag());
         m_speedIn->setString(std::to_string(bot::speed()));
+    }
+
+    void onMethod(CCObject* sender) {
+        bot::toggleMethod();
+        relabel(sender, bot::methodText());
+    }
+
+    void onSwarm(CCObject* sender) {
+        bot::toggleSwarm();
+        relabel(sender, bot::swarmText());
     }
 
     void onSpread(CCObject* sender) {
@@ -1382,6 +1394,44 @@ static void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col, float width =
     d->drawSegment(e, a, width, col);
 }
 
+static float roundRadius(GameObject* obj) {
+    return obj->m_objectRadius * std::max(std::abs(obj->getScaleX()), std::abs(obj->getScaleY()));
+}
+
+static OBB2D* tiltedBox(GameObject* obj) {
+    float turn = std::fmod(std::abs(obj->getRotation()), 90.f);
+    return turn > 0.1f && turn < 89.9f ? obj->getOrientedBox() : nullptr;
+}
+
+// does this upright box touch the object's real shape (circle, tilted or flat)?
+static bool touches(CCRect const& r, GameObject* obj) {
+    auto flat = obj->getObjectRect();
+    if (float rad = roundRadius(obj); rad > 0.f) {
+        float cx = flat.getMidX(), cy = flat.getMidY();
+        float dx = cx - std::clamp(cx, r.getMinX(), r.getMaxX());
+        float dy = cy - std::clamp(cy, r.getMinY(), r.getMaxY());
+        return dx * dx + dy * dy <= rad * rad;
+    }
+    auto obb = tiltedBox(obj);
+    if (!obb) return r.intersectsRect(flat);
+    CCPoint mine[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()},
+                       {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+    // separating axis test: the two box axes of each shape
+    CCPoint axes[4] = {{1.f, 0.f}, {0.f, 1.f},
+        obb->m_corners[1] - obb->m_corners[0], obb->m_corners[3] - obb->m_corners[0]};
+    for (auto const& axis : axes) {
+        float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
+        for (int k = 0; k < 4; k++) {
+            float a = mine[k].x * axis.x + mine[k].y * axis.y;
+            float b = obb->m_corners[k].x * axis.x + obb->m_corners[k].y * axis.y;
+            a0 = std::min(a0, a); a1 = std::max(a1, a);
+            b0 = std::min(b0, b); b1 = std::max(b1, b);
+        }
+        if (a1 < b0 || b1 < a0) return false;
+    }
+    return true;
+}
+
 class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;
@@ -1752,8 +1802,25 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             auto type = obj->m_objectType;
             bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
             bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-            drawBox(d, rect, hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
-                : solid ? ccc4f(0.2f, 0.4f, 1.f, 0.9f) : ccc4f(0.2f, 1.f, 0.4f, 0.9f));
+            auto color = hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
+                : solid ? ccc4f(0.2f, 0.4f, 1.f, 0.9f) : ccc4f(0.2f, 1.f, 0.4f, 0.9f);
+            // tilted objects collide with their rotated box, not the flat rect
+            if (float rad = roundRadius(obj); rad > 0.f) {
+                CCPoint mid{rect.getMidX(), rect.getMidY()};
+                auto at = [&](int k) {
+                    float t = k * 6.2831853f / 16.f;
+                    return CCPoint{mid.x + rad * std::cos(t), mid.y + rad * std::sin(t)};
+                };
+                for (int k = 0; k < 16; k++) d->drawSegment(at(k), at(k + 1), 0.4f, color);
+                continue;
+            }
+            OBB2D* obb = tiltedBox(obj);
+            if (obb) {
+                for (int k = 0; k < 4; k++)
+                    d->drawSegment(obb->m_corners[k], obb->m_corners[(k + 1) % 4], 0.4f, color);
+            } else {
+                drawBox(d, rect, color);
+            }
         }
     }
 
@@ -1763,6 +1830,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (stopped) *stopped = false;
         if (!this->trajReady()) return 0;
         auto fake = m_fields->fake.data();
+        auto path = bot::trace();
         bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         this->trajStart(m_player1, held);
         g_simulating = true;
@@ -1779,6 +1847,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
+            if (path && i % 6 == 0) path->push_back(fake->getPosition());
             // keep a gap from moving objects, since they are only known where they are now
             auto me = fake->getObjectRect();
             CCRect wide(me.origin.x - 6.f, me.origin.y - 6.f, me.size.width + 12.f, me.size.height + 12.f);
@@ -1787,10 +1856,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto type = obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-                if ((hazard || (flying && solid)) && wide.intersectsRect(obj->getObjectRect())) g_fakeDead = true;
+                if ((hazard || (flying && solid)) && touches(wide, obj)) g_fakeDead = true;
             }
             if (g_fakeDead || g_fakeStop) break;
         }
+        if (path) path->push_back(fake->getPosition());
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
         if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0);
