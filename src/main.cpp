@@ -1102,9 +1102,22 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_gravity = src->m_gravity;
         fake->setPosition(src->getPosition());
         fake->m_isDead = false;
+        fake->m_position = src->m_position;
+        fake->m_currentSlope = src->m_currentSlope;
+        fake->m_lastGroundObject = src->m_lastGroundObject;
+        fake->m_preLastGroundObject = src->m_preLastGroundObject;
+        fake->m_collidedTopMinY = src->m_collidedTopMinY;
+        fake->m_collidedBottomMaxY = src->m_collidedBottomMaxY;
+        // forget what the last simulation was touching
+        for (auto log : {fake->m_collisionLogTop, fake->m_collisionLogBottom,
+                         fake->m_collisionLogLeft, fake->m_collisionLogRight}) {
+            if (log) log->removeAllObjects();
+        }
         fake->setVisible(false);
-        if (hold) fake->pushButton(PlayerButton::Jump);
-        else fake->releaseButton(PlayerButton::Jump);
+        // set the input state directly, so click counters see nothing
+        fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
+        fake->m_jumpBuffered = hold;
+        fake->m_stateRingJump = hold;
 
         // one physics tick = 1/TPS seconds. Speed triggers (time warp)
         // stretch each tick, so follow that when "Match game" is on.
