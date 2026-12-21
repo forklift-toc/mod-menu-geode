@@ -22,6 +22,8 @@
 #include <set>
 #include <tuple>
 
+#include <fstream>
+
 using namespace geode::prelude;
 
 static std::string triggerName(int id) {
@@ -1134,6 +1136,20 @@ class $modify(IconMenuLayer, MenuLayer) {
 struct Boost { double yVel; bool flips; };
 static std::map<int, Boost> g_learned;
 
+static void loadBoosts() {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
+    std::ifstream in(Mod::get()->getSaveDir() / "boosts.txt");
+    int key; double vel; bool flips;
+    while (in >> key >> vel >> flips) g_learned[key] = {vel, flips};
+}
+
+static void saveBoosts() {
+    std::ofstream out(Mod::get()->getSaveDir() / "boosts.txt");
+    for (auto const& [key, b] : g_learned) out << key << ' ' << b.yVel << ' ' << b.flips << '\n';
+}
+
 static int boostKey(PlayerObject* p, GameObject* obj) {
     int mode = p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4
         : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
@@ -1143,12 +1159,19 @@ static int boostKey(PlayerObject* p, GameObject* obj) {
 static void learnBoost(PlayerObject* p, GameObject* obj, double oldY, bool oldFlip) {
     bool flips = p->m_isUpsideDown != oldFlip;
     if (!flips && p->m_yVelocity == oldY) return; // nothing happened
+    loadBoosts();
     // stored as if gravity were normal
-    g_learned[boostKey(p, obj)] = {p->m_isUpsideDown ? -p->m_yVelocity : p->m_yVelocity, flips};
+    Boost b{p->m_isUpsideDown ? -p->m_yVelocity : p->m_yVelocity, flips};
+    int key = boostKey(p, obj);
+    auto it = g_learned.find(key);
+    if (it != g_learned.end() && it->second.yVel == b.yVel && it->second.flips == b.flips) return;
+    g_learned[key] = b;
+    saveBoosts();
 }
 
 // only changes the hidden player's movement, never touches the object
 static bool applyBoost(PlayerObject* p, GameObject* obj) {
+    loadBoosts();
     auto it = g_learned.find(boostKey(p, obj));
     if (it == g_learned.end()) return false;
     if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
@@ -1203,6 +1226,24 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleRobotMode(id == 745, true);
     p->toggleSpiderMode(id == 1331, true);
     p->toggleSwingMode(id == 1933, true);
+}
+
+static void usePortal(PlayerObject* p, GameObject* portal) {
+    switch (portal->m_objectID) {
+        case 10: p->flipGravity(false, true); break;
+        case 11: p->flipGravity(true, true); break;
+        case 2926: p->flipGravity(!p->m_isUpsideDown, true); break;
+        case 99: p->togglePlayerScale(false, true); break;
+        case 101: p->togglePlayerScale(true, true); break;
+        case 200: p->m_playerSpeed = 0.7f; break;
+        case 201: p->m_playerSpeed = 0.9f; break;
+        case 202: p->m_playerSpeed = 1.1f; break;
+        case 203: p->m_playerSpeed = 1.3f; break;
+        case 1334: p->m_playerSpeed = 1.6f; break;
+        case 45: case 46: break; // mirror: no effect on physics
+        case 747: case 749: case 2902: g_stopWhy = "teleport"; g_fakeStop = true; break;
+        default: switchFake(p, portal);
+    }
 }
 
 // keep the simulated player from changing the level
@@ -1283,14 +1324,13 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             if (type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin ||
                 type == GameObjectType::Collectible ||
                 obj->m_objectID == 286 || obj->m_objectID == 287) continue;
-            // the hidden player never touches a portal; the path ends there
+            // portals are applied to the hidden player by hand, the game never sees them
             static std::set<int> const portals = {10, 11, 12, 13, 45, 46, 47, 99, 101, 111,
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
-            if (portals.count(obj->m_objectID)) {
-                if (obj->getPositionX() > player->getPositionX() &&
-                    player->getObjectRect().intersectsRect(obj->getObjectRect())) {
-                    g_stopWhy = "portal"; g_fakeStop = true;
-                }
+            int id = obj->m_objectID;
+            if (portals.count(id)) {
+                if (player->getObjectRect().intersectsRect(obj->getObjectRect()) &&
+                    g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
             safe.push_back(obj);
@@ -1459,6 +1499,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
         src->saveToCheckpoint(cp);
         fake->loadFromCheckpoint(cp);
+        // undo portals from the last simulation
+        fake->toggleFlyMode(src->m_isShip, true);
+        fake->toggleRollMode(src->m_isBall, true);
+        fake->toggleBirdMode(src->m_isBird, true);
+        fake->toggleDartMode(src->m_isDart, true);
+        fake->toggleRobotMode(src->m_isRobot, true);
+        fake->toggleSpiderMode(src->m_isSpider, true);
+        fake->toggleSwingMode(src->m_isSwing, true);
+        fake->togglePlayerScale(src->m_vehicleSize < 1.f, true);
         // force the same mode and physics as the real player
         fake->m_isShip = src->m_isShip;
         fake->m_isBird = src->m_isBird;
