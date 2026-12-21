@@ -925,6 +925,33 @@ class $modify(IconMenuLayer, MenuLayer) {
 // the game's own movement + collision code forward on the copy, and
 // draw where it ends up. Two paths: holding and not holding.
 // ---------------------------------------------------------------
+// what each orb / pad did to the real player, so predictions can copy it
+struct Boost { double yVel; bool flips; };
+static std::map<int, Boost> g_learned;
+
+static int boostKey(PlayerObject* p, GameObject* obj) {
+    int mode = p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4
+        : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
+    return obj->m_objectID * 100 + mode * 2 + (p->m_vehicleSize < 1.f ? 1 : 0);
+}
+
+static void learnBoost(PlayerObject* p, GameObject* obj, double oldY, bool oldFlip) {
+    bool flips = p->m_isUpsideDown != oldFlip;
+    if (!flips && p->m_yVelocity == oldY) return; // nothing happened
+    // stored as if gravity were normal
+    g_learned[boostKey(p, obj)] = {p->m_isUpsideDown ? -p->m_yVelocity : p->m_yVelocity, flips};
+}
+
+// only changes the hidden player's movement, never touches the object
+static bool applyBoost(PlayerObject* p, GameObject* obj) {
+    auto it = g_learned.find(boostKey(p, obj));
+    if (it == g_learned.end()) return false;
+    if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
+    p->m_yVelocity = p->m_isUpsideDown ? -it->second.yVel : it->second.yVel;
+    p->m_isOnGround = false;
+    return true;
+}
+
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
     void update(float dt) {
@@ -940,6 +967,15 @@ class $modify(TrajectoryPlayer, PlayerObject) {
 
     void spawnCircle() {
         if (!g_simulating) PlayerObject::spawnCircle();
+    }
+
+    void ringJump(RingObject* object, bool skipCheck) {
+        auto pl = PlayLayer::get();
+        bool real = object && pl && (pl->m_player1 == this || pl->m_player2 == this);
+        double oldY = m_yVelocity;
+        bool oldFlip = m_isUpsideDown;
+        PlayerObject::ringJump(object, skipCheck);
+        if (real) learnBoost(this, object, oldY, oldFlip);
     }
 
     void incrementJumps() {
@@ -973,8 +1009,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 g_stopWhy = "special orb"; g_fakeStop = true; return;
             }
             if (!g_used.insert(object).second) return;
-            GJBaseGameLayer::playerTouchedRing(player, object);
-            player->ringJump(object, false);
+            if (!applyBoost(player, object)) { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
             return;
         }
         GJBaseGameLayer::playerTouchedRing(player, object);
@@ -986,8 +1021,14 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
             if (!object || !g_used.insert(object).second) return;
+            if (!applyBoost(player, object)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
+            return;
         }
+        if (!player || !object) { GJBaseGameLayer::bumpPlayer(player, object); return; }
+        double oldY = player->m_yVelocity;
+        bool oldFlip = player->m_isUpsideDown;
         GJBaseGameLayer::bumpPlayer(player, object);
+        learnBoost(player, object, oldY, oldFlip);
     }
     void playerWillSwitchMode(PlayerObject* player, GameObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) { switchFake(player, object); return; }
@@ -1021,6 +1062,34 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
 };
 
 class $modify(TrajectoryMirror, GJBaseGameLayer) {
+    // the hidden player never sees coins, collectibles or dual portals
+    void collisionCheckObjects(PlayerObject* player, gd::vector<GameObject*>* objects, int count, float dt) {
+        if (!g_fakePlayer || player != g_fakePlayer || !objects) {
+            GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
+            return;
+        }
+        gd::vector<GameObject*> safe;
+        for (int i = 0; i < count; i++) {
+            auto obj = (*objects)[i];
+            if (!obj) continue;
+            auto type = obj->m_objectType;
+            if (type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin ||
+                type == GameObjectType::Collectible ||
+                obj->m_objectID == 286 || obj->m_objectID == 287) continue;
+            safe.push_back(obj);
+        }
+        GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
+    }
+
+    // speed portals hit by the hidden player must not change the real game speed
+    void updateTimeMod(float speed, bool players, bool noEffects) {
+        if (g_simulating) {
+            if (g_fakePlayer) g_fakePlayer->m_playerSpeed = speed;
+            return;
+        }
+        GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
+    }
+
     void toggleFlipped(bool flip, bool noEffects) {
         if (!g_simulating) GJBaseGameLayer::toggleFlipped(flip, noEffects);
     }
@@ -1094,6 +1163,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (line) line->clear();
         }
         for (auto& path : m_fields->drawn) path.clear();
+        if (m_fields->info) m_fields->info->setString("");
         m_fields->dirty = 15;
         m_fields->left = 0;
     }
