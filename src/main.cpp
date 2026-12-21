@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -178,6 +177,14 @@ static bool g_pfRequest = false;
 static std::vector<char> g_plan;
 static int g_planTick = 0, g_planStep = 4;
 static bool g_planHeld = false;
+// the route is kept and replayed on restarts, only for the same level and start
+static bool g_playing = false, g_planStartHeld = false;
+static float g_planStartX = 0.f;
+static GJGameLevel* g_planLevel = nullptr;
+// live bot: learns on the real game, so moving objects and triggers are real
+static bool g_live = false;
+static int g_liveEvent = 0; // 1 = restart, 2 = died
+static char const* pfLiveText() { return g_live ? "Live Bot: ON" : "Live Bot: OFF"; }
 static char const* pfAutoText() {
     return Mod::get()->getSavedValue<bool>("pf-auto", false) ? "Autoplay: ON" : "Autoplay: OFF";
 }
@@ -738,6 +745,9 @@ protected:
         m_buttonMenu->addChildAtPosition(step, Anchor::Center, {cx, -38.f});
         m_buttonMenu->addChildAtPosition(go, Anchor::Center, {cx, -74.f});
         reg(method); reg(step); reg(go);
+        auto live = this->makeBtn(pfLiveText(), menu_selector(ModMenuWindow::onPfLive), 0.6f);
+        m_buttonMenu->addChildAtPosition(live, Anchor::Center, {cx, -104.f});
+        reg(live);
     }
 
     static void relabel(CCObject* sender, std::string const& text) {
@@ -755,15 +765,34 @@ protected:
         relabel(sender, pfStepText());
     }
 
+    void onPfLive(CCObject* sender) {
+        auto pl = PlayLayer::get();
+        if (!g_live && (!pl || !pl->m_isPracticeMode)) {
+            Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
+            return;
+        }
+        g_live = !g_live;
+        g_playing = false;
+        if (g_live) {
+            g_plan.clear();
+            g_planStep = pfStep();
+            g_planLevel = pl->m_level;
+            g_liveEvent = 1;
+        }
+        relabel(sender, pfLiveText());
+    }
+
     void onPfAuto(CCObject* sender) {
+        g_live = false;
         bool on = !Mod::get()->getSavedValue<bool>("pf-auto", false);
         Mod::get()->setSavedValue<bool>("pf-auto", on);
         relabel(sender, pfAutoText());
-        g_plan.clear();
-        g_pfRequest = on && PlayLayer::get();
+        g_playing = false;
+        g_pfRequest = on && g_plan.empty() && PlayLayer::get();
     }
 
     void onPfSearch(CCObject*) {
+        g_live = false;
         g_pfRequest = PlayLayer::get() != nullptr;
         Notification::create(g_pfRequest ? "Search queued" : "Open a level first",
             NotificationIcon::Info, 1.5f)->show();
@@ -1178,7 +1207,10 @@ class $modify(TrajectoryPlayer, PlayerObject) {
     // press or release for this tick, following the plan
     static void playTick(PlayLayer* pl) {
         int i = g_planTick / g_planStep;
-        if (i >= static_cast<int>(g_plan.size())) { g_plan.clear(); return; }
+        if (g_live) {
+            while (i >= static_cast<int>(g_plan.size())) g_plan.push_back(0);
+        }
+        if (i >= static_cast<int>(g_plan.size())) { g_playing = false; return; }
         int const jump = static_cast<int>(PlayerButton::Jump);
         char a = g_plan[i];
         bool want = a == 1;
@@ -1191,16 +1223,13 @@ class $modify(TrajectoryPlayer, PlayerObject) {
             pl->handleButton(false, jump, true);
         }
         g_planTick++;
-        // plan the next part before this one runs out
-        if (g_planTick == std::max(1, static_cast<int>(g_plan.size()) * g_planStep / 2))
-            g_pfRequest = true;
     }
 
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
-            if (!g_simulating && !m_isDead && !g_plan.empty()) playTick(pl);
+            if (!g_simulating && !m_isDead && g_playing) playTick(pl);
         }
         PlayerObject::update(dt);
     }
@@ -1417,12 +1446,28 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
+        // checked afterwards: some calls here don't actually kill
+        if (g_live && player && player->m_isDead) g_liveEvent = 2;
     }
 
     void resetLevel() {
-        g_plan.clear();
+        g_playing = false;
         PlayLayer::resetLevel();
-        g_pfRequest = Mod::get()->getSavedValue<bool>("pf-auto", false);
+        if (m_level != g_planLevel) g_plan.clear();
+        bool autoOn = Mod::get()->getSavedValue<bool>("pf-auto", false);
+        // replay only if we respawned where the route was searched from
+        g_playing = autoOn && !g_plan.empty() && m_player1 &&
+            std::abs(m_player1->getPositionX() - g_planStartX) < 1.f;
+        g_planTick = 0;
+        g_planHeld = g_planStartHeld;
+        g_pfRequest = autoOn && g_plan.empty();
+        if (g_live && m_isPracticeMode && m_level == g_planLevel) {
+            g_playing = true;
+            g_planHeld = false;
+            g_pfRequest = false;
+        } else {
+            g_live = false;
+        }
         m_fields->trail.clear();
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
@@ -1744,7 +1789,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (!this->trajReady() || m_player1->m_isDead) return;
         auto fake = m_fields->fake.data();
         int method = pfMethod(), chunk = pfStep();
-        int goal = std::max(1, g_trajLen / chunk);
+        int goal = 14400 / chunk; // up to 60s of route in one search
         bool startHeld = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
 
         std::deque<std::vector<char>> open = {{}};
@@ -1755,9 +1800,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int tried = 0;
         auto start = std::chrono::steady_clock::now();
 
-        // hard limit of 2 seconds, the game freezes while this runs
+        // hard limit of 10 seconds, the game freezes while this runs
         while (!open.empty() && !solved &&
-               std::chrono::steady_clock::now() - start < std::chrono::seconds(2)) {
+               std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
             // Branch = depth first, Wide = level by level, Random = any open node
             if (method == 2) std::swap(open[std::rand() % open.size()], open.back());
             auto node = method == 1 ? open.front() : open.back();
@@ -1816,12 +1861,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         m_fields->left = 0;
         m_fields->dirty = 15;
 
-        if (Mod::get()->getSavedValue<bool>("pf-auto", false)) {
-            g_plan = best;
-            g_planTick = 0;
-            g_planStep = chunk;
-            g_planHeld = startHeld;
-        }
+        g_plan = best;
+        g_planTick = 0;
+        g_planStep = chunk;
+        g_planHeld = g_planStartHeld = startHeld;
+        g_planStartX = m_player1->getPositionX();
+        g_planLevel = m_level;
+        g_playing = Mod::get()->getSavedValue<bool>("pf-auto", false);
 
         if (!m_fields->found) {
             auto node = CCDrawNode::create();
@@ -1857,6 +1903,19 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        if (g_live && g_liveEvent) {
+            if (g_liveEvent == 2) {
+                // depth first: next action for the latest part, back up when all 3 failed
+                while (!g_plan.empty() && g_plan.back() == 2) g_plan.pop_back();
+                if (g_plan.empty()) g_live = false;
+                else g_plan.back()++;
+            }
+            g_liveEvent = 0;
+            // practice checkpoints would skip the start of the route
+            this->removeAllCheckpoints();
+            this->resetLevel();
+            return;
+        }
         if (g_pfRequest) {
             g_pfRequest = false;
             this->runSearch();
