@@ -9,6 +9,8 @@ namespace bot {
     char const* text();
     char const* boostText();
     void toggleBoost();
+    char const* spreadText();
+    void toggleSpread();
     int speed();
     void setSpeed(int v);
 }
