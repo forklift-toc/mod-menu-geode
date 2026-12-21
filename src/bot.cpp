@@ -50,55 +50,94 @@ namespace {
         float y = 0.f, vy = 0.f;
     };
 
-    void replan(PlayLayer* pl) {
-        bool deep = Mod::get()->getSavedValue<bool>("bot-boost", false);
-        int chunk = deep ? 8 : 12;
-        size_t width = deep ? 48 : 24;
-        auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(deep ? 1500 : 500);
+    bool deepOn() { return Mod::get()->getSavedValue<bool>("bot-boost", false); }
+    bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", false); }
 
+    // a search that can stop after any branch and carry on next frame
+    struct Search {
+        bool active = false;
+        std::vector<Branch> beam, next;
+        std::set<std::tuple<int, int, bool>> seen;
+        std::vector<int> best;
+        int life = 0, sims = 0, t = 0, chunk = 12;
+        size_t i = 0, width = 24;
+        double spent = 0.0, budget = 500.0; // milliseconds
+    } q;
+
+    void restart(int chunk) {
+        q.chunk = chunk;
+        q.t = 0;
+        q.i = 0;
+        q.next.clear();
+        q.seen.clear();
+        q.beam = {Branch{{}, s.held}};
+    }
+
+    void begin(PlayLayer* pl) {
+        q = Search();
+        q.active = true;
+        q.width = deepOn() ? 48 : 24;
+        q.budget = deepOn() ? 1500.0 : 500.0;
         // keep the rest of the old plan if it is still safe
-        std::vector<int> old;
-        for (size_t i = s.pos; i < s.plan.size(); i++) old.push_back(std::max(0, s.plan[i] - s.off));
-        int life = predictPlan(pl, HORIZON, old);
-        int sims = 1, best = life;
-        std::vector<int> bestFlips = old;
+        for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
+        q.life = predictPlan(pl, HORIZON, q.best);
+        q.sims = 1;
+        restart(deepOn() ? 8 : 12);
+    }
 
-        std::vector<Branch> beam{{{}, s.held}};
-        for (int t = 0; best < HORIZON && t < HORIZON && !beam.empty(); t += chunk) {
-            std::vector<Branch> next;
-            std::set<std::tuple<int, int, bool>> seen;
-            int len = std::min(t + chunk, HORIZON);
-            for (auto const& b : beam) {
-                for (bool hold : {b.held, !b.held}) {
-                    if (best >= HORIZON || std::chrono::steady_clock::now() > end) break;
-                    Branch c = b;
-                    if (hold != c.held) c.flips.push_back(t);
-                    c.held = hold;
-                    int got = predictPlan(pl, len, c.flips, &c.y, &c.vy);
-                    sims++;
-                    bool alive = got >= len;
-                    int score = alive ? len : got;
-                    if (score > best) { best = score; bestFlips = c.flips; }
-                    if (!alive) continue;
-                    if (seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held).second)
-                        next.push_back(std::move(c));
-                }
-            }
-            if (std::chrono::steady_clock::now() > end) break;
-            // too many: keep an even spread from lowest to highest
-            if (next.size() > width) {
-                std::sort(next.begin(), next.end(), [](Branch const& a, Branch const& b) { return a.y < b.y; });
-                std::vector<Branch> kept;
-                for (size_t i = 0; i < width; i++) kept.push_back(next[i * (next.size() - 1) / (width - 1)]);
-                next = std::move(kept);
-            }
-            beam = std::move(next);
-        }
-        s.plan = bestFlips;
-        s.life = best;
-        s.sims = sims;
+    void finish() {
+        q.active = false;
+        s.plan = q.best;
+        s.life = q.life;
+        s.sims = q.sims;
         s.off = 0;
         s.pos = 0;
+    }
+
+    // works for about `slice` milliseconds, then returns
+    void step(PlayLayer* pl, double slice) {
+        using clock = std::chrono::steady_clock;
+        auto t0 = clock::now();
+        auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
+        while (q.life < HORIZON && q.spent + used() < q.budget) {
+            if (q.i >= q.beam.size()) {
+                // this layer is done: keep an even spread from lowest to highest
+                if (q.next.size() > q.width) {
+                    std::sort(q.next.begin(), q.next.end(), [](Branch const& a, Branch const& b) { return a.y < b.y; });
+                    std::vector<Branch> kept;
+                    for (size_t k = 0; k < q.width; k++) kept.push_back(q.next[k * (q.next.size() - 1) / (q.width - 1)]);
+                    q.next = std::move(kept);
+                }
+                q.beam = std::move(q.next);
+                q.next.clear();
+                q.seen.clear();
+                q.i = 0;
+                q.t += q.chunk;
+                if (q.beam.empty() || q.t >= HORIZON) {
+                    // dead end: try again with finer clicks
+                    if (q.chunk <= 3) break;
+                    restart(q.chunk / 2);
+                }
+                continue;
+            }
+            if (used() >= slice) break;
+            auto const& b = q.beam[q.i++];
+            int len = std::min(q.t + q.chunk, HORIZON);
+            for (bool hold : {b.held, !b.held}) {
+                Branch c = b;
+                if (hold != c.held) c.flips.push_back(q.t);
+                c.held = hold;
+                int got = predictPlan(pl, len, c.flips, &c.y, &c.vy);
+                q.sims++;
+                if (got > q.life) { q.life = got; q.best = c.flips; }
+                if (got < len) continue;
+                if (q.seen.emplace(std::lround(c.y / 3.f), std::lround(c.vy * 2.f), c.held).second)
+                    q.next.push_back(std::move(c));
+            }
+        }
+        q.spent += used();
+        if (q.life >= HORIZON || q.spent >= q.budget || (q.chunk <= 3 && (q.beam.empty() || q.t >= HORIZON)))
+            finish();
     }
 
     // runs inside the player 1 update, before the physics step
@@ -130,7 +169,11 @@ namespace bot {
     int speed() { return std::clamp(Mod::get()->getSavedValue<int>("speed", 1), 1, 20); }
     void setSpeed(int v) { Mod::get()->setSavedValue<int>("speed", std::clamp(v, 1, 20)); }
 
+    char const* spreadText() { return spreadOn() ? "Spread Search: ON" : "Spread Search: OFF"; }
+    void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
+
     void toggle() {
+        q.active = false;
         auto pl = PlayLayer::get();
         if (s.on) {
             s.on = false;
@@ -161,6 +204,7 @@ class $modify(BotPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        q.active = false;
         if (!s.on) return;
         setHold(this, false);
         s.held = false;
@@ -171,13 +215,18 @@ class $modify(BotPlayLayer, PlayLayer) {
 
     void onQuit() {
         s.on = false;
+        q.active = false;
         PlayLayer::onQuit();
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& label = m_fields->label;
-        if (s.on && m_isPracticeMode && !m_player1->m_isDead && s.off >= REPLAN) replan(this);
+        if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= (s.life < HORIZON ? REPLAN / 2 : REPLAN)) {
+            begin(this);
+            // spread off: do the whole search now
+            while (q.active && !spreadOn()) step(this, q.budget);
+        }
         if (!label) {
             if (!s.on) return;
             label = CCLabelBMFont::create("", "chatFont.fnt");
@@ -195,6 +244,13 @@ class $modify(BotPlayLayer, PlayLayer) {
 // a checkpoint can be placed within a few ticks of the end of a segment.
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
+        // spread on: the level waits while the search runs a bit each frame,
+        // so the screen and menu stay responsive
+        auto pl = PlayLayer::get();
+        if (s.on && q.active && pl && !pl->m_isPaused) {
+            step(pl, 6.0);
+            return;
+        }
         int n = updatesPerFrame();
         if (n <= 1) {
             CCScheduler::update(dt);
@@ -205,7 +261,7 @@ class $modify(BotScheduler, CCScheduler) {
         float d = std::min(dt, 1.f / 30.f);
         for (int i = 0; i < n; i++) {
             CCScheduler::update(d);
-            if (updatesPerFrame() <= 1 || (botRun && !s.on)) break;
+            if (updatesPerFrame() <= 1 || (botRun && !s.on) || q.active) break;
             if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(60)) break;
         }
     }
