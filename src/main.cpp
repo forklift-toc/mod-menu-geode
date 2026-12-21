@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <set>
 
 using namespace geode::prelude;
 
@@ -132,6 +133,9 @@ static PlayerObject* g_fakePlayer = nullptr;
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
+static bool g_fakeHold = false;          // is this path holding jump?
+static std::set<GameObject*> g_used;     // pads/orbs already used by this path
+static char const* g_stopWhy = "";       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
 
 static std::string lenText() {
@@ -937,6 +941,10 @@ class $modify(TrajectoryPlayer, PlayerObject) {
     void spawnCircle() {
         if (!g_simulating) PlayerObject::spawnCircle();
     }
+
+    void incrementJumps() {
+        if (!g_simulating) PlayerObject::incrementJumps();
+    }
 };
 
 // apply a mode portal to the simulated player only
@@ -957,15 +965,28 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
 // keep the simulated player from changing the level
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) {
+            if (!g_fakeHold || !object) return; // not clicking: pass through
+            int id = object->m_objectID;
+            // dash, trigger and teleport orbs can't be predicted safely
+            if (id == 1704 || id == 1751 || id == 1594 || id == 3027) {
+                g_stopWhy = "special orb"; g_fakeStop = true; return;
+            }
+            if (!g_used.insert(object).second) return;
+            GJBaseGameLayer::playerTouchedRing(player, object);
+            player->ringJump(object, false);
+            return;
+        }
         GJBaseGameLayer::playerTouchedRing(player, object);
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "trigger"; g_fakeStop = true; return; }
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) {
+            if (!object || !g_used.insert(object).second) return;
+        }
         GJBaseGameLayer::bumpPlayer(player, object);
     }
     void playerWillSwitchMode(PlayerObject* player, GameObject* object) {
@@ -981,20 +1002,20 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::flipGravity(player, flip, noEffects);
     }
     void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
-        if (g_simulating) { g_fakeStop = true; return; }
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_simulating) { g_stopWhy = "dual portal"; g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "dual portal"; g_fakeStop = true; return; }
         GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
     }
     void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "teleport"; g_fakeStop = true; return; }
         GJBaseGameLayer::teleportPlayer(object, player);
     }
     void pickupItem(EffectGameObject* object) {
-        if (g_simulating) { g_fakeStop = true; return; }
+        if (g_simulating) { g_stopWhy = "pickup"; g_fakeStop = true; return; }
         GJBaseGameLayer::pickupItem(object);
     }
     void destroyObject(GameObject* object) {
-        if (g_simulating) { g_fakeStop = true; return; }
+        if (g_simulating) { g_stopWhy = "breakable"; g_fakeStop = true; return; }
         GJBaseGameLayer::destroyObject(object);
     }
 };
@@ -1041,6 +1062,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int dirty = 15;       // one bit per line that needs recalculating
         int state[2] = {-1, -1};
         int age = 0;
+        CCLabelBMFont* info = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
         }
@@ -1099,6 +1121,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
         g_fakeStop = false;
+        g_fakeHold = hold;
+        g_used.clear();
+        g_stopWhy = "";
         g_simulating = true;
 
         src->saveToCheckpoint(cp);
@@ -1149,6 +1174,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (log) log->removeAllObjects();
         }
         fake->setVisible(false);
+        if (fake->m_touchingRings) fake->m_touchingRings->removeAllObjects();
+        fake->m_touchedRings.clear();
         // set the input state directly, so click counters see nothing
         fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
         fake->m_jumpBuffered = hold;
@@ -1170,8 +1197,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         float reach = CCDirector::get()->getWinSize().width / scale;
         auto inRange = [&] { return std::abs(fake->getPositionX() - m_fields->startX) < reach; };
         g_simulating = true;
-        // lower this number for more FPS, raise it for a faster-updating line
-        for (int i = 0; i < 80 && m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
+        // at most about 1 ms of work per frame, however heavy the level is
+        auto start = std::chrono::steady_clock::now();
+        for (int i = 0; m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
+            if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(1000)) break;
             fake->update(step);
             fake->updateRotation(step);
             this->checkCollisions(fake, step, false);
@@ -1201,7 +1230,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     // mark lines as outdated only when the player does something new
     void checkChanges(PlayerObject* p, int i) {
         bool hold = p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-        int flags[] = {hold, p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
+        int flags[] = {p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
             p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
             p->m_isGoingLeft, p->m_vehicleSize < 1.f};
         int state = static_cast<int>(p->m_playerSpeed * 100.f);
@@ -1260,6 +1289,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         bool died = false;
         if (!this->trajStep(died)) return; // old line stays on screen meanwhile
+        char const* why = died ? "death" : g_fakeStop ? g_stopWhy
+            : m_fields->left > 0 ? "screen edge" : "full length";
         m_fields->left = 0;
 
         int job = m_fields->job;
@@ -1268,6 +1299,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto line = m_fields->lines[job].data();
         line->clear();
         m_fields->drawn[job] = pts;
+        if (!m_fields->info) {
+            m_fields->info = CCLabelBMFont::create("", "chatFont.fnt");
+            m_fields->info->setScale(0.55f);
+            m_fields->info->setAnchorPoint({0.f, 0.5f});
+            m_fields->info->setPosition({5.f, 75.f});
+            this->addChild(m_fields->info, 1000);
+        }
+        m_fields->info->setString(fmt::format("{}: {} pts, stopped by {}",
+            hold ? "Hold" : "Release", pts.size(), why).c_str());
         this->trajDraw(line, pts, died,
             hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
     }
