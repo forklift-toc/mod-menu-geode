@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <deque>
 #include <map>
 #include <set>
 
@@ -138,6 +139,12 @@ static std::set<GameObject*> g_used;     // pads/orbs already used by this path
 static char const* g_stopWhy = "";       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
 
+// hitbox tab settings
+static bool hbGet(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
+static int hbTrailLen() { return std::clamp(Mod::get()->getSavedValue<int>("hb-len", 120), 30, 480); }
+static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects"};
+static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes"};
+
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
 }
@@ -208,6 +215,7 @@ protected:
         this->buildGroupsTab();
         this->buildListTab();
         this->buildTrajTab();
+        this->buildHitboxTab();
         this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
         return true;
     }
@@ -552,6 +560,48 @@ protected:
         m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -38.f});
         reg(minus); reg(plus); reg(m_trajLenLbl);
 
+    }
+
+    // ---------- the "Hitbox" tab ----------
+    CCLabelBMFont* m_hbLenLbl = nullptr;
+
+    static std::string hbText(int i) {
+        return fmt::format("{}: {}", HB_NAMES[i], hbGet(HB_KEYS[i]) ? "ON" : "OFF");
+    }
+
+    void buildHitboxTab() {
+        int t = this->addTab("Hitbox");
+        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
+        float cx = 51.f;
+        for (int i = 0; i < 4; i++) {
+            auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
+            btn->setTag(i);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 68.f - i * 32.f});
+            reg(btn);
+        }
+        auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onHbLen), 0.6f);
+        minus->setTag(-30);
+        auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onHbLen), 0.6f);
+        plus->setTag(30);
+        m_hbLenLbl = CCLabelBMFont::create(fmt::format("Trail: {} frames", hbTrailLen()).c_str(), "chatFont.fnt");
+        m_hbLenLbl->setScale(0.7f);
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 85.f, -70.f});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 85.f, -70.f});
+        m_mainLayer->addChildAtPosition(m_hbLenLbl, Anchor::Center, {cx, -70.f});
+        reg(minus); reg(plus); reg(m_hbLenLbl);
+    }
+
+    void onHbToggle(CCObject* sender) {
+        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
+        int i = btn->getTag();
+        Mod::get()->setSavedValue<bool>(HB_KEYS[i], !hbGet(HB_KEYS[i]));
+        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(hbText(i).c_str());
+    }
+
+    void onHbLen(CCObject* sender) {
+        int d = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<int>("hb-len", std::clamp(hbTrailLen() + d, 30, 480));
+        m_hbLenLbl->setString(fmt::format("Trail: {} frames", hbTrailLen()).c_str());
     }
 
     void onTrajToggle(CCObject*) {
@@ -1133,6 +1183,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int age = 0;
         std::vector<GameObject*> duals; // dual portals in this level
         bool dualsFound = false;
+        Ref<CCDrawNode> boxes;
+        std::deque<CCRect> trail;
         CCLabelBMFont* info = nullptr;
         ~Fields() {
             if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
@@ -1154,6 +1206,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        m_fields->trail.clear();
+        if (m_fields->boxes) m_fields->boxes->clear();
         m_fields->left = 0;
         this->clearLines();
     }
@@ -1233,7 +1287,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isOnSlope = src->m_isOnSlope;
         fake->m_wasOnSlope = src->m_wasOnSlope;
         fake->m_yVelocityBeforeSlope = src->m_yVelocityBeforeSlope;
-        fake->m_isOnGround2 = src->m_isOnGround2;
+        fake->m_touchingGround = src->m_touchingGround;
         fake->m_accelerationOrSpeed = src->m_accelerationOrSpeed;
         fake->m_isAccelerating = src->m_isAccelerating;
         fake->m_platformerXVelocity = src->m_platformerXVelocity;
@@ -1311,7 +1365,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         if (prev + 1 < pts.size()) d->drawSegment(pts[prev], pts.back(), 0.8f, col);
         if (died) {
-            d->drawDot(pts.back(), 3.f, ccc4f(1.f, 0.f, 0.f, 1.f));
+            // player hitbox where the path dies
+            auto r = m_fields->fake->getObjectRect();
+            CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
+            CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
+            auto red = ccc4f(1.f, 0.f, 0.f, 1.f);
+            d->drawSegment(a, b, 0.5f, red);
+            d->drawSegment(b, c, 0.5f, red);
+            d->drawSegment(c, e, 0.5f, red);
+            d->drawSegment(e, a, 0.5f, red);
         }
     }
 
@@ -1339,8 +1401,58 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         m_fields->dirty |= bits;
     }
 
+    static void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col) {
+        CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
+        CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
+        d->drawSegment(a, b, 0.4f, col);
+        d->drawSegment(b, c, 0.4f, col);
+        d->drawSegment(c, e, 0.4f, col);
+        d->drawSegment(e, a, 0.4f, col);
+    }
+
+    void drawHitboxes() {
+        if (!m_player1 || !m_objectLayer) return;
+        if (!m_fields->boxes) {
+            auto node = CCDrawNode::create();
+            m_objectLayer->addChild(node, 1001);
+            m_fields->boxes = node;
+        }
+        auto d = m_fields->boxes.data();
+        d->clear();
+        bool outer = hbGet("hb-player"), inner = hbGet("hb-inner");
+        bool trail = hbGet("hb-trail"), objects = hbGet("hb-objects");
+
+        PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
+        if (!trail) m_fields->trail.clear();
+        for (auto p : players) {
+            if (!p) continue;
+            CCRect box = p->getObjectRect();
+            if (trail && !p->m_isDead) m_fields->trail.push_back(box);
+            if (outer) drawBox(d, box, ccc4f(1.f, 0.f, 0.f, 1.f));
+            if (inner) drawBox(d, static_cast<GameObject*>(p)->getObjectRect(0.3f, 0.3f), ccc4f(0.2f, 0.6f, 1.f, 1.f));
+        }
+        while (static_cast<int>(m_fields->trail.size()) > hbTrailLen() * (players[1] ? 2 : 1))
+            m_fields->trail.pop_front();
+        for (auto const& r : m_fields->trail) drawBox(d, r, ccc4f(1.f, 0.6f, 0.f, 0.5f));
+
+        if (!objects || !m_objects) return;
+        float range = CCDirector::get()->getWinSize().width / std::max(0.2f, m_objectLayer->getScale());
+        auto centre = m_player1->getPosition();
+        for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
+            if (!obj || std::abs(obj->getPositionX() - centre.x) > range) continue;
+            if (std::abs(obj->getPositionY() - centre.y) > range) continue;
+            auto type = obj->m_objectType;
+            if (type == GameObjectType::Decoration || obj->m_isTrigger) continue;
+            bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
+            bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+            drawBox(d, obj->getObjectRect(), hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
+                : solid ? ccc4f(0.2f, 0.4f, 1.f, 0.9f) : ccc4f(0.2f, 1.f, 0.4f, 0.9f));
+        }
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
             this->clearLines();
             return;
@@ -1350,6 +1462,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (!dual) {
             m_fields->lines[2]->clear();
             m_fields->lines[3]->clear();
+            m_fields->drawn[2].clear();
+            m_fields->drawn[3].clear();
         }
 
         this->checkChanges(m_player1, 0);
