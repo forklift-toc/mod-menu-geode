@@ -155,9 +155,7 @@ static int hbOverlap() { return std::clamp(Mod::get()->getSavedValue<int>("hb-ov
 
 // "Infinite Trail" on = the trail is never trimmed, the length setting is ignored
 static std::string hbLenText() {
-    return hbGet("hb-inf")
-        ? std::string("Trail: infinite")
-        : fmt::format("Trail: {} frames", hbTrailLen());
+    return std::string(hbGet("hb-inf") ? "Trail: infinite" : "Trail frames");
 }
 
 // one saved trail box and which player it belongs to (0 = player 1, 1 = player 2)
@@ -175,6 +173,22 @@ static bool movedEnough(CCRect const& a, CCRect const& b) {
 
 static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
+}
+
+// pathfinder tab: tracking only for now, no searching yet
+struct ClickInfo {
+    double down;          // level time of the press
+    double held = -1.0;   // seconds held, -1 while still held
+    float x, y, speed;
+};
+static std::deque<ClickInfo> g_clicks; // last few player 1 clicks
+static int g_swifts = 0;
+
+// swift = pressed and released on the same frame (240 TPS tick), so 0 ticks held
+static constexpr int SWIFT_TICKS = 0;
+
+static char const* speedName(float s) {
+    return s < 0.8f ? "0.5x" : s < 1.0f ? "1x" : s < 1.2f ? "2x" : s < 1.45f ? "3x" : "4x";
 }
 
 $on_mod(Loaded) {
@@ -211,6 +225,9 @@ protected:
 
     EditorUI* m_ui = nullptr;
     TextInput* m_input = nullptr;
+    TextInput* m_trajIn = nullptr;
+    TextInput* m_hbLenIn = nullptr;
+    TextInput* m_hbOvIn = nullptr;
     CCLabelBMFont* m_info = nullptr;
     std::vector<Tab> m_tabs;
     std::vector<CCNode*> m_rows;
@@ -244,6 +261,7 @@ protected:
         this->buildListTab();
         this->buildTrajTab();
         this->buildHitboxTab();
+        this->buildPathTab();
         this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
         return true;
     }
@@ -308,6 +326,35 @@ protected:
         if (m_ui) return true;
         m_info->setString("Open the level editor\nto use group tools.");
         return false;
+    }
+
+    // label, "-", typeable value, "+" on one row
+    TextInput* numberRow(int tab, float y, CCLabelBMFont* label, int value,
+                         SEL_MenuHandler cb, int step, std::function<void(int)> onType) {
+        float cx = 51.f;
+        auto minus = this->makeBtn("-", cb, 0.6f);
+        auto plus = this->makeBtn("+", cb, 0.6f);
+        minus->setTag(-step);
+        plus->setTag(step);
+
+        auto in = TextInput::create(70.f, "0");
+        in->setScale(0.65f);
+        in->setCommonFilter(CommonFilter::Uint);
+        in->setMaxCharCount(4);
+        in->setString(std::to_string(value));
+        in->setCallback([onType](std::string const& s) {
+            if (!s.empty()) onType(std::atoi(s.c_str()));
+        });
+
+        label->setScale(0.6f);
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, {cx - 90.f, y});
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 10.f, y});
+        m_mainLayer->addChildAtPosition(in, Anchor::Center, {cx + 40.f, y});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 90.f, y});
+        for (CCNode* n : {static_cast<CCNode*>(label), static_cast<CCNode*>(minus),
+                          static_cast<CCNode*>(in), static_cast<CCNode*>(plus)})
+            m_tabs[tab].nodes.push_back(n);
+        return in;
     }
 
     // ---------- the "Groups" tab ----------
@@ -571,16 +618,13 @@ protected:
         m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
         reg(note);
 
-        auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        minus->setTag(-30);
-        auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onTrajLen), 0.6f);
-        plus->setTag(30);
         m_trajLenLbl = CCLabelBMFont::create(lenText().c_str(), "chatFont.fnt");
-        m_trajLenLbl->setScale(0.8f);
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 75.f, -38.f});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 75.f, -38.f});
-        m_mainLayer->addChildAtPosition(m_trajLenLbl, Anchor::Center, {cx, -38.f});
-        reg(minus); reg(plus); reg(m_trajLenLbl);
+        m_trajIn = this->numberRow(t, -38.f, m_trajLenLbl, g_trajLen,
+            menu_selector(ModMenuWindow::onTrajLen), 30, [this](int v) {
+                g_trajLen = std::clamp(v, 30, 1200);
+                Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
+                m_trajLenLbl->setString(lenText().c_str());
+            });
 
     }
 
@@ -590,11 +634,6 @@ protected:
 
     static std::string hbText(int i) {
         return fmt::format("{}: {}", HB_NAMES[i], hbGet(HB_KEYS[i]) ? "ON" : "OFF");
-    }
-
-    static std::string hbOvText() {
-        int n = hbOverlap();
-        return n == 0 ? std::string("Overlap: none") : fmt::format("Overlap: up to {}", n);
     }
 
     void buildHitboxTab() {
@@ -608,34 +647,24 @@ protected:
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 78.f - i * 24.f});
             reg(btn);
         }
-        auto minus = this->makeBtn("-", menu_selector(ModMenuWindow::onHbLen), 0.6f);
-        minus->setTag(-30);
-        auto plus = this->makeBtn("+", menu_selector(ModMenuWindow::onHbLen), 0.6f);
-        plus->setTag(30);
         m_hbLenLbl = CCLabelBMFont::create(hbLenText().c_str(), "chatFont.fnt");
-        m_hbLenLbl->setScale(0.7f);
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 85.f, -68.f});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 85.f, -68.f});
-        m_mainLayer->addChildAtPosition(m_hbLenLbl, Anchor::Center, {cx, -68.f});
-        reg(minus); reg(plus); reg(m_hbLenLbl);
+        m_hbLenIn = this->numberRow(t, -68.f, m_hbLenLbl, hbTrailLen(),
+            menu_selector(ModMenuWindow::onHbLen), 30, [](int v) {
+                Mod::get()->setSavedValue<int>("hb-len", std::clamp(v, 30, 480));
+            });
 
         // how many boxes may overlap (used by Optimize)
-        auto ovMinus = this->makeBtn("-", menu_selector(ModMenuWindow::onHbOverlap), 0.6f);
-        ovMinus->setTag(-1);
-        auto ovPlus = this->makeBtn("+", menu_selector(ModMenuWindow::onHbOverlap), 0.6f);
-        ovPlus->setTag(1);
-        m_hbOvLbl = CCLabelBMFont::create(hbOvText().c_str(), "chatFont.fnt");
-        m_hbOvLbl->setScale(0.7f);
-        m_buttonMenu->addChildAtPosition(ovMinus, Anchor::Center, {cx - 85.f, -92.f});
-        m_buttonMenu->addChildAtPosition(ovPlus, Anchor::Center, {cx + 85.f, -92.f});
-        m_mainLayer->addChildAtPosition(m_hbOvLbl, Anchor::Center, {cx, -92.f});
-        reg(ovMinus); reg(ovPlus); reg(m_hbOvLbl);
+        m_hbOvLbl = CCLabelBMFont::create("Overlap (0-20)", "chatFont.fnt");
+        m_hbOvIn = this->numberRow(t, -92.f, m_hbOvLbl, hbOverlap(),
+            menu_selector(ModMenuWindow::onHbOverlap), 1, [](int v) {
+                Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(v, 0, 20));
+            });
     }
 
     void onHbOverlap(CCObject* sender) {
         int d = static_cast<CCNode*>(sender)->getTag();
         Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(hbOverlap() + d, 0, 20));
-        m_hbOvLbl->setString(hbOvText().c_str());
+        m_hbOvIn->setString(std::to_string(hbOverlap()));
     }
 
     void onHbToggle(CCObject* sender) {
@@ -651,6 +680,7 @@ protected:
         int d = static_cast<CCNode*>(sender)->getTag();
         Mod::get()->setSavedValue<int>("hb-len", std::clamp(hbTrailLen() + d, 30, 480));
         m_hbLenLbl->setString(hbLenText().c_str());
+        m_hbLenIn->setString(std::to_string(hbTrailLen()));
     }
 
     void onTrajToggle(CCObject*) {
@@ -664,6 +694,38 @@ protected:
         g_trajLen = std::clamp(g_trajLen + d, 30, 1200);
         Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
         m_trajLenLbl->setString(lenText().c_str());
+        m_trajIn->setString(std::to_string(g_trajLen));
+    }
+
+    // ---------- the "Pathfinder" tab ----------
+    static char const* pfText() {
+        return hbGet("pf-on") ? "Tracker: ON" : "Tracker: OFF";
+    }
+
+    void buildPathTab() {
+        int t = this->addTab("Pathfinder");
+        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
+        float cx = 51.f;
+
+        auto tog = this->makeBtn(pfText(), menu_selector(ModMenuWindow::onPfToggle), 0.6f);
+        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
+        reg(tog);
+
+        auto note = CCLabelBMFont::create(
+            "Shows X, Y, speed and alignment in levels.\n"
+            "Alignment: Y offset inside a 30 unit block.\n"
+            "Swift: click and release in one frame.\n"
+            "Path searching is not added yet.", "chatFont.fnt"
+        );
+        note->setScale(0.6f);
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 0.f});
+        reg(note);
+    }
+
+    void onPfToggle(CCObject* sender) {
+        Mod::get()->setSavedValue<bool>("pf-on", !hbGet("pf-on"));
+        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
+        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(pfText());
     }
 
     void selectList(std::vector<GameObject*> const& list, char const* what) {
@@ -1114,14 +1176,15 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
-            if (!g_fakeHold || !object) return; // not clicking: pass through
+            if (!g_fakeHold || !object || !player->m_stateRingJump) return; // no unused click: pass through
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
             if (id == 1704 || id == 1751 || id == 1594 || id == 3027) {
                 g_stopWhy = "special orb"; g_fakeStop = true; return;
             }
             if (!g_used.insert(object).second) return;
-            if (!applyBoost(player, object)) { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
+            if (applyBoost(player, object)) player->m_stateRingJump = false; // click used up
+            else { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
             return;
         }
         GJBaseGameLayer::playerTouchedRing(player, object);
@@ -1578,7 +1641,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         // Optimize: only the area around the player, and identical stacked boxes once
         float objRange = opt ? range * 0.6f : range;
-        std::set<std::tuple<int, int, int, int>> seen;
+        std::set<std::tuple<int, int, int, int, int>> seen;
         // current rects every frame, so moving objects stay accurate
         for (auto obj : m_fields->nearby) {
             if (!isClose(obj, objRange)) continue;
@@ -1586,7 +1649,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (opt) {
                 auto key = std::make_tuple(
                     static_cast<int>(rect.origin.x), static_cast<int>(rect.origin.y),
-                    static_cast<int>(rect.size.width), static_cast<int>(rect.size.height)
+                    static_cast<int>(rect.size.width), static_cast<int>(rect.size.height),
+                    static_cast<int>(obj->m_objectType)
                 );
                 if (!seen.insert(key).second) continue;
             }
@@ -1664,5 +1728,75 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             hold ? "Hold" : "Release", pts.size(), why).c_str());
         this->trajDraw(line, pts, died,
             hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+    }
+};
+
+// ---------------------------------------------------------------
+// Pathfinder tracking: record player 1 clicks and show a readout
+// ---------------------------------------------------------------
+class $modify(PathInput, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        auto pl = PlayLayer::get();
+        if (pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && m_player1 &&
+            button == static_cast<int>(PlayerButton::Jump)) {
+            double now = m_gameState.m_levelTime;
+            if (down) {
+                g_clicks.push_back({now, -1.0, m_player1->getPositionX(),
+                    m_player1->getPositionY(), m_player1->m_playerSpeed});
+                if (g_clicks.size() > 4) g_clicks.pop_front();
+            } else if (!g_clicks.empty() && g_clicks.back().held < 0.0) {
+                auto& c = g_clicks.back();
+                c.held = now - c.down;
+                if (std::lround(c.held * 240.0) <= SWIFT_TICKS) g_swifts++;
+            }
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+class $modify(PathPlayLayer, PlayLayer) {
+    struct Fields {
+        CCLabelBMFont* hud = nullptr;
+    };
+
+    void resetLevel() {
+        g_clicks.clear();
+        g_swifts = 0;
+        PlayLayer::resetLevel();
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        auto& hud = m_fields->hud;
+        if (!hbGet("pf-on") || !m_player1) {
+            if (hud) hud->setVisible(false);
+            return;
+        }
+        if (!hud) {
+            hud = CCLabelBMFont::create("", "chatFont.fnt");
+            hud->setScale(0.55f);
+            hud->setAnchorPoint({0.f, 1.f});
+            hud->setPosition({5.f, CCDirector::get()->getWinSize().height - 30.f});
+            this->addChild(hud, 1000);
+        }
+        hud->setVisible(true);
+
+        auto align = [](float y) {
+            float a = std::fmod(y, 30.f);
+            return a < 0.f ? a + 30.f : a;
+        };
+        float x = m_player1->getPositionX(), y = m_player1->getPositionY();
+        std::string t = fmt::format(
+            "X {:.3f}  Y {:.3f}\nSpeed {}  Y vel {:.3f}\nAlign {:.3f}  Swifts {}",
+            x, y, speedName(m_player1->m_playerSpeed), m_player1->m_yVelocity,
+            align(y), g_swifts);
+        for (auto const& c : g_clicks) {
+            long ticks = std::lround(c.held * 240.0);
+            std::string len = c.held < 0.0 ? std::string("held")
+                : fmt::format("{}t{}", ticks, ticks <= SWIFT_TICKS ? " SWIFT" : "");
+            t += fmt::format("\n{} @ X {:.2f} Y {:.2f} al {:.2f} {}",
+                len, c.x, c.y, align(c.y), speedName(c.speed));
+        }
+        hud->setString(t.c_str());
     }
 };
