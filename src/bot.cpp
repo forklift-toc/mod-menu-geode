@@ -2,10 +2,12 @@
 // Search "[FP]" to see the frame perfect and overthinking edits.
 #include "bot.hpp"
 #include "brute.hpp"
+#include "input.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -40,14 +42,18 @@ namespace {
     constexpr int COMMIT = 120;   // [FP] flight: safe this long is enough to move
     constexpr int STALL = 80;     // [FP] sims without progress before moving on
 
+    float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
+    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
+    int horizon() { return HORIZON * stepsPer240(); } // always 1 second
+
     // How good a path is. Safe the whole way beats "safe until something unknown",
     // which beats a known death; inside each group later is better.
     int pathScore(int got, bool stopped) {
-        if (stopped) return HORIZON + got;
-        return got >= HORIZON ? 3 * HORIZON : got;
+        if (stopped) return horizon() + got;
+        return got >= horizon() ? 3 * horizon() : got;
     }
     // safe, or unknown no sooner than half a second ahead
-    bool goodEnough(int score) { return score >= HORIZON + HORIZON / 2; }
+    bool goodEnough(int score) { return score >= horizon() + horizon() / 2; }
 
     struct State {
         bool on = false;
@@ -58,8 +64,6 @@ namespace {
         int sims = 0, life = 0;
         bool blind = false;       // last search ran into something unknown
     } s;
-
-    float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
 
     // ---- swarm view -------------------------------------------------------
 
@@ -109,7 +113,7 @@ namespace {
     // where each mover was when the player was at each x. Kept between attempts,
     // so after one death a movement is known ahead of time
     std::map<GameObject*, std::map<int, CCPoint>> tracks;
-    int nowX = 0;
+    int nowKey = 0; // level time in 1/240 s
 
     bool recorded(GameObject* obj, int x, CCPoint& out) {
         auto t = tracks.find(obj);
@@ -177,7 +181,7 @@ namespace {
             trig.clear();
             for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
                 if (!obj) continue;
-                float dx = obj->getPositionX() - x;
+                float dx = (obj->getPositionX() - x) * (pl->m_player1->m_isGoingLeft ? -1.f : 1.f);
                 if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
                     if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
                     continue;
@@ -189,12 +193,12 @@ namespace {
         moving.clear();
         movingSet.clear();
         anyHot = false;
-        nowX = static_cast<int>(std::lround(x));
+        nowKey = static_cast<int>(std::lround(now * 240.0));
         for (auto obj : close) {
             auto pos = obj->getPosition();
             CCPoint was;
             // moved differently this time: that record is wrong
-            if (recorded(obj, nowX, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
+            if (recorded(obj, nowKey, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
                 tracks.erase(obj);
             auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
             double dt = now - w.t;
@@ -220,7 +224,7 @@ namespace {
             }
             bool known = tracks.count(obj) > 0;
             if (w.hot > 0 || known) {
-                tracks[obj][nowX] = pos;
+                tracks[obj][nowKey] = pos;
                 moving.push_back({obj, w.vel});
                 movingSet.insert(obj);
                 if (w.hot > 0) anyHot = true;
@@ -230,23 +234,6 @@ namespace {
 
     // ---- jump input -------------------------------------------------------
 
-    bool holding(PlayerObject* p) {
-        auto it = p->m_holdingButtons.find(static_cast<int>(PlayerButton::Jump));
-        return it != p->m_holdingButtons.end() && it->second;
-    }
-
-    void setHold(PlayLayer* pl, bool want) {
-        auto btn = static_cast<int>(PlayerButton::Jump);
-        // player 1 goes through the game's own input handler, like a real click
-        if (holding(pl->m_player1) != want) pl->handleButton(want, btn, true);
-        // dual mode: make sure player 2 ends up the same, however the game routed it
-        auto p2 = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
-        if (p2 && holding(p2) != want) {
-            if (want) p2->pushButton(PlayerButton::Jump);
-            else p2->releaseButton(PlayerButton::Jump);
-        }
-    }
-
     bool deepOn() { return Mod::get()->getSavedValue<bool>("bot-boost", false); }
     bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", true); }
 
@@ -254,17 +241,19 @@ namespace {
     // Best first, and it can stop after any path and carry on next frame.
     // [CHANGED] best-first queue and result cache
     // [CHANGED] ---- memory of real deaths ------------------------------------
-    struct Click { float x; bool down; };
-    struct Fail { std::vector<Click> clicks; float x; };
-    std::vector<Click> done;  // clicks really made in this attempt
+    struct Click { double t; bool down; }; // t = level time
+    struct Fail { std::vector<Click> clicks; double t; };
+    double planStart = 0.0; // level time of tick 0 of the current plan
+    double tickSec() { return stepDt / 60.0; }
+    std::vector<Click> clicksMade;  // clicks really made in this attempt
     std::vector<Fail> fails;  // click histories that really killed the player
 
     // would these clicks repeat a death? Compares everything before the death spot
     bool repeats(std::vector<Click> const& plan, Fail const& f) {
         size_t n = 0;
         for (auto const& c : plan) {
-            if (c.x >= f.x) continue;
-            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 0.5f) return false;
+            if (c.t >= f.t) continue;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.t - f.clicks[n].t) > tickSec() * 0.6) return false;
             n++;
         }
         return n == f.clicks.size();
@@ -275,15 +264,15 @@ namespace {
         if (xs.empty()) return -1;
         int hit = -1;
         for (auto const& f : fails) {
-            if (f.x <= xs.front() || f.x > xs.back()) continue;
-            auto plan = done;
+            int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
+            if (i <= 0 || i >= static_cast<int>(xs.size())) continue;
+            auto plan = clicksMade;
             bool down = held;
             for (int t : flips) {
                 down = !down;
-                if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({xs[t], down});
+                if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({planStart + t * tickSec(), down});
             }
             if (!repeats(plan, f)) continue;
-            int i = static_cast<int>(std::lower_bound(xs.begin(), xs.end(), f.x) - xs.begin());
             if (hit < 0 || i < hit) hit = i;
         }
         return hit;
@@ -359,8 +348,6 @@ namespace {
         auto pl = PlayLayer::get();
         return pl && pl->m_gameState.m_isDualMode && pl->m_player2;
     }
-    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
-    int lookAhead() { return dualNow() ? HORIZON * stepsPer240() : HORIZON; } // always 1 second in duals
     constexpr int DUAL_WIDTH = 96;
 
     // keep a spread over BOTH heights: widen the grid until few enough paths are left
@@ -400,8 +387,8 @@ namespace {
             // the path ending nearest the middle of all survivors has the most room left
             std::sort(q.beam.begin(), q.beam.end(), [](auto const& a, auto const& b) { return a.y < b.y; });
             q.best = q.beam[q.beam.size() / 2].flips;
-            q.life = HORIZON;
-            q.score = 3 * HORIZON;
+            q.life = horizon();
+            q.score = 3 * horizon();
         } else if (pathScore(q.longLife, q.longStopped) > q.score) { // [FIX] never replace a "safe until unknown" path with a death; hand the best attempt to the click search
             q.best = q.longest;
             q.life = q.longLife;
@@ -415,7 +402,7 @@ namespace {
     // simulates one new piece
     void flyStep(PlayLayer* pl) {
         bool const dual = dualNow();
-        int const k = stepsPer240(), far = lookAhead();
+        int const k = stepsPer240(), far = horizon();
         if (q.at >= q.beam.size()) { // layer finished
             if (q.next.empty() && dual) {
                 if (q.seg <= k) return flyEnd(false);
@@ -433,7 +420,7 @@ namespace {
             }
             if (q.next.empty()) {
                 // [FP] already half a second safe: take it and look again later
-                if (q.longLife >= COMMIT) {
+                if (q.longLife >= COMMIT * k) {
                     q.commit = true;
                     return flyEnd(false);
                 }
@@ -479,8 +466,8 @@ namespace {
                 q.beam.push_back(std::move(uniq[n <= w ? i : i * (n - 1) / (w - 1)]));
             q.next.clear();
             q.at = 0;
-            q.tick = std::min(q.tick + q.seg, HORIZON);
-            if (q.tick >= HORIZON) return flyEnd(true);
+            q.tick = std::min(q.tick + q.seg, horizon());
+            if (q.tick >= horizon()) return flyEnd(true);
             if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 24; } // [FIX5] past it
             }
         }
@@ -505,6 +492,7 @@ namespace {
 
     void begin(PlayLayer* pl) {
         q = Search();
+        planStart = pl->m_gameState.m_levelTime;
         q.active = true;
         q.back = deepOn() ? 144 : 72;
         q.limit = deepOn() ? 2000 : 600;
@@ -512,17 +500,17 @@ namespace {
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
         int flags = 0;
-        q.life = predictPlan(pl, lookAhead(), q.best, nullptr, nullptr, &flags, &q.blind);
-        bool const whole = q.life >= lookAhead();
-        q.life = std::min(q.life, HORIZON);
-        if (dualNow() && !whole && !q.blind) q.life = std::min(q.life, HORIZON - 1);
+        q.life = predictPlan(pl, horizon(), q.best, nullptr, nullptr, &flags, &q.blind);
+        bool const whole = q.life >= horizon();
+        q.life = std::min(q.life, horizon());
+        if (dualNow() && !whole && !q.blind) q.life = std::min(q.life, horizon() - 1);
         q.score = pathScore(q.life, q.blind);
         // [CHANGED] same grounded bonus for the old plan
-        if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
+        if (q.life >= horizon() && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
         int known = knownDeath(q.best, predictXs(), s.held);
         if (known >= 0 && known < q.life) { q.life = known; q.blind = false; q.score = known; }
         int miss = predictMissed();
-        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= HORIZON; q.skipped = predictMissedPortal(); q.missTick = miss; }
+        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= horizon(); q.skipped = predictMissedPortal(); q.missTick = miss; }
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
@@ -555,7 +543,7 @@ namespace {
         q.active = false;
         // [CHANGED] only give up on a portal once it is too close to reach. Farther
         // ones get another try at the next check
-        if (q.missed && q.skipped && q.missTick < 60) predictIgnore(q.skipped);
+        if (q.missed && q.skipped && q.missTick < 60 * stepsPer240()) predictIgnore(q.skipped);
         if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         s.plan = q.best;
         s.life = q.life;
@@ -565,7 +553,7 @@ namespace {
         s.pos = 0;
         // [LOG] run the chosen plan once more and keep its positions
         if (auto pl = PlayLayer::get()) {
-            planLife = predictPlan(pl, HORIZON, s.plan);
+            planLife = predictPlan(pl, horizon(), s.plan);
             planX = predictXs();
             planY = predictYs();
             planY2 = predictYs2();
@@ -586,9 +574,9 @@ namespace {
         // [STALL] only in flying modes: a cube in mid-air can't fix a bad jump later
         auto o = PlayLayer::get()->m_player1;
         bool steers = o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing;
-        if (steers && !q.fly && !q.missed && q.life >= 72 && q.sims - q.lastGain >= STALL) return true;
+        if (steers && !q.fly && !q.missed && q.life >= 72 * stepsPer240() && q.sims - q.lastGain >= STALL) return true;
         if (!goodEnough(q.score)) return false;
-        if (q.score != 3 * HORIZON) return true;
+        if (q.score != 3 * horizon()) return true;
         auto p = PlayLayer::get()->m_player1;
         bool jumper = !(p->m_isShip || p->m_isBird || p->m_isBall || p->m_isDart || p->m_isSpider || p->m_isSwing);
         return !jumper || q.sims >= 30;
@@ -599,11 +587,11 @@ namespace {
         using clock = std::chrono::steady_clock;
         auto t0 = clock::now();
         auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
-        bool done = false;
-        while (!done && used() < slice) {
+        bool finished = false;
+        while (!finished && used() < slice) {
             if (enough() || q.sims >= q.limit || q.spent + used() >= q.budget ||
                 (q.blind && q.sims >= BLIND_SIMS)) {
-                done = true;
+                finished = true;
                 break;
             }
             // [FIX3] click search struggling (a mode portal ahead, say): try the
@@ -617,7 +605,7 @@ namespace {
                 continue;
             }
             if (q.todo.empty()) {
-                if (q.gap == 1) { done = true; break; }
+                if (q.gap == 1) { finished = true; break; }
                 // nothing worked: go again with every tick
                 q.gap = 1;
                 q.seen.clear();
@@ -631,7 +619,7 @@ namespace {
             if (hit == q.cache.end()) {
                 Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr, {}, 0.f};
                 path.clear();
-                r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
+                r.got = predictPlan(pl, horizon(), flips, &r.y, &r.vy, &r.flags, &r.stopped);
                 r.rings = predictRings();
                 r.y2 = predictOther().x;
                 r.miss = predictMissed();
@@ -641,20 +629,20 @@ namespace {
                 int known = knownDeath(flips, predictXs(), s.held);
                 if (known >= 0 && known < r.got) { r.got = known; r.stopped = false; }
                 q.sims++;
-                showBranch(r.got < HORIZON && !r.stopped);
+                showBranch(r.got < horizon() && !r.stopped);
                 int score = pathScore(r.got, r.stopped);
                 // [CHANGED] cube and robot: a safe path that ends on the ground beats one still in the air
                 int m = r.flags >> 2;
-                if (r.got >= HORIZON && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
+                if (r.got >= horizon() && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
                 // [CHANGED] skipping a portal ranks just above dying where it was skipped
                 if (r.miss >= 0) score = std::min(r.miss, r.got) + r.got / 8;
-                if (score > q.score) { if (r.got > q.life + 4) q.lastGain = q.sims; q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
+                if (score > q.score) { if (r.got > q.life + 4) q.lastGain = q.sims; q.score = score; q.missed = r.miss >= 0 && r.got >= horizon(); q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
             Result const& r = hit->second; // no copy
             // [CHANGED] a skipped portal is treated like a death there, so it tries jumping in
             int const got = r.miss >= 0 ? std::min(r.miss, r.got) : r.got;
-            if (r.miss < 0 && (got >= HORIZON || r.stopped)) continue;
+            if (r.miss < 0 && (got >= horizon() || r.stopped)) continue;
 
             std::vector<int> kept;
             for (int t : flips) if (t < got) kept.push_back(t);
@@ -717,23 +705,24 @@ namespace {
         }
         q.spent += used();
         // [FIX] out of budget in the middle of a flight search: keep its best attempt
-        if (done && q.fly) flyEnd(false);
-        if (done || enough()) finish();
+        if (finished && q.fly) flyEnd(false);
+        if (finished || enough()) finish();
     }
 
     // runs inside the player 1 update, before the physics step
     void tick(PlayLayer* pl) {
         while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
             s.held = !s.held;
-            done.push_back({pl->m_player1->getPositionX(), s.held}); // [CHANGED]
-            setHold(pl, s.held);
+            clicksMade.push_back({planStart + s.off * tickSec(), s.held}); // [CHANGED]
+            jumpinput::setHold(pl, s.held);
             s.pos++;
         }
         s.off++;
     }
 
     // [CHANGED] auto checkpoints
-    float spot = 0.f, lastSave = 0.f; // furthest death since progress, last checkpoint x
+    double spot = 0.0; // latest death (level time) since progress
+    float lastSave = 0.f; // last checkpoint x
     int same = 0;                     // deaths without progress
     std::vector<CheckpointObject*> mine; // [BUG2] checkpoints the bot placed
 
@@ -747,9 +736,9 @@ namespace {
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
     bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
-    CCPoint shift(Mover const& m, float atX, int ticks) {
+    CCPoint shift(Mover const& m, float, int ticks) {
         CCPoint then;
-        if (recorded(m.obj, static_cast<int>(std::lround(atX)), then)) {
+        if (recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), then)) {
             auto at = m.obj->getPosition();
             return {then.x - at.x, then.y - at.y};
         }
@@ -789,22 +778,26 @@ namespace bot {
         auto pl = PlayLayer::get();
         if (s.on) {
             s.on = false;
-            if (pl) setHold(pl, false);
+            if (pl) jumpinput::setHold(pl, false);
             return;
         }
         if (!pl || !pl->m_isPracticeMode) {
             Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
             return;
         }
+        if (pl->m_level && pl->m_level->isPlatformer()) {
+            Notification::create("Platformer levels are not supported", NotificationIcon::Info, 1.5f)->show();
+            return;
+        }
         s = State();
         tracks.clear();
-        done.clear();
+        clicksMade.clear();
         fails.clear();
-        spot = 0.f;
+        spot = 0.0;
         same = 0;
         mine.clear();
         lastSave = 0.f;
-        s.held = holding(pl->m_player1);
+        s.held = jumpinput::holding(pl->m_player1);
         s.on = true;
         Notification::create("Bot on", NotificationIcon::Success, 1.f)->show();
     }
@@ -833,12 +826,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, obj);
         if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
+        double const died = planStart + s.off * tickSec();
         // [LOG] compare the real death with what was predicted
         if (logged < 40 && !planX.empty() && !planY.empty() && m_objects) {
             float y = player->getPositionY();
             auto const& simY = player == m_player2 && !planY2.empty() ? planY2 : planY;
-            size_t i = std::lower_bound(planX.begin(), planX.end(), x) - planX.begin();
-            i = std::min(i, simY.size() - 1);
+            size_t const i = std::min<size_t>(std::max(0, s.off), simY.size() - 1);
             deathLog += fmt::format("death x {:.2f} y {:.2f} | sim y {:.2f} at tick {} | sim safe {} | mode{}{}{} speed {}",
                 x, y, simY[i], i, planLife, player->m_isDart ? " wave" : player->m_isShip ? " ship" : " other",
                 player->m_vehicleSize < 1.f ? " mini" : "", player->m_isUpsideDown ? " flipped" : "", player->m_playerSpeed);
@@ -860,8 +853,8 @@ class $modify(BotPlayLayer, PlayLayer) {
             logged++;
         }
         if (fails.size() >= 300) fails.erase(fails.begin());
-        if (!player->m_isGoingLeft) fails.push_back({done, x});
-        if (x > spot + 30.f) { spot = x; same = 0; }
+        fails.push_back({clicksMade, died});
+        if (died > spot + 0.1) { spot = died; same = 0; }
         // stuck: the mistake is probably before the last checkpoint
         // [BUG2] only remove the newest checkpoint if the bot placed it
         auto points = m_checkpointArray;
@@ -877,9 +870,9 @@ class $modify(BotPlayLayer, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
         // clicks after the respawn point never happened
-        float x = m_player1 ? m_player1->getPositionX() : 0.f;
-        while (!done.empty() && done.back().x >= x) done.pop_back();
-        if (!done.empty() && done.back().down) done.push_back({x - 0.01f, false}); // the respawn lets go
+        double const now = m_gameState.m_levelTime - tickSec() * 0.5;
+        while (!clicksMade.empty() && clicksMade.back().t >= now) clicksMade.pop_back();
+        if (!clicksMade.empty() && clicksMade.back().down) clicksMade.push_back({now - tickSec(), false}); // the respawn lets go
         q.active = false;
         forgetMovers();
         planX.clear(); // [LOG] the last life's prediction no longer applies
@@ -890,11 +883,11 @@ class $modify(BotPlayLayer, PlayLayer) {
         planFlips.clear();
         if (swarm) swarm->clear();
         if (!s.on) return;
-        setHold(this, false);
+        jumpinput::setHold(this, false);
         s.held = false;
         s.plan.clear();
         s.blind = false;
-        s.off = REPLAN;
+        s.off = REPLAN * stepsPer240();
         s.pos = 0;
     }
 
@@ -921,21 +914,20 @@ class $modify(BotPlayLayer, PlayLayer) {
         auto& label = m_fields->label;
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
-        int due = anyHot ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
+        int const replan = REPLAN * stepsPer240();
+        int due = anyHot ? replan / 4 : s.life < horizon() ? replan / 2 : replan;
         // [LATE] a path that dies soon must be rechecked well before it does
-        if (s.life < HORIZON) due = std::min(due, std::max(4, s.life / 3));
+        if (s.life < horizon()) due = std::min(due, std::max(4, s.life / 3));
         // unknown ahead: look again once we reach it, but never more than every 12 ticks
-        if (s.blind) due = std::min(due, std::max(REPLAN / 4, s.life));
+        if (s.blind) due = std::min(due, std::max(replan / 4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
             begin(this);
-            // spread off: do the whole search now
-            while (q.active && !spreadOn()) step(this, q.budget);
         }
         // [CHANGED] checkpoint after a stretch the bot can see is safe
-        if (s.on && !q.active && m_isPracticeMode && !m_player1->m_isDead && s.life >= HORIZON && !s.blind) {
+        if (s.on && !q.active && m_isPracticeMode && !m_player1->m_isDead && s.life >= horizon() && !s.blind) {
             float x = m_player1->getPositionX();
-            if (lastSave == 0.f || lastSave > x + 600.f) lastSave = x;
-            if (x - lastSave > 600.f && m_player1->m_isOnGround) {
+            if (lastSave == 0.f || std::abs(x - lastSave) > 1200.f) lastSave = x;
+            if (std::abs(x - lastSave) > 600.f && m_player1->m_isOnGround) {
                 mine.push_back(this->markCheckpoint());
                 lastSave = x;
             }
@@ -949,7 +941,15 @@ class $modify(BotPlayLayer, PlayLayer) {
             this->addChild(label, 1000);
         }
         label->setVisible(s.on);
-        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks, {} deaths known", s.sims, s.life, HORIZON, fails.size()).c_str());
+        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks, {} deaths known", s.sims, s.life, horizon(), fails.size()).c_str());
+    }
+};
+
+// hold the level still while a search is running
+class $modify(BotHold, GJBaseGameLayer) {
+    void update(float dt) {
+        if (s.on && q.active && static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) return;
+        GJBaseGameLayer::update(dt);
     }
 };
 
@@ -962,7 +962,9 @@ class $modify(BotScheduler, CCScheduler) {
         auto pl = PlayLayer::get();
         if (s.on && q.active && pl && !pl->m_isPaused) {
             // [CHANGED] 12 ms of search per frame (was 6)
-            step(pl, 12.0);
+            // spread off: bigger slices, so it finishes sooner but never hangs
+            step(pl, spreadOn() ? 12.0 : 100.0);
+            CCScheduler::update(dt); // menus and animations (BotHold skips the level)
             return;
         }
         int n = updatesPerFrame();
