@@ -1,12 +1,15 @@
 // ===== REPLACE THIS FILE IN REPO: src/brute.cpp =====
 #include "brute.hpp"
+#include "input.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <queue>
+#include <set>
 #include <vector>
 
 using namespace geode::prelude;
@@ -21,6 +24,7 @@ namespace {
         // best first: plans that got farthest are tried first
         std::priority_queue<std::pair<int, Plan>> todo;
         std::map<int, int> visits; // deaths per spot, so one dead end can't eat the budget
+        std::set<uint64_t> queued; // never replay the same plan twice
         Plan plan;
         bool startHeld = false;
         int step = 4, tries = 0;
@@ -33,21 +37,16 @@ namespace {
     bool held = false;
     std::vector<Segment> stack;
 
-    bool holdingJump(PlayerObject* p) {
-        auto it = p->m_holdingButtons.find(static_cast<int>(PlayerButton::Jump));
-        return it != p->m_holdingButtons.end() && it->second;
-    }
-
     void setHold(PlayLayer* pl, bool want) {
         held = want;
-        // player 1 goes through the game's own input handler, like a real click
-        pl->handleButton(want, static_cast<int>(PlayerButton::Jump), true);
-        // dual mode: make sure player 2 ends up the same, however the game routed it
-        auto p2 = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
-        if (p2 && holdingJump(p2) != want) {
-            if (want) p2->pushButton(PlayerButton::Jump);
-            else p2->releaseButton(PlayerButton::Jump);
-        }
+        jumpinput::setHold(pl, want, true);
+    }
+
+    // FNV-1a: remembering a number per plan is much smaller than the plan
+    uint64_t hashPlan(Plan const& p) {
+        uint64_t h = 1469598103934665603ull;
+        for (int t : p) h = (h ^ static_cast<uint32_t>(t)) * 1099511628211ull;
+        return h;
     }
 
     void say(char const* text) {
@@ -68,7 +67,7 @@ namespace {
                 Plan next = seg->plan;
                 next.push_back(t);
                 if (len) next.push_back(t + len);
-                seg->todo.push({rank, std::move(next)});
+                if (seg->queued.insert(hashPlan(next)).second) seg->todo.push({rank, std::move(next)});
             }
             t -= dist < 12 ? 1 : seg->step * k;
         }
@@ -79,6 +78,7 @@ namespace {
                 seg->tries = 0;
                 seg->todo = {};
                 seg->visits.clear();
+                seg->queued = {hashPlan(Plan{})};
                 seg->todo.push({0, Plan{}});
                 break;
             }
@@ -108,7 +108,9 @@ namespace brute {
             return;
         }
         if (!pl || !pl->m_isPracticeMode) return say("Start practice mode first");
+        if (pl && pl->m_level && pl->m_level->isPlatformer()) return say("Platformer levels are not supported");
         stack = {Segment{}};
+        stack.back().queued.insert(hashPlan(Plan{}));
         on = true;
         dead = false;
         pl->markCheckpoint();
@@ -167,6 +169,7 @@ class $modify(BrutePlayLayer, PlayLayer) {
         old = std::move(keep);
         Segment next;
         next.startHeld = held;
+        next.queued.insert(hashPlan(Plan{}));
         stack.push_back(next);
         tickNo = 0;
         pos = 0;
