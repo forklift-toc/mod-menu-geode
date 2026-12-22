@@ -1,3 +1,4 @@
+// ===== REPLACE THIS FILE IN REPO: src/brute.cpp =====
 #include "brute.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -118,7 +119,7 @@ namespace brute {
 class $modify(BrutePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (on && !dead && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+        if (on && !dead && pl && pl->m_isPracticeMode && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             auto const& plan = stack.back().plan;
             while (pos < plan.size() && plan[pos] <= tickNo) {
                 setHold(pl, !held);
@@ -134,7 +135,7 @@ class $modify(BrutePlayer, PlayerObject) {
 class $modify(BrutePlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
-        if (on && !dead && (player == m_player1 || player == m_player2) && player->m_isDead) {
+        if (on && !dead && m_isPracticeMode && (player == m_player1 || player == m_player2) && player->m_isDead) {
             dead = true;
             fail(this);
         }
@@ -151,7 +152,12 @@ class $modify(BrutePlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (!on || dead || !m_isPracticeMode || tickNo < SEG * k) return;
+        // left practice mode: stop instead of pressing in a normal run
+        if (on && !m_isPracticeMode) {
+            on = false;
+            setHold(this, false);
+        }
+        if (!on || dead || tickNo < SEG * k) return;
         // survived this part: lock it in with a checkpoint
         markCheckpoint();
         // only keep the best few fallbacks of a finished part, to save memory
