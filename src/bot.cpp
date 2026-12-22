@@ -22,6 +22,8 @@ std::vector<int> const& predictRings();
 int predictMissed(); // [CHANGED]
 GameObject* predictMissedPortal();
 void predictIgnore(GameObject* portal);
+std::vector<float> const& predictXs();
+std::vector<char> const& predictLive();
 
 // Path bot. Follows one path and only tries a new click when that path dies.
 
@@ -197,13 +199,58 @@ namespace {
     // Follow one path. Only when it dies, try a new click just before the death.
     // Best first, and it can stop after any path and carry on next frame.
     // [CHANGED] best-first queue and result cache
+    // [CHANGED] ---- memory of real deaths ------------------------------------
+    struct Click { float x; bool down; };
+    struct Fail { std::vector<Click> clicks; float x; };
+    std::vector<Click> done;  // clicks really made in this attempt
+    std::vector<Fail> fails;  // click histories that really killed the player
+
+    // would these clicks repeat a death? Compares everything before the death spot
+    bool repeats(std::vector<Click> const& plan, Fail const& f) {
+        size_t n = 0;
+        for (auto const& c : plan) {
+            if (c.x >= f.x) continue;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 5.f) return false;
+            n++;
+        }
+        return n == f.clicks.size();
+    }
+
+    // tick where a predicted path would walk into a remembered death (-1 = none)
+    int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
+        if (xs.empty()) return -1;
+        int hit = -1;
+        for (auto const& f : fails) {
+            if (f.x <= xs.front() || f.x > xs.back()) continue;
+            auto plan = done;
+            bool down = held;
+            for (int t : flips) {
+                down = !down;
+                if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({xs[t], down});
+            }
+            if (!repeats(plan, f)) continue;
+            int i = static_cast<int>(std::lower_bound(xs.begin(), xs.end(), f.x) - xs.begin());
+            if (hit < 0 || i < hit) hit = i;
+        }
+        return hit;
+    }
+
+    // [CHANGED] can a press at tick t (released after len, 0 = kept) change the path?
+    bool useful(std::vector<char> const& live, int t, int len, int gap) {
+        int end = t + (len ? len + 2 : gap + 1);
+        for (int i = std::max(0, t); i <= end; i++) {
+            if (i >= static_cast<int>(live.size()) || live[i]) return true;
+        }
+        return false;
+    }
+
     struct Node {
         int rank;  // higher is tried sooner
         int order; // tie: newest first
         std::vector<int> flips;
         bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
     };
-    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; }; // [CHANGED]
+    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; }; // [CHANGED]
     constexpr int ROOT = 1000000;
 
     struct Search {
@@ -250,6 +297,8 @@ namespace {
         q.score = pathScore(q.life, q.blind);
         // [CHANGED] same grounded bonus for the old plan
         if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
+        int known = knownDeath(q.best, predictXs(), s.held);
+        if (known >= 0 && known < q.life) { q.life = known; q.blind = false; q.score = known; }
         int miss = predictMissed();
         if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= HORIZON; q.skipped = predictMissedPortal(); q.missTick = miss; }
         q.sims = 1;
@@ -308,12 +357,16 @@ namespace {
             // [CHANGED] never simulate the same path twice
             auto hit = q.cache.find(flips);
             if (hit == q.cache.end()) {
-                Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr};
+                Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr, {}};
                 path.clear();
                 r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
                 r.rings = predictRings();
                 r.miss = predictMissed();
                 r.portal = predictMissedPortal();
+                r.live = predictLive();
+                // [CHANGED] the real game already proved these clicks die
+                int known = knownDeath(flips, predictXs(), s.held);
+                if (known >= 0 && known < r.got) { r.got = known; r.stopped = false; }
                 q.sims++;
                 showBranch(r.got < HORIZON && !r.stopped);
                 int score = pathScore(r.got, r.stopped);
@@ -361,6 +414,9 @@ namespace {
                 // [CHANGED] further paths with fewer clicks go first
                 int rank = got * 2 - n * q.gap - clicks * 4;
                 for (size_t k = 0; k < lengths.size(); k++) {
+                    // [CHANGED] skip presses a cube in mid-air would ignore
+                    bool pressing = s.held == (clicks % 2 == 1);
+                    if (pressing && !useful(r.live, t, lengths[k], q.gap)) continue;
                     auto next = kept;
                     next.push_back(t);
                     if (lengths[k]) next.push_back(t + lengths[k]);
@@ -376,11 +432,16 @@ namespace {
     void tick(PlayLayer* pl) {
         while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
             s.held = !s.held;
+            done.push_back({pl->m_player1->getPositionX(), s.held}); // [CHANGED]
             setHold(pl, s.held);
             s.pos++;
         }
         s.off++;
     }
+
+    // [CHANGED] auto checkpoints
+    float spot = 0.f, lastSave = 0.f; // furthest death since progress, last checkpoint x
+    int same = 0, placed = 0;         // deaths without progress, checkpoints the bot placed
 
     int updatesPerFrame() {
         auto pl = PlayLayer::get();
@@ -432,6 +493,12 @@ namespace bot {
             return;
         }
         s = State();
+        done.clear();
+        fails.clear();
+        spot = 0.f;
+        same = 0;
+        placed = 0;
+        lastSave = 0.f;
         s.held = holding(pl->m_player1);
         s.on = true;
         Notification::create("Bot on", NotificationIcon::Success, 1.f)->show();
@@ -449,8 +516,30 @@ class $modify(BotPlayer, PlayerObject) {
 class $modify(BotPlayLayer, PlayLayer) {
     struct Fields { CCLabelBMFont* label = nullptr; };
 
+    // [CHANGED] remember what killed us
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        bool alive = m_player1 && !m_player1->m_isDead;
+        PlayLayer::destroyPlayer(player, obj);
+        if (!s.on || !alive || player != m_player1 || !player->m_isDead) return;
+        float x = player->getPositionX();
+        if (fails.size() >= 300) fails.erase(fails.begin());
+        fails.push_back({done, x});
+        if (x > spot + 30.f) { spot = x; same = 0; }
+        // stuck: the mistake is probably before the last checkpoint
+        if (++same >= 6 && placed > 0) {
+            this->removeCheckpoint(false);
+            placed--;
+            same = 0;
+            lastSave = 0.f;
+        }
+    }
+
     void resetLevel() {
         PlayLayer::resetLevel();
+        // clicks after the respawn point never happened
+        float x = m_player1 ? m_player1->getPositionX() : 0.f;
+        while (!done.empty() && done.back().x >= x) done.pop_back();
+        if (!done.empty() && done.back().down) done.push_back({x - 0.01f, false}); // the respawn lets go
         q.active = false;
         forgetMovers();
         if (swarm) swarm->clear();
@@ -484,6 +573,16 @@ class $modify(BotPlayLayer, PlayLayer) {
             // spread off: do the whole search now
             while (q.active && !spreadOn()) step(this, q.budget);
         }
+        // [CHANGED] checkpoint after a stretch the bot can see is safe
+        if (s.on && !q.active && m_isPracticeMode && !m_player1->m_isDead && s.life >= HORIZON && !s.blind) {
+            float x = m_player1->getPositionX();
+            if (lastSave == 0.f || lastSave > x + 600.f) lastSave = x;
+            if (x - lastSave > 600.f && m_player1->m_isOnGround) {
+                this->markCheckpoint();
+                lastSave = x;
+                placed++;
+            }
+        }
         if (!label) {
             if (!s.on) return;
             label = CCLabelBMFont::create("", "chatFont.fnt");
@@ -493,7 +592,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             this->addChild(label, 1000);
         }
         label->setVisible(s.on);
-        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks", s.sims, s.life, HORIZON).c_str());
+        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks, {} deaths known", s.sims, s.life, HORIZON, fails.size()).c_str());
     }
 };
 
