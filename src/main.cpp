@@ -2369,8 +2369,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
             life = life2;
             stop = stop2;
-            if (y) *y = y2;
-            if (vy) *vy = vy2;
+            // [DUAL] y and vy stay player 1's: player 2's are in predictOther()
             if (flags) *flags = flags2;
         }
     }
