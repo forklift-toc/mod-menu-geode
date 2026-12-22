@@ -210,7 +210,7 @@ namespace {
         size_t n = 0;
         for (auto const& c : plan) {
             if (c.x >= f.x) continue;
-            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 5.f) return false;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 0.5f) return false;
             n++;
         }
         return n == f.clicks.size();
@@ -263,6 +263,7 @@ namespace {
         // deaths already explored: where and how it died, plus the click history it had
         std::set<std::tuple<int, int, int, int, int, int>> seen;
         std::vector<int> best;
+        std::map<int, int> visits; // deaths expanded per spot, so one dead end can't eat the budget
         bool missed = false; // [CHANGED] best path survives but skips a portal
         GameObject* skipped = nullptr;
         int missTick = 0;
@@ -378,7 +379,7 @@ namespace {
                 if (score > q.score) { q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
-            Result const r = hit->second;
+            Result const& r = hit->second; // no copy
             // [CHANGED] a skipped portal is treated like a death there, so it tries jumping in
             int const got = r.miss >= 0 ? std::min(r.miss, r.got) : r.got;
             if (r.miss < 0 && (got >= HORIZON || r.stopped)) continue;
@@ -408,11 +409,14 @@ namespace {
                     q.push(got * 2 + 200 - late - clicks * 4, std::move(next));
                 }
             }
+            // each more path dying around here lowers the priority of its children,
+            // so the search goes back and tries changing an earlier click
+            int const crowd = q.visits[got / 4]++ * 16;
             int n = 0; // 0 = the latest click time
             for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap, n++) {
                 // deeper paths first, but a far-off click loses to another path's near one
                 // [CHANGED] further paths with fewer clicks go first
-                int rank = got * 2 - n * q.gap - clicks * 4;
+                int rank = got * 2 - n * q.gap - clicks * 4 - crowd;
                 for (size_t k = 0; k < lengths.size(); k++) {
                     // [CHANGED] skip presses a cube in mid-air would ignore
                     bool pressing = s.held == (clicks % 2 == 1);
@@ -520,7 +524,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         bool alive = m_player1 && !m_player1->m_isDead;
         PlayLayer::destroyPlayer(player, obj);
-        if (!s.on || !alive || player != m_player1 || !player->m_isDead) return;
+        if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
         if (fails.size() >= 300) fails.erase(fails.begin());
         fails.push_back({done, x});
