@@ -19,6 +19,7 @@ using namespace geode::prelude;
 
 // [CHANGED] defined in main.cpp: orb touches of the last prediction
 std::vector<int> const& predictRings();
+cocos2d::CCPoint predictOther(); // dual: player 2 height and speed, else 0
 int predictMissed(); // [CHANGED]
 GameObject* predictMissedPortal();
 void predictIgnore(GameObject* portal);
@@ -94,6 +95,25 @@ namespace {
     std::vector<bot::Mover> moving;
     std::map<GameObject*, Seen> watch;
     int rescan = 0;
+    // where each mover was at each level time (240ths of a second). Kept between
+    // attempts, so after one death a repeating movement is known ahead of time
+    std::map<GameObject*, std::map<int, CCPoint>> tracks;
+    int nowTick = 0;
+
+    bool recorded(GameObject* obj, int tick, CCPoint& out) {
+        auto t = tracks.find(obj);
+        if (t == tracks.end()) return false;
+        auto hi = t->second.lower_bound(tick);
+        if (hi == t->second.end()) return false;
+        if (hi->first == tick) { out = hi->second; return true; }
+        if (hi == t->second.begin()) return false;
+        auto lo = std::prev(hi);
+        if (hi->first - lo->first > 24) return false; // gap: don't guess across it
+        float k = static_cast<float>(tick - lo->first) / (hi->first - lo->first);
+        out = {lo->second.x + (hi->second.x - lo->second.x) * k,
+               lo->second.y + (hi->second.y - lo->second.y) * k};
+        return true;
+    }
 
     void forgetMovers() {
         close.clear();
@@ -146,8 +166,13 @@ namespace {
             }
         }
         moving.clear();
+        nowTick = static_cast<int>(std::lround(now * 240.0));
         for (auto obj : close) {
             auto pos = obj->getPosition();
+            CCPoint was;
+            // moved differently this time: that record is wrong
+            if (recorded(obj, nowTick, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
+                tracks.erase(obj);
             auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
             double dt = now - w.t;
             if (dt > 1e-5) {
@@ -170,7 +195,11 @@ namespace {
                 w.vel.y = 0.f;
                 w.hot = 0;
             }
-            if (w.hot > 0) moving.push_back({obj, w.vel});
+            bool known = tracks.count(obj) > 0;
+            if (w.hot > 0 || known) {
+                tracks[obj][nowTick] = pos;
+                moving.push_back({obj, w.vel});
+            }
         }
     }
 
@@ -250,18 +279,26 @@ namespace {
         std::vector<int> flips;
         bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
     };
-    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; }; // [CHANGED]
+    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; float y2; }; // [CHANGED]
     constexpr int ROOT = 1000000;
+    struct Cand { std::vector<int> flips; bool held; float y, vy; CCPoint two; };
 
     struct Search {
         bool active = false;
         std::priority_queue<Node> todo;
+        // flight search (ship, ufo, wave, swing): grow paths forward in short
+        // hold/release pieces and keep a spread of different heights
+        bool fly = false;
+        std::vector<Cand> beam, next;
+        size_t at = 0;
+        int choice = 0, layer = 0, seg = 12, width = 24, longLife = 0;
+        std::vector<int> longest;
         int order = 0;
         // paths already simulated from this start, so the second pass never repeats one
         std::map<std::vector<int>, Result> cache;
         void push(int rank, std::vector<int> flips) { todo.push({rank, order++, std::move(flips)}); }
         // deaths already explored: where and how it died, plus the click history it had
-        std::set<std::tuple<int, int, int, int, int, int>> seen;
+        std::set<std::tuple<int, int, int, int, int, int, int>> seen;
         std::vector<int> best;
         std::map<int, int> visits; // deaths expanded per spot, so one dead end can't eat the budget
         bool missed = false; // [CHANGED] best path survives but skips a portal
@@ -285,6 +322,77 @@ namespace {
         q.push(ROOT + 2, straight());
     }
 
+    void flyReset(int seg, int width) {
+        q.seg = seg;
+        q.width = width;
+        q.beam = {Cand{{}, s.held, 0.f, 0.f, {0.f, 0.f}}};
+        q.next.clear();
+        q.at = 0;
+        q.choice = 0;
+        q.layer = 0;
+    }
+
+    void flyEnd(bool found) {
+        q.fly = false;
+        if (found) {
+            // the path ending nearest the middle of all survivors has the most room left
+            std::sort(q.beam.begin(), q.beam.end(), [](auto const& a, auto const& b) { return a.y < b.y; });
+            q.best = q.beam[q.beam.size() / 2].flips;
+            q.life = HORIZON;
+            q.score = 3 * HORIZON;
+        } else if (q.longLife > q.life) { // hand the best attempt to the click search
+            q.best = q.longest;
+            q.life = q.longLife;
+            q.score = q.longLife;
+        } else return;
+        q.blind = false;
+        q.missed = false;
+        q.push(ROOT + 3, q.best);
+    }
+
+    // simulates one new piece
+    void flyStep(PlayLayer* pl) {
+        if (q.at >= q.beam.size()) { // layer finished
+            if (q.next.empty()) {
+                if (q.seg > 6) return flyReset(6, 32); // tight spot: finer control
+                return flyEnd(false);
+            }
+            // one path per height and speed, then an even spread from lowest to highest
+            std::map<std::tuple<long, long, long, long>, size_t> cells;
+            std::vector<Cand> uniq;
+            for (auto& c : q.next) {
+                auto [it, isNew] = cells.try_emplace({std::lround(c.y / 6.f), std::lround(c.vy),
+                    std::lround(c.two.x / 6.f), std::lround(c.two.y)}, uniq.size());
+                if (isNew) uniq.push_back(std::move(c));
+                else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
+            }
+            std::sort(uniq.begin(), uniq.end(), [](auto const& a, auto const& b) { return a.y < b.y; });
+            size_t n = uniq.size(), w = q.width;
+            q.beam.clear();
+            for (size_t i = 0; i < std::min(n, w); i++)
+                q.beam.push_back(std::move(uniq[n <= w ? i : i * (n - 1) / (w - 1)]));
+            q.next.clear();
+            q.at = 0;
+            if (++q.layer * q.seg >= HORIZON) return flyEnd(true);
+        }
+        auto const& from = q.beam[q.at];
+        bool hold = q.choice == 1;
+        Cand c{from.flips, hold, 0.f, 0.f, {0.f, 0.f}};
+        int start = q.layer * q.seg, end = std::min(start + q.seg, HORIZON);
+        if (hold != from.held) c.flips.push_back(start);
+        bool stopped = false;
+        path.clear();
+        int got = predictPlan(pl, end, c.flips, &c.y, &c.vy, nullptr, &stopped);
+        c.two = predictOther();
+        if (predictMissed() >= 0) got = std::min(got, predictMissed());
+        int known = knownDeath(c.flips, predictXs(), s.held);
+        if (known >= 0 && known < got) { got = known; stopped = false; }
+        showBranch(got < end && !stopped);
+        if (got > q.longLife) { q.longLife = got; q.longest = c.flips; }
+        if (got >= end) q.next.push_back(std::move(c));
+        if (++q.choice > 1) { q.choice = 0; q.at++; }
+    }
+
     void begin(PlayLayer* pl) {
         q = Search();
         q.active = true;
@@ -305,6 +413,10 @@ namespace {
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
+        auto p = pl->m_player1;
+        auto flies = [](PlayerObject* o) { return o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing; };
+        q.fly = flies(p) || (pl->m_gameState.m_isDualMode && pl->m_player2 && flies(pl->m_player2));
+        if (q.fly) flyReset(12, 24);
     }
 
     void finish() {
@@ -345,6 +457,10 @@ namespace {
                 done = true;
                 break;
             }
+            if (q.fly) {
+                flyStep(pl);
+                continue;
+            }
             if (q.todo.empty()) {
                 if (q.gap == 1) { done = true; break; }
                 // nothing worked: go again with every tick
@@ -358,10 +474,11 @@ namespace {
             // [CHANGED] never simulate the same path twice
             auto hit = q.cache.find(flips);
             if (hit == q.cache.end()) {
-                Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr, {}};
+                Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr, {}, 0.f};
                 path.clear();
                 r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
                 r.rings = predictRings();
+                r.y2 = predictOther().x;
                 r.miss = predictMissed();
                 r.portal = predictMissedPortal();
                 r.live = predictLive();
@@ -390,7 +507,7 @@ namespace {
             int clicks = static_cast<int>(kept.size());
             // same death with the same click history as an earlier path: its alternatives are already queued
             if (!q.seen.emplace(got, std::lround(r.y / 3.f), std::lround(r.vy * 2.f), r.flags,
-                                last, clicks).second) continue;
+                                last, clicks, std::lround(r.y2 / 3.f)).second) continue;
             // [CHANGED] several hold lengths for ship, robot, wave, swing
             // how long the press lasts (0 = stays). Hold length matters in ship, robot, wave and swing
             int mode = r.flags >> 2;
@@ -456,6 +573,15 @@ namespace {
 
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
+    CCPoint shift(Mover const& m, int ticks) {
+        CCPoint then;
+        if (recorded(m.obj, nowTick + ticks, then)) {
+            auto at = m.obj->getPosition();
+            return {then.x - at.x, then.y - at.y};
+        }
+        float sec = std::min(ticks, 96) / 240.f; // unknown: assume it keeps its speed for a bit
+        return {m.vel.x * sec, m.vel.y * sec};
+    }
     std::vector<GameObject*> const& triggers() { return trig; }
     std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
     char const* methodText() { return trialOn() ? "Method: Trial & Error" : "Method: Simulate"; }
@@ -497,6 +623,7 @@ namespace bot {
             return;
         }
         s = State();
+        tracks.clear();
         done.clear();
         fails.clear();
         spot = 0.f;
@@ -561,6 +688,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         s.on = false;
         q.active = false;
         forgetMovers();
+        tracks.clear();
         PlayLayer::onQuit();
     }
 
