@@ -75,6 +75,7 @@ namespace {
             }
             if (stack.size() == 1) {
                 on = false;
+                setHold(pl, false); // [BUG4]
                 say("Trial and error: no route found");
                 return;
             }
