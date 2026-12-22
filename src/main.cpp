@@ -1499,6 +1499,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     }
 };
 
+static bool touches(CCRect const& r, GameObject* obj);
+
 class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // the hidden player never sees coins, collectibles or dual portals
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
@@ -1520,7 +1522,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
             int id = obj->m_objectID;
             if (portals.count(id)) {
-                if (player->getObjectRect().intersectsRect(obj->getObjectRect()) &&
+                if (touches(player->getObjectRect(), obj) &&
                     g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
