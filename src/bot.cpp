@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <map>
 // needed for best-first search
 #include <queue>
@@ -20,6 +21,7 @@ using namespace geode::prelude;
 
 // defined in main.cpp: orb touches of the last prediction
 std::vector<int> const& predictRings();
+char const* predictWhy();
 cocos2d::CCPoint predictOther(); // dual: player 2 height and speed, else 0
 int predictMissed();
 GameObject* predictMissedPortal();
@@ -296,7 +298,7 @@ namespace {
         std::vector<int> flips;
         bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
     };
-    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; float y2; };
+    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; float y2; char const* why = ""; };
     constexpr int ROOT = 1000000;
     struct Cand { std::vector<int> flips; bool held; float y, vy; CCPoint two; int flags = 0; };
 
@@ -540,6 +542,69 @@ namespace {
     std::string planFlips;
     int planLife = 0, prevLife = 0, prevAfter = 0;
     std::string deathLog;
+    // recon: the real player's last physics steps
+    struct Tick { float x, y; double vy; bool ground, flip, hold; };
+    std::deque<Tick> hist;
+    float lastLoggedX = -1e9f;
+    constexpr int MAX_LOGGED = 12; // different death spots, so the log stays pasteable
+
+    char const* modeOf(PlayerObject* p) {
+        return p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
+            : p->m_isRobot ? "robot" : p->m_isSpider ? "spider" : p->m_isSwing ? "swing" : "cube";
+    }
+
+    std::string clickText(std::vector<int> const& flips) {
+        if (flips.empty()) return " none";
+        std::string out;
+        for (int f : flips) out += fmt::format(" {}", f);
+        return out;
+    }
+
+    std::string recon(PlayLayer* pl, PlayerObject* p, GameObject* killer) {
+        std::string out = fmt::format(
+            "\n=== DEATH x {:.2f} y {:.2f} | {} | speed {} size {} gravity {} | yvel {:.3f}\n"
+            "state: ground {} flipped {} holding {} buffered {} ringJump {} slope {} dashing {} left {} dual {}\n",
+            p->getPositionX(), p->getPositionY(), modeOf(p), p->m_playerSpeed, p->m_vehicleSize, p->m_gravityMod,
+            static_cast<double>(p->m_yVelocity), p->m_isOnGround, p->m_isUpsideDown, jumpinput::holding(p),
+            p->m_jumpBuffered, p->m_stateRingJump, p->m_isOnSlope, p->m_isDashing, p->m_isGoingLeft,
+            pl->m_gameState.m_isDualMode);
+        if (killer) out += fmt::format("killer: id {} dx {:.1f} dy {:.1f}\n", killer->m_objectID,
+            killer->getPositionX() - p->getPositionX(), killer->getPositionY() - p->getPositionY());
+        out += fmt::format("plan: clicks{} | predicted safe {}/{} | branches {} | known deaths {}\n",
+            clickText(s.plan), planLife, horizon(), s.sims, fails.size());
+
+        out += "real ticks (x y yvel ground flipped hold), oldest first:\n";
+        for (auto const& h : hist)
+            out += fmt::format("{:.1f} {:.1f} {:.2f} {}{}{}\n", h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
+
+        out += "predicted x,y for this plan, every 4 ticks:";
+        for (size_t i = 0; i < std::min(planX.size(), planY.size()) && i < 120; i += 4)
+            out += fmt::format(" {}:{:.0f},{:.1f}", i, planX[i], planY[i]);
+
+        // the longest surviving paths the click search tried
+        std::vector<decltype(q.cache)::value_type const*> tried;
+        for (auto const& e : q.cache) tried.push_back(&e);
+        std::sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->second.got > b->second.got; });
+        out += fmt::format("\nsearch: {} click paths, {} flight steps. Best:\n", tried.size(), q.flySims);
+        for (size_t i = 0; i < std::min<size_t>(tried.size(), 10); i++) {
+            auto const& r = tried[i]->second;
+            out += fmt::format("  safe {} endY {:.1f} stop '{}' clicks{}\n",
+                r.got, r.y, r.why, clickText(tried[i]->first));
+        }
+
+        out += "nearby objects (id type dx dy width height):\n";
+        int listed = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj || obj->m_objectType == GameObjectType::Decoration) continue;
+            float dx = obj->getPositionX() - p->getPositionX(), dy = obj->getPositionY() - p->getPositionY();
+            if (std::abs(dx) > 150.f || std::abs(dy) > 200.f) continue;
+            auto r = obj->getObjectRect();
+            out += fmt::format("  {} {} {:.0f} {:.0f} {:.0f} {:.0f}\n", obj->m_objectID,
+                static_cast<int>(obj->m_objectType), dx, dy, r.size.width, r.size.height);
+            if (++listed >= 40) break;
+        }
+        return out;
+    }
     int logged = 0;
 
     void finish() {
@@ -630,6 +695,7 @@ namespace {
                 r.miss = predictMissed();
                 r.portal = predictMissedPortal();
                 r.live = predictLive();
+                r.why = predictWhy();
                 // the real game already proved these clicks die
                 int known = knownDeath(flips, predictXs(), s.held);
                 if (known >= 0 && known < r.got) { r.got = known; r.stopped = false; }
@@ -829,6 +895,11 @@ class $modify(BotPlayer, PlayerObject) {
         if (pl && pl->m_player1 == this && dt > 0.f) stepDt = dt;
         if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
+        if (s.on && pl && pl->m_player1 == this && dt > 0.f) {
+            hist.push_back({getPositionX(), getPositionY(), static_cast<double>(m_yVelocity),
+                static_cast<bool>(m_isOnGround), static_cast<bool>(m_isUpsideDown), jumpinput::holding(this)});
+            if (hist.size() > 60) hist.pop_front();
+        }
         // remember where both players really went, to compare on death
         if (s.on && pl && dt > 0.f) {
             if (pl->m_player1 == this && realY.size() < 480) realY.push_back(getPositionY());
@@ -847,31 +918,9 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
         double const died = planStart + s.off * tickSec();
-        // compare the real death with what was predicted
-        if (logged < 40 && !planX.empty() && !planY.empty() && m_objects) {
-            float y = player->getPositionY();
-            auto const& simY = player == m_player2 && !planY2.empty() ? planY2 : planY;
-            size_t const i = std::min<size_t>(std::max(0, s.off), simY.size() - 1);
-            deathLog += fmt::format("death x {:.2f} y {:.2f} | sim y {:.2f} at tick {} | sim safe {} | mode{}{}{} speed {}",
-                x, y, simY[i], i, planLife, player->m_isDart ? " wave" : player->m_isShip ? " ship" : player->m_isSpider ? " spider"
-                    : player->m_isBall ? " ball" : player->m_isBird ? " ufo" : player->m_isRobot ? " robot"
-                    : player->m_isSwing ? " swing" : " cube",
-                player->m_vehicleSize < 1.f ? " mini" : "", player->m_isUpsideDown ? " flipped" : "", player->m_playerSpeed);
-            if (obj) deathLog += fmt::format(" | killer id {} dx {:.1f} dy {:.1f} rot {:.0f} scale {:.2f}",
-                obj->m_objectID, obj->getPositionX() - x, obj->getPositionY() - y, obj->getRotation(), obj->getScale());
-            deathLog += fmt::format(" | before: safe {}, rechecked after {}, branches {}", prevLife, prevAfter, s.sims);
-            deathLog += fmt::format(" | dual {} died p{}\n  clicks at ticks:{}", m_gameState.m_isDualMode, player == m_player2 ? 2 : 1, planFlips);
-            // height after each step: real/predicted. The first gap shows where the sim goes wrong
-            auto compare = [&](char const* name, std::vector<float> const& real, std::vector<float> const& sim) {
-                size_t n = std::min(real.size(), sim.empty() ? 0 : sim.size() - 1);
-                if (!n) return;
-                deathLog += fmt::format("\n  {}:", name);
-                for (size_t k = n > 16 ? n - 16 : 0; k < n; k++)
-                    deathLog += fmt::format(" {}={:.1f}/{:.1f}", k + 1, real[k], sim[k + 1]);
-            };
-            compare("p1", realY, planY);
-            compare("p2", realY2, planY2);
-            deathLog += "\n";
+        if (logged < MAX_LOGGED && m_objects && std::abs(x - lastLoggedX) > 1.f) {
+            deathLog += recon(this, player, obj);
+            lastLoggedX = x;
             logged++;
         }
         if (fails.size() >= 300) fails.erase(fails.begin());
@@ -915,6 +964,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         realY.clear();
         realY2.clear();
         planFlips.clear();
+        hist.clear();
         if (swarm) swarm->clear();
         if (!s.on) return;
         jumpinput::setHold(this, false);
@@ -934,10 +984,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         trackCount = 0;
         mine.clear();
         if (!deathLog.empty()) {
+            (void)utils::file::writeString(Mod::get()->getSaveDir() / "bot-log.txt", deathLog);
             utils::clipboard::write(deathLog);
             Notification::create("Bot death log copied", NotificationIcon::Success, 2.f)->show();
             deathLog.clear();
             logged = 0;
+            lastLoggedX = -1e9f;
         }
         planX.clear();
         planY.clear();
