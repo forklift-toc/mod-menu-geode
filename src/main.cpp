@@ -1181,7 +1181,57 @@ struct Boost { double yVel; bool flips; };
 static std::map<int, Boost> g_learned;
 // values shipped with the mod: paste lines from "Copy Learned" in here
 static std::map<int, Boost> const BAKED = {
+    {3500, {16, false}},
+    {3501, {12.8, false}},
+    {3506, {9.6, false}},
+    {3507, {7.68, false}},
+    {3600, {11.18, false}},
+    {3601, {8.944, false}},
+    {3602, {11.18, false}},
+    {3606, {7.994, false}},
+    {3607, {6.2888, false}},
+    {3610, {9.558, false}},
+    {3611, {8.086, false}},
+    {8400, {-4.4719999999999995, true}},
+    {8401, {-3.6545, true}},
+    {8406, {-3.1444, true}},
+    {8407, {-2.51545, true}},
+    {8410, {-4.568, true}},
+    {8411, {-3.3985, true}},
+    {14000, {10.4, false}},
+    {14001, {8.32, false}},
+    {14002, {5.6, false}},
+    {14004, {6.4, false}},
+    {14006, {6.72, false}},
+    {14010, {10.4, false}},
+    {14100, {8.222, false}},
+    {14101, {6.117, false}},
+    {14102, {3.929, false}},
+    {14106, {6.0529, false}},
+    {14107, {4.9245, false}},
+    {102200, {11.18, true}},
+    {102201, {9.136, true}},
+    {102202, {7.861, true}},
+    {102203, {6.289, true}},
+    {102204, {11.18, true}},
+    {102205, {8.984, true}},
+    {102206, {7.994, true}},
+    {102207, {6.2608, true}},
+    {102208, {11.23, true}},
+    {102210, {11.42, true}},
+    {102211, {8.944, true}},
+    {133007, {-15, false}},
+    {133200, {20, false}},
+    {133201, {16, false}},
+    {133211, {16, false}},
+    {133300, {15.497, false}},
+    {133301, {12.608, false}},
+    {133306, {10.7121, false}},
+    {133307, {8.4273, false}},
 };
+
+// spider orb and pad teleport, which a speed change can't copy
+static bool teleports(int id) { return id == 3004 || id == 3005; }
 
 static void loadBoosts();
 static std::string learnedText() {
@@ -1236,7 +1286,7 @@ static void learnBoost(PlayerObject* p, GameObject* obj, double oldY, bool oldFl
 static bool applyBoost(PlayerObject* p, GameObject* obj) {
     loadBoosts();
     auto it = g_learned.find(boostKey(p, obj));
-    if (it == g_learned.end()) return false;
+    if (teleports(obj->m_objectID) || it == g_learned.end()) return false;
     if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
     p->m_yVelocity = p->m_isUpsideDown ? -it->second.yVel : it->second.yVel;
     p->m_isOnGround = false;
@@ -1999,7 +2049,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-                CCPoint move = bot::shift(m, i + 1);
+                CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
                 // everything but wave can land on a platform where it will be
                 if (!wave && type == GameObjectType::Solid) {
                     auto a = fake->getObjectRect();
