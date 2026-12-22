@@ -58,6 +58,8 @@ namespace {
         bool blind = false;       // last search ran into something unknown
     } s;
 
+    float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
+
     // ---- swarm view -------------------------------------------------------
 
     constexpr int MAX_PATHS = 120;
@@ -253,11 +255,11 @@ namespace {
     std::vector<Fail> fails;  // click histories that really killed the player
 
     // would these clicks repeat a death? Compares everything before the death spot
-    bool repeats(std::vector<Click> const& plan, Fail const& f) {
+    bool repeats(std::vector<Click> const& plan, Fail const& f, float tol) {
         size_t n = 0;
         for (auto const& c : plan) {
             if (c.x >= f.x) continue;
-            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 0.5f) return false;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > tol) return false;
             n++;
         }
         return n == f.clicks.size();
@@ -265,7 +267,9 @@ namespace {
 
     // tick where a predicted path would walk into a remembered death (-1 = none)
     int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
-        if (xs.empty()) return -1;
+        if (xs.size() < 2) return -1;
+        // under half a step of travel, so neighbouring ticks never count as the same click
+        float const tol = 0.4f * (xs.back() - xs.front()) / (xs.size() - 1);
         int hit = -1;
         for (auto const& f : fails) {
             if (f.x <= xs.front() || f.x > xs.back()) continue;
@@ -275,7 +279,7 @@ namespace {
                 down = !down;
                 if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({xs[t], down});
             }
-            if (!repeats(plan, f)) continue;
+            if (!repeats(plan, f, tol)) continue;
             int i = static_cast<int>(std::lower_bound(xs.begin(), xs.end(), f.x) - xs.begin());
             if (hit < 0 || i < hit) hit = i;
         }
@@ -663,7 +667,7 @@ namespace bot {
             auto at = m.obj->getPosition();
             return {then.x - at.x, then.y - at.y};
         }
-        float sec = std::min(ticks, 96) / 240.f; // unknown: assume it keeps its speed for a bit
+        float sec = std::min(ticks * stepDt / 60.f, 0.4f); // unknown: assume it keeps its speed for a bit
         return {m.vel.x * sec, m.vel.y * sec};
     }
     std::vector<GameObject*> const& triggers() { return trig; }
@@ -723,6 +727,7 @@ namespace bot {
 class $modify(BotPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        if (pl && pl->m_player1 == this && dt > 0.f) stepDt = dt;
         if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
     }
