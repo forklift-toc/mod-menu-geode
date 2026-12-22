@@ -1,5 +1,6 @@
 // ===== FILE: src/bot.cpp =====
-// Replace the whole file. Search "[CHANGED]" to see each edit.
+// REPLACE your whole src/bot.cpp with this. No other files change.
+// Search "[FIX]" to see the new edits ("[CHANGED]" marks are older ones).
 #include "bot.hpp"
 #include "brute.hpp"
 #include <Geode/ui/Notification.hpp>
@@ -314,7 +315,7 @@ namespace {
         int missTick = 0;
         bool blind = false; // the best path ends in something we can't simulate
         int score = -1;     // pathScore of the best path
-        int life = 0, sims = 0, gap = 4, back = 72, limit = 600;
+        int life = 0, sims = 0, flySims = 0, gap = 4, back = 72, limit = 600; // [FIX] flySims
         double spent = 0.0, budget = 500.0; // milliseconds
     } q;
 
@@ -348,7 +349,7 @@ namespace {
             q.best = q.beam[q.beam.size() / 2].flips;
             q.life = HORIZON;
             q.score = 3 * HORIZON;
-        } else if (q.longLife > q.life) { // hand the best attempt to the click search
+        } else if (q.longLife > q.score) { // [FIX] never replace a "safe until unknown" path with a death; hand the best attempt to the click search
             q.best = q.longest;
             q.life = q.longLife;
             q.score = q.longLife;
@@ -395,6 +396,7 @@ namespace {
         if (predictMissed() >= 0) got = std::min(got, predictMissed());
         int known = knownDeath(c.flips, predictXs(), s.held);
         if (known >= 0 && known < got) { got = known; stopped = false; }
+        q.flySims++; // [FIX] shown on screen only: must not count toward the click search limit
         showBranch(got < end && !stopped);
         if (got > q.longLife) { q.longLife = got; q.longest = c.flips; }
         if (got >= end) q.next.push_back(std::move(c));
@@ -436,7 +438,7 @@ namespace {
         s.plan = q.best;
         s.life = q.life;
         s.blind = q.blind;
-        s.sims = q.sims;
+        s.sims = q.sims + q.flySims; // [FIX]
         s.off = 0;
         s.pos = 0;
     }
@@ -554,6 +556,8 @@ namespace {
             }
         }
         q.spent += used();
+        // [FIX] out of budget in the middle of a flight search: keep its best attempt
+        if (done && q.fly) flyEnd(false);
         if (done || enough()) finish();
     }
 
