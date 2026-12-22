@@ -100,6 +100,7 @@ namespace {
     std::vector<bot::Mover> moving;
     std::map<GameObject*, Seen> watch;
     int rescan = 0;
+    bool anyHot = false; // [BUG1] something nearby is moving right now
     // where each mover was when the player was at each x. Kept between attempts,
     // so after one death a movement is known ahead of time
     std::map<GameObject*, std::map<int, CCPoint>> tracks;
@@ -134,6 +135,7 @@ namespace {
         moving.clear();
         watch.clear();
         rescan = 0;
+        anyHot = false;
     }
 
     // triggers that move, rotate, toggle or otherwise change the level. The
@@ -179,6 +181,7 @@ namespace {
             }
         }
         moving.clear();
+        anyHot = false;
         nowX = static_cast<int>(std::lround(x));
         for (auto obj : close) {
             auto pos = obj->getPosition();
@@ -212,6 +215,7 @@ namespace {
             if (w.hot > 0 || known) {
                 tracks[obj][nowX] = pos;
                 moving.push_back({obj, w.vel});
+                if (w.hot > 0) anyHot = true;
             }
         }
     }
@@ -626,7 +630,8 @@ namespace {
 
     // [CHANGED] auto checkpoints
     float spot = 0.f, lastSave = 0.f; // furthest death since progress, last checkpoint x
-    int same = 0, placed = 0;         // deaths without progress, checkpoints the bot placed
+    int same = 0;                     // deaths without progress
+    std::vector<CheckpointObject*> mine; // [BUG2] checkpoints the bot placed
 
     int updatesPerFrame() {
         auto pl = PlayLayer::get();
@@ -692,7 +697,7 @@ namespace bot {
         fails.clear();
         spot = 0.f;
         same = 0;
-        placed = 0;
+        mine.clear();
         lastSave = 0.f;
         s.held = holding(pl->m_player1);
         s.on = true;
@@ -721,9 +726,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         fails.push_back({done, x});
         if (x > spot + 30.f) { spot = x; same = 0; }
         // stuck: the mistake is probably before the last checkpoint
-        if (++same >= 6 && placed > 0) {
+        // [BUG2] only remove the newest checkpoint if the bot placed it
+        auto points = m_checkpointArray;
+        if (++same >= 6 && !mine.empty() && points && points->count() > 0 &&
+            points->lastObject() == static_cast<cocos2d::CCObject*>(mine.back())) {
             this->removeCheckpoint(false);
-            placed--;
+            mine.pop_back();
             same = 0;
             lastSave = 0.f;
         }
@@ -753,6 +761,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         q.active = false;
         forgetMovers();
         tracks.clear();
+        mine.clear();
         PlayLayer::onQuit();
     }
 
@@ -761,7 +770,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         auto& label = m_fields->label;
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
-        int due = !moving.empty() ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
+        int due = anyHot ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
         // unknown ahead: look again once we reach it, but never more than every 12 ticks
         if (s.blind) due = std::min(due, std::max(REPLAN / 4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
@@ -774,9 +783,8 @@ class $modify(BotPlayLayer, PlayLayer) {
             float x = m_player1->getPositionX();
             if (lastSave == 0.f || lastSave > x + 600.f) lastSave = x;
             if (x - lastSave > 600.f && m_player1->m_isOnGround) {
-                this->markCheckpoint();
+                mine.push_back(this->markCheckpoint());
                 lastSave = x;
-                placed++;
             }
         }
         if (!label) {
