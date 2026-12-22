@@ -483,7 +483,10 @@ namespace {
         if (q.missed && q.sims >= 600) return true;
         // [FP] tight part: nothing better for a while and there is room to replan
         if (q.commit) return true;
-        if (!q.fly && !q.missed && q.life >= 72 && q.sims - q.lastGain >= STALL) return true;
+        // [STALL] only in flying modes: a cube in mid-air can't fix a bad jump later
+        auto o = PlayLayer::get()->m_player1;
+        bool steers = o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing;
+        if (steers && !q.fly && !q.missed && q.life >= 72 && q.sims - q.lastGain >= STALL) return true;
         if (!goodEnough(q.score)) return false;
         if (q.score != 3 * HORIZON) return true;
         auto p = PlayLayer::get()->m_player1;
