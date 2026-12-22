@@ -13,6 +13,7 @@ namespace bot {
     // how far a mover will have shifted from where it is now, once the player
     // is at atX ("ticks" from now)
     cocos2d::CCPoint shift(Mover const& m, float atX, int ticks);
+    bool known(Mover const& m, int ticks); // is its position that far ahead trustworthy?
     std::vector<Mover> const& movers();               // moving objects near the player
     bool isMover(GameObject* obj);
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
