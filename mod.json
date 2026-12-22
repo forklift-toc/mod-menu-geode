@@ -27,8 +27,8 @@
 		},
 		"drift-logger": {
 			"type": "bool",
-			"name": "Drift Logger",
-			"description": "Log where predictions differ from real physics.",
+			"name": "Recon Logger",
+			"description": "Labeled log of deaths, prediction errors and crash trails.",
 			"default": false
 		}
 	}
