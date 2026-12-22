@@ -1,4 +1,3 @@
-
 // ===== FILE: src/main.cpp =====
 // Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
@@ -2212,7 +2211,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
-    g_other = {0.f, 0.f};
+    g_other = CCPoint(0.f, 0.f);
     // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
@@ -2231,7 +2230,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_xs = xs;
         g_missTick = miss;
         g_missObj = missObj;
-        g_other = {y2, vy2};
+        g_other = CCPoint(y2, vy2);
         // a death on the same tick beats "unknown from here"
         if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
             life = life2;
@@ -2244,4 +2243,3 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
- 
