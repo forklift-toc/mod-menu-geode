@@ -17,6 +17,9 @@
 
 using namespace geode::prelude;
 
+// [CHANGED] defined in main.cpp: orb touches of the last prediction
+std::vector<int> const& predictRings();
+
 // Path bot. Follows one path and only tries a new click when that path dies.
 
 namespace {
@@ -197,7 +200,7 @@ namespace {
         std::vector<int> flips;
         bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
     };
-    struct Result { int got, flags; float y, vy; bool stopped; };
+    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; }; // [CHANGED]
     constexpr int ROOT = 1000000;
 
     struct Search {
@@ -236,8 +239,11 @@ namespace {
         q.budget = deepOn() ? 1500.0 : 500.0;
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
-        q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, nullptr, &q.blind);
+        int flags = 0;
+        q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, &flags, &q.blind);
         q.score = pathScore(q.life, q.blind);
+        // [CHANGED] same grounded bonus for the old plan
+        if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
@@ -254,6 +260,16 @@ namespace {
         s.pos = 0;
     }
 
+    // [CHANGED] stop at once for a grounded or flying safe path. A cube or robot
+    // path ending mid-air gets up to 30 branches to find a better one
+    bool enough() {
+        if (!goodEnough(q.score)) return false;
+        if (q.score != 3 * HORIZON) return true;
+        auto p = PlayLayer::get()->m_player1;
+        bool jumper = !(p->m_isShip || p->m_isBird || p->m_isBall || p->m_isDart || p->m_isSpider || p->m_isSwing);
+        return !jumper || q.sims >= 30;
+    }
+
     // works for about `slice` milliseconds, then returns
     void step(PlayLayer* pl, double slice) {
         using clock = std::chrono::steady_clock;
@@ -261,7 +277,7 @@ namespace {
         auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
         bool done = false;
         while (!done && used() < slice) {
-            if (goodEnough(q.score) || q.sims >= q.limit || q.spent + used() >= q.budget ||
+            if (enough() || q.sims >= q.limit || q.spent + used() >= q.budget ||
                 (q.blind && q.sims >= BLIND_SIMS)) {
                 done = true;
                 break;
@@ -279,12 +295,16 @@ namespace {
             // [CHANGED] never simulate the same path twice
             auto hit = q.cache.find(flips);
             if (hit == q.cache.end()) {
-                Result r{0, 0, 0.f, 0.f, false};
+                Result r{0, 0, 0.f, 0.f, false, {}};
                 path.clear();
                 r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
+                r.rings = predictRings();
                 q.sims++;
                 showBranch(r.got < HORIZON && !r.stopped);
                 int score = pathScore(r.got, r.stopped);
+                // [CHANGED] cube and robot: a safe path that ends on the ground beats one still in the air
+                int m = r.flags >> 2;
+                if (r.got >= HORIZON && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
                 if (score > q.score) { q.score = score; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
@@ -305,6 +325,18 @@ namespace {
             bool analog = mode == 1 || mode == 4 || mode == 5 || mode == 7;
             static std::vector<int> const longModes = {4, 12, 24, 0}, shortModes = {4, 0};
             auto const& lengths = analog ? longModes : shortModes;
+            // [CHANGED] try clicking on each orb this path passed through, before anything else
+            for (int rt : r.rings) {
+                if (rt <= last + 1 || rt >= got) continue;
+                for (int late : {1, 7}) {
+                    auto next = kept;
+                    bool down = s.held != (clicks % 2 == 1);
+                    if (down) next.push_back(rt - 1); // let go first
+                    next.push_back(rt + late);
+                    next.push_back(rt + late + 4);
+                    q.push(got * 2 + 200 - late - clicks * 4, std::move(next));
+                }
+            }
             int n = 0; // 0 = the latest click time
             for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap, n++) {
                 // deeper paths first, but a far-off click loses to another path's near one
@@ -319,7 +351,7 @@ namespace {
             }
         }
         q.spent += used();
-        if (done || goodEnough(q.score)) finish();
+        if (done || enough()) finish();
     }
 
     // runs inside the player 1 update, before the physics step
