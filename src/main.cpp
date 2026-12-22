@@ -1387,7 +1387,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
             return;
         }
-        std::vector<GameObject*> safe;
+        static std::vector<GameObject*> safe; // reused: this runs every simulated tick
+        safe.clear();
         for (int i = 0; i < count; i++) {
             auto obj = (*objects)[i];
             if (!obj) continue;
@@ -1935,6 +1936,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 want.push_back(o);
             }
         }
+        // sorted by right edge, so each tick only looks at the next portal
+        std::vector<std::pair<float, GameObject*>> edges;
+        edges.reserve(want.size());
+        for (auto o : want) edges.emplace_back(o->getObjectRect().getMaxX(), o);
+        std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        size_t nextEdge = 0;
         int i = 0;
         for (; i < ticks; i++) {
             while (pos < flips.size() && flips[pos] <= i) {
@@ -2006,8 +2013,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // [CHANGED] flew past a wanted portal? (taking a twin stacked beside it counts)
             if (g_missTick < 0) {
                 float back = fake->getObjectRect().getMinX();
-                for (auto o : want) {
-                    if (back <= o->getObjectRect().getMaxX()) continue;
+                for (; nextEdge < edges.size() && back > edges[nextEdge].first; nextEdge++) {
+                    auto o = edges[nextEdge].second;
                     bool taken = false;
                     for (auto u : want) {
                         if (u->m_objectID == o->m_objectID && g_used.count(u)
