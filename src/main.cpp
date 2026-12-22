@@ -143,6 +143,7 @@ static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
 static char const* g_stopWhy = "";
+char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
 static bool g_predicting = false; // the bot is predicting, not the preview line
@@ -1829,6 +1830,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         fake->m_jumpBuffered = hold && (!held || src->m_jumpBuffered);
         fake->m_stateRingJump = hold && (!held || src->m_stateRingJump);
+        // the Hold preview line never calls pushButton, so start the spider teleport here
+        // (the search passes the real input state, so this does not run for it)
+        if (hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
 
         // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
         m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
@@ -2095,8 +2099,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         size_t nextEdge = 0;
         int i = 0;
         for (; i < ticks; i++) {
+            bool pressed = false;
+            bool const wasGround = fake->m_isOnGround, wasFlipped = fake->m_isUpsideDown;
             while (pos < flips.size() && flips[pos] <= i) {
                 held = !held;
+                pressed = held;
                 if (held) fake->pushButton(PlayerButton::Jump);
                 else fake->releaseButton(PlayerButton::Jump);
                 pos++;
@@ -2107,6 +2114,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_xs.push_back(fake->getPositionX());
             g_ys.push_back(fake->getPositionY());
             fake->update(g_realDt);
+            // spider: if the press did not teleport the hidden player, do it here
+            if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
+                fake->spiderTestJump(false);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
             keepInCorridor(fake);
