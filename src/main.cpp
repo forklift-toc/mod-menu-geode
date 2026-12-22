@@ -1331,12 +1331,15 @@ class $modify(TrajectoryPlayer, PlayerObject) {
 
 // [PORTAL] floor and ceiling a mode portal creates (0 height = none)
 static float g_corrFloor = 0.f, g_corrHeight = 0.f;
+static int g_srcMode = 0; // [CEIL] mode portal id matching the real player
 
 static void keepInCorridor(PlayerObject* p) {
     if (g_corrHeight <= 0.f) return;
     float half = p->m_vehicleSize < 1.f ? 9.f : 15.f;
     float y = p->getPositionY();
     float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
+    // [CEIL] far outside in one tick means the limits are wrong: drop them
+    if (y > high + 20.f || y < low - 20.f) { g_corrHeight = 0.f; return; }
     if (y >= low && y <= high) return;
     bool bottom = y < low;
     float to = bottom ? low : high;
@@ -1361,6 +1364,8 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleSwingMode(id == 1933, true);
     // [PORTAL] ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
     g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
+    // [CEIL] already this mode for real: the game's own limits are right
+    if (id == g_srcMode) g_corrHeight = 0.f;
     float bottom = portal->getPositionY() - g_corrHeight / 2.f;
     g_corrFloor = std::max(90.f, std::floor(bottom / 30.f) * 30.f);
 }
@@ -1730,6 +1735,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_used.clear();
         g_stopWhy = "";
         g_corrHeight = 0.f; // [PORTAL]
+        g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
+            : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12; // [CEIL]
         this->scanLevel(1 << 30); // finish the read if it is still going
         g_simulating = true;
 
