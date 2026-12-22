@@ -469,11 +469,13 @@ namespace {
 
     // [LOG] what the simulation expected from the chosen plan
     std::vector<float> planX, planY;
-    int planLife = 0;
+    int planLife = 0, prevLife = 0, prevAfter = 0;
     std::string deathLog;
     int logged = 0;
 
     void finish() {
+        prevLife = planLife; // [LATE] for the death log
+        prevAfter = s.off;
         q.active = false;
         // [CHANGED] only give up on a portal once it is too close to reach. Farther
         // ones get another try at the next check
@@ -745,6 +747,7 @@ class $modify(BotPlayLayer, PlayLayer) {
                 player->m_vehicleSize < 1.f ? " mini" : "", player->m_isUpsideDown ? " flipped" : "", player->m_playerSpeed);
             if (obj) deathLog += fmt::format(" | killer id {} dx {:.1f} dy {:.1f} rot {:.0f} scale {:.2f}",
                 obj->m_objectID, obj->getPositionX() - x, obj->getPositionY() - y, obj->getRotation(), obj->getScale());
+            deathLog += fmt::format(" | before: safe {}, rechecked after {}", prevLife, prevAfter);
             deathLog += "\n";
             logged++;
         }
@@ -805,6 +808,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
         int due = anyHot ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
+        // [LATE] a path that dies soon must be rechecked well before it does
+        if (s.life < HORIZON) due = std::min(due, std::max(4, s.life / 3));
         // unknown ahead: look again once we reach it, but never more than every 12 ticks
         if (s.blind) due = std::min(due, std::max(REPLAN / 4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
