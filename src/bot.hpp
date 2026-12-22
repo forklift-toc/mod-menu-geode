@@ -9,8 +9,9 @@ namespace bot {
         GameObject* obj;
         cocos2d::CCPoint vel; // units per second, measured from how it moved lately
     };
-    // how far a mover will have shifted from where it is now, this many ticks ahead
-    cocos2d::CCPoint shift(Mover const& m, int ticks);
+    // how far a mover will have shifted from where it is now, once the player
+    // is at atX ("ticks" from now)
+    cocos2d::CCPoint shift(Mover const& m, float atX, int ticks);
     std::vector<Mover> const& movers();               // moving objects near the player
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
