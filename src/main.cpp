@@ -158,6 +158,8 @@ int predictMissed() { return g_missTick; }
 static std::vector<float> g_xs;
 static std::vector<float> g_ys; // [LOG]
 std::vector<float> const& predictYs() { return g_ys; }
+static std::vector<float> g_ys2; // [DUAL] player 2 heights of the last prediction
+std::vector<float> const& predictYs2() { return g_ys2; }
 static std::vector<char> g_live;
 static bool g_onRing = false;
 std::vector<float> const& predictXs() { return g_xs; }
@@ -2315,6 +2317,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     bool stop = false;
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
     g_other = CCPoint(0.f, 0.f);
+    g_ys2.clear();
     // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
@@ -2327,6 +2330,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         int flags2 = 0;
         bool stop2 = false;
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
+        g_ys2 = g_ys;
         rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
         g_ringTicks = rings;
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
