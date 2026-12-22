@@ -18,6 +18,16 @@ using namespace geode::prelude;
 namespace {
     constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
     constexpr int REPLAN = 48;    // ticks between checks
+    constexpr int BLIND_SIMS = 64; // when the best path ends in something unknown, more searching rarely helps
+
+    // How good a path is. Safe the whole way beats "safe until something unknown",
+    // which beats a known death; inside each group later is better.
+    int pathScore(int got, bool stopped) {
+        if (stopped) return HORIZON + got;
+        return got >= HORIZON ? 3 * HORIZON : got;
+    }
+    // safe, or unknown no sooner than half a second ahead
+    bool goodEnough(int score) { return score >= HORIZON + HORIZON / 2; }
 
     struct State {
         bool on = false;
@@ -67,39 +77,85 @@ namespace {
 
     // ---- moving objects ---------------------------------------------------
 
-    struct Seen { CCPoint pos; int hot = 0; };
-    std::vector<GameObject*> close, moving;
+    struct Seen { CCPoint pos; double t = 0.0; CCPoint vel{0.f, 0.f}; int hot = 0; };
+    std::vector<GameObject*> close, trig;
+    std::vector<bot::Mover> moving;
     std::map<GameObject*, Seen> watch;
     int rescan = 0;
 
     void forgetMovers() {
         close.clear();
+        trig.clear();
         moving.clear();
         watch.clear();
         rescan = 0;
     }
 
-    // an object counts as moving for 60 frames after it last changed place
+    // triggers that move, rotate, toggle or otherwise change the level. The
+    // simulation can't follow those, so a path goes blind when it reaches one.
+    // (add more ids here if a death turns out to come from a trigger not listed)
+    bool worldTrigger(int id) {
+        switch (id) {
+            case 901:  // move
+            case 1346: // rotate
+            case 1049: // toggle
+            case 1268: // spawn
+            case 1347: // follow
+            case 2067: // scale
+            case 1616: // stop
+            case 2066: // gravity
+            case 1912: // random
+            case 2068: // advanced random
+            case 1935: // time warp
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // an object counts as moving for 60 frames after it last changed place,
+    // and we keep how fast it was going so the search can look ahead
     void findMovers(PlayLayer* pl) {
         float x = pl->m_player1->getPositionX();
+        double now = pl->m_gameState.m_levelTime;
         if (rescan-- <= 0 && pl->m_objects) {
             rescan = 9;
             close.clear();
+            trig.clear();
             for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
-                if (!obj || obj->m_isTrigger || obj->m_objectType == GameObjectType::Decoration) continue;
+                if (!obj) continue;
                 float dx = obj->getPositionX() - x;
+                if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
+                    if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
+                    continue;
+                }
+                if (obj->m_objectType == GameObjectType::Decoration) continue;
                 if (dx > -100.f && dx < 600.f) close.push_back(obj);
             }
         }
         moving.clear();
         for (auto obj : close) {
             auto pos = obj->getPosition();
-            auto [it, fresh] = watch.try_emplace(obj, Seen{pos});
-            auto& w = it->second;
-            if (!fresh && (std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f)) w.hot = 60;
-            else if (w.hot > 0) w.hot--;
-            w.pos = pos;
-            if (w.hot > 0) moving.push_back(obj);
+            auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
+            double dt = now - w.t;
+            if (dt > 1e-5) {
+                bool moved = std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f;
+                if (moved) {
+                    w.vel = {static_cast<float>((pos.x - w.pos.x) / dt), static_cast<float>((pos.y - w.pos.y) / dt)};
+                    w.hot = 60;
+                } else {
+                    w.vel = {0.f, 0.f};
+                    if (w.hot > 0) w.hot--;
+                }
+                w.pos = pos;
+                w.t = now;
+            } else if (dt < -1e-5) { // time went backwards (checkpoint, reset)
+                w.pos = pos;
+                w.t = now;
+                w.vel = {0.f, 0.f};
+                w.hot = 0;
+            }
+            if (w.hot > 0) moving.push_back({obj, w.vel});
         }
     }
 
@@ -111,11 +167,14 @@ namespace {
     }
 
     void setHold(PlayLayer* pl, bool want) {
-        for (auto p : {pl->m_player1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
-            if (!p) continue;
-            bool cur = holding(p);
-            if (want && !cur) p->pushButton(PlayerButton::Jump);
-            else if (!want && cur) p->releaseButton(PlayerButton::Jump);
+        auto btn = static_cast<int>(PlayerButton::Jump);
+        // player 1 goes through the game's own input handler, like a real click
+        if (holding(pl->m_player1) != want) pl->handleButton(want, btn, true);
+        // dual mode: make sure player 2 ends up the same, however the game routed it
+        auto p2 = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
+        if (p2 && holding(p2) != want) {
+            if (want) p2->pushButton(PlayerButton::Jump);
+            else p2->releaseButton(PlayerButton::Jump);
         }
     }
 
@@ -127,9 +186,11 @@ namespace {
     struct Search {
         bool active = false;
         std::vector<std::vector<int>> todo; // the back is tried next
-        std::set<std::tuple<int, int, int, int>> seen; // deaths already explored
+        // deaths already explored: where and how it died, plus the click history it had
+        std::set<std::tuple<int, int, int, int, int, int>> seen;
         std::vector<int> best;
         bool blind = false; // the best path ends in something we can't simulate
+        int score = -1;     // pathScore of the best path
         int life = 0, sims = 0, gap = 4, back = 72, limit = 600;
         double spent = 0.0, budget = 500.0; // milliseconds
     } q;
@@ -147,6 +208,7 @@ namespace {
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
         q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, nullptr, &q.blind);
+        q.score = pathScore(q.life, q.blind);
         q.sims = 1;
         clearSwarm(pl);
         q.todo = {straight()};
@@ -171,7 +233,8 @@ namespace {
         auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
         bool done = false;
         while (!done && used() < slice) {
-            if (q.life >= HORIZON || q.sims >= q.limit || q.spent + used() >= q.budget) {
+            if (goodEnough(q.score) || q.sims >= q.limit || q.spent + used() >= q.budget ||
+                (q.blind && q.sims >= BLIND_SIMS)) {
                 done = true;
                 break;
             }
@@ -192,14 +255,16 @@ namespace {
             int got = predictPlan(pl, HORIZON, flips, &y, &vy, &flags, &stopped);
             q.sims++;
             showBranch(got < HORIZON && !stopped);
-            if (got > q.life) { q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
+            int score = pathScore(got, stopped);
+            if (score > q.score) { q.score = score; q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
             if (got >= HORIZON || stopped) continue;
-            // same death as an earlier path: its alternatives are already queued
-            if (!q.seen.emplace(got, std::lround(y / 3.f), std::lround(vy * 2.f), flags).second) continue;
 
             std::vector<int> kept;
             for (int t : flips) if (t < got) kept.push_back(t);
             int last = kept.empty() ? -1 : kept.back();
+            // same death with the same click history as an earlier path: its alternatives are already queued
+            if (!q.seen.emplace(got, std::lround(y / 3.f), std::lround(vy * 2.f), flags,
+                                last, static_cast<int>(kept.size())).second) continue;
             std::vector<int> times;
             for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap) times.push_back(t);
             // pushed earliest first: the latest click is tried first, tap before hold
@@ -213,7 +278,7 @@ namespace {
             }
         }
         q.spent += used();
-        if (done || q.life >= HORIZON) finish();
+        if (done || goodEnough(q.score)) finish();
     }
 
     // runs inside the player 1 update, before the physics step
@@ -234,7 +299,8 @@ namespace {
 }
 
 namespace bot {
-    std::vector<GameObject*> const& movers() { return moving; }
+    std::vector<Mover> const& movers() { return moving; }
+    std::vector<GameObject*> const& triggers() { return trig; }
     std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
     char const* methodText() { return trialOn() ? "Method: Trial & Error" : "Method: Simulate"; }
     void toggleMethod() {
@@ -320,8 +386,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
         int due = !moving.empty() ? REPLAN / 4 : s.life < HORIZON ? REPLAN / 2 : REPLAN;
-        // unknown ahead: look again as soon as we reach it
-        if (s.blind) due = std::min(due, std::max(4, s.life));
+        // unknown ahead: look again once we reach it, but never more than every 12 ticks
+        if (s.blind) due = std::min(due, std::max(REPLAN / 4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
             begin(this);
             // spread off: do the whole search now
