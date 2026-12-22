@@ -1,4 +1,3 @@
-// ===== NEW FILE: src/input.hpp =====
 #pragma once
 #include <Geode/Geode.hpp>
 
