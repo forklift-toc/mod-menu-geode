@@ -1900,6 +1900,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
         PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
 
+        // [BUG5] keep the Infinite Trail from growing forever
+        if (m_fields->trailCount >= 6000) this->clearTrailNode();
+
         // Infinite Trail lives in its own node, the finite one in the deque
         if (!trail || !inf) this->clearTrailNode();
         if (!trail || inf) m_fields->trail.clear();
@@ -2158,7 +2161,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         this->scanLevel(1500); // [CHANGED]
         this->drawHitboxes();
-        if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
+        // [BUG3] no preview while the bot runs: they share the hidden player
+        if (!g_trajOn || bot::isOn() || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
                 this->clearLines();
                 m_fields->linesClear = true;
