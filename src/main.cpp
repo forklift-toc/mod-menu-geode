@@ -2057,6 +2057,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto path = draw ? bot::trace() : nullptr;
         bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
+        float const dir = src->m_isGoingLeft ? -1.f : 1.f;
         this->trajStart(src, held);
         g_simulating = true;
         size_t pos = 0;
@@ -2080,7 +2081,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 float speed = id == 200 ? 0.7f : id == 201 ? 0.9f : id == 202 ? 1.1f : id == 203 ? 1.3f : id == 1334 ? 1.6f : 0.f;
                 if (g_ignored.count(o) || (id == 286 && dual) || (id == 287 && !dual)
                     || (speed > 0.f && std::abs(src->m_playerSpeed - speed) < 0.01f)) continue;
-                float dx = o->getPositionX() - startX;
+                float dx = (o->getPositionX() - startX) * dir;
                 if (dx <= 0.f || std::abs(o->getPositionY() - p->getPositionY()) > 600.f) continue;
                 if (id == mode || (id == 10 && !p->m_isUpsideDown) || (id == 11 && p->m_isUpsideDown)
                     || (id == 101 && mini) || (id == 99 && !mini)) continue;
@@ -2090,7 +2091,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // sorted by right edge, so each tick only looks at the next portal
         std::vector<std::pair<float, GameObject*>> edges;
         edges.reserve(want.size());
-        for (auto o : want) edges.emplace_back(o->getObjectRect().getMaxX(), o);
+        for (auto o : want) {
+            auto r = o->getObjectRect();
+            edges.emplace_back(dir > 0.f ? r.getMaxX() : -r.getMinX(), o);
+        }
         std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
         size_t nextEdge = 0;
         int i = 0;
@@ -2114,7 +2118,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // a dual portal ahead: player 2 is not simulated, so nothing past it is known
             auto body = fake->getObjectRect();
             for (auto portal : m_fields->duals) {
-                if (portal->getPositionX() > startX && body.intersectsRect(portal->getObjectRect())) {
+                if ((portal->getPositionX() - startX) * dir > 0.f && body.intersectsRect(portal->getObjectRect())) {
                     g_stopWhy = "dual portal";
                     g_fakeStop = true;
                 }
@@ -2166,7 +2170,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_live.push_back(!cube || fake->m_isOnGround || g_onRing);
             // [CHANGED] flew past a wanted portal? (taking a twin stacked beside it counts)
             if (g_missTick < 0) {
-                float back = fake->getObjectRect().getMinX();
+                auto rect = fake->getObjectRect();
+                float back = dir > 0.f ? rect.getMinX() : -rect.getMaxX();
                 for (; nextEdge < edges.size() && back > edges[nextEdge].first; nextEdge++) {
                     auto o = edges[nextEdge].second;
                     bool taken = false;
