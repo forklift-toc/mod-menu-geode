@@ -132,10 +132,10 @@ class $modify(DriftPlayer, PlayerObject) {
 };
 
 class $modify(DriftPlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         g_session = false;
         pr.active = false;
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
         if (!enabled()) return true;
         auto mod = Mod::get();
         g_head = fmt::format(
