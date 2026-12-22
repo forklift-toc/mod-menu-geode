@@ -1,4 +1,3 @@
-// ===== REPLACE THIS FILE IN REPO: src/drift.cpp =====
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
