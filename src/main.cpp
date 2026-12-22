@@ -156,6 +156,8 @@ static int g_missTick = -1;
 int predictMissed() { return g_missTick; }
 // [CHANGED] per tick: where the player was, and whether a press could do anything there
 static std::vector<float> g_xs;
+static std::vector<float> g_ys; // [LOG]
+std::vector<float> const& predictYs() { return g_ys; }
 static std::vector<char> g_live;
 static bool g_onRing = false;
 std::vector<float> const& predictXs() { return g_xs; }
@@ -2026,6 +2028,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_ringsMet.clear();
         g_ringTicks.clear();
         g_xs.clear();
+        g_ys.clear();
         g_live.clear();
         g_predicting = true;
         // [CHANGED] portals ahead that would change the player's current state
@@ -2067,6 +2070,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_simTick = i;
             g_onRing = false;
             g_xs.push_back(fake->getPositionX());
+            g_ys.push_back(fake->getPositionY());
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
@@ -2308,6 +2312,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
         auto xs = g_xs;
+        auto ys = g_ys;
         auto live = g_live;
         int miss = g_missTick;
         auto missObj = g_missObj;
@@ -2320,6 +2325,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
         g_live = live;
         g_xs = xs;
+        g_ys = ys;
         g_missTick = miss;
         g_missObj = missObj;
         g_other = CCPoint(y2, vy2);
