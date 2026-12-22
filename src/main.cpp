@@ -1873,13 +1873,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         constexpr int MOVER_LOOK = 96;            // how far ahead (in ticks) movers are extrapolated
         this->trajStart(m_player1, held);
         g_simulating = true;
-        // [CHANGED] trigger position found once per path
-        // nearest level-changing trigger ahead, found once per path
-        float triggerX = 1e9f;
-        for (auto t : bot::triggers()) {
-            float tx = t->getPositionX();
-            if (tx > startX) triggerX = std::min(triggerX, tx);
-        }
         size_t pos = 0;
         g_ringsMet.clear();
         g_ringTicks.clear();
@@ -1945,14 +1938,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                              wide.size.width, wide.size.height);
                 if (touches(wide, m.obj) || touches(ahead, m.obj)) g_fakeDead = true;
             }
-            // a trigger that changes the level lies ahead: nothing past it can be trusted
-            if (!g_fakeDead && !g_fakeStop) {
-                // [CHANGED] cheaper trigger check
-                if (fake->getPositionX() >= triggerX - 1.f) {
-                    g_stopWhy = "trigger ahead";
-                    g_fakeStop = true;
-                }
-            }
+            // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
             if (g_fakeDead || g_fakeStop) break;
         }
         g_predicting = false;
