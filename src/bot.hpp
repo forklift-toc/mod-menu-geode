@@ -1,3 +1,4 @@
+// ===== REPLACE THIS FILE IN REPO: src/bot.hpp =====
 #pragma once
 #include <Geode/Geode.hpp>
 #include <string>
@@ -13,6 +14,7 @@ namespace bot {
     // is at atX ("ticks" from now)
     cocos2d::CCPoint shift(Mover const& m, float atX, int ticks);
     std::vector<Mover> const& movers();               // moving objects near the player
+    bool isMover(GameObject* obj);
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
     char const* text();
