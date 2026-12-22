@@ -141,10 +141,12 @@ namespace {
             if (dt > 1e-5) {
                 bool moved = std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f;
                 if (moved) {
-                    w.vel = CCPoint(static_cast<float>((pos.x - w.pos.x) / dt), static_cast<float>((pos.y - w.pos.y) / dt));
+                    w.vel.x = static_cast<float>((pos.x - w.pos.x) / dt);
+                    w.vel.y = static_cast<float>((pos.y - w.pos.y) / dt);
                     w.hot = 60;
                 } else {
-                    w.vel = CCPoint(0.f, 0.f);
+                    w.vel.x = 0.f;
+                    w.vel.y = 0.f;
                     if (w.hot > 0) w.hot--;
                 }
                 w.pos = pos;
@@ -152,7 +154,8 @@ namespace {
             } else if (dt < -1e-5) { // time went backwards (checkpoint, reset)
                 w.pos = pos;
                 w.t = now;
-                w.vel = CCPoint(0.f, 0.f);
+                w.vel.x = 0.f;
+                w.vel.y = 0.f;
                 w.hot = 0;
             }
             if (w.hot > 0) moving.push_back({obj, w.vel});
