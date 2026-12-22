@@ -1,3 +1,4 @@
+
 // ===== REPLACE THIS FILE IN REPO: src/bot.cpp =====
 // Search "[FP]" to see the frame perfect and overthinking edits.
 #include "bot.hpp"
@@ -34,7 +35,7 @@ std::vector<float> const& predictYs2(); // [DUAL]
 // Path bot. Follows one path and only tries a new click when that path dies.
 
 namespace {
-    constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
+    constexpr int HORIZON = 480;  // ticks looked ahead (480 = 2 seconds)
     constexpr int REPLAN = 48;    // ticks between checks
     constexpr int BLIND_SIMS = 64; // when the best path ends in something unknown, more searching rarely helps
 
@@ -44,16 +45,16 @@ namespace {
 
     float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
     int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
-    int horizon() { return HORIZON * stepsPer240(); } // always 1 second
+    int horizon() { return HORIZON * stepsPer240(); } // always 2 seconds
 
     // How good a path is. Safe the whole way beats "safe until something unknown",
     // which beats a known death; inside each group later is better.
     int pathScore(int got, bool stopped) {
-        if (stopped) return horizon() + got;
-        return got >= horizon() ? 3 * horizon() : got;
+        if (got >= horizon()) return 3 * horizon();
+        return got * 2 + (stopped ? 1 : 0); // survival first
     }
     // safe, or unknown no sooner than half a second ahead
-    bool goodEnough(int score) { return score >= horizon() + horizon() / 2; }
+    bool goodEnough(int score) { return score >= 3 * horizon() || (score >= horizon() && score % 2); }
 
     struct State {
         bool on = false;
@@ -183,11 +184,11 @@ namespace {
                 if (!obj) continue;
                 float dx = (obj->getPositionX() - x) * (pl->m_player1->m_isGoingLeft ? -1.f : 1.f);
                 if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
-                    if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
+                    if (dx > 0.f && dx < 1400.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
                     continue;
                 }
                 if (obj->m_objectType == GameObjectType::Decoration) continue;
-                if (dx > -100.f && dx < 600.f) close.push_back(obj);
+                if (dx > -100.f && dx < 1200.f) close.push_back(obj);
             }
         }
         moving.clear();
@@ -428,7 +429,7 @@ namespace {
                 if (q.seg == 1) return flyEnd(false);
                 q.fineUntil = std::max(q.fineUntil, q.tick + q.seg + 12);
                 q.seg = q.seg > 6 ? 6 : q.seg > 3 ? 3 : 1;
-                q.width = q.seg > 3 ? 32 : 48;
+                q.width = 96;
                 int const back = q.tick - 24;
                 while (!q.past.empty() && q.tick > std::max(0, back)) {
                     q.tick = q.past.back().first;
@@ -449,14 +450,14 @@ namespace {
                 if (q.tick >= far) return flyEnd(true);
                 if (q.tick >= q.fineUntil) { q.seg = 4 * k; q.width = DUAL_WIDTH; }
             } else {
-            std::map<std::tuple<long, long, long, long, bool, bool>, size_t> cells;
+            std::map<std::tuple<long, long, long, long, bool, int>, size_t> cells;
             std::vector<Cand> uniq;
             for (auto& c : q.next) {
                 float const cell = q.seg > 6 ? 6.f : 1.5f; // [FIX4] keep near-identical paths apart when tight
                 auto [it, isNew] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy),
                     std::lround(c.two.x / 6.f), std::lround(c.two.y),
                     // swing: same spot with other gravity or button state is a different path
-                    pl->m_player1->m_isSwing && c.held, (c.flags & 1) != 0}, uniq.size());
+                    pl->m_player1->m_isSwing && c.held, c.flags & ~2}, uniq.size());
                 if (isNew) uniq.push_back(std::move(c));
                 else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
             }
@@ -470,7 +471,7 @@ namespace {
             q.at = 0;
             q.tick = std::min(q.tick + q.seg, horizon());
             if (q.tick >= horizon()) return flyEnd(true);
-            if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 24; } // [FIX5] past it
+            if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 64; } // [FIX5] past it
             }
         }
         auto const& from = q.beam[q.at];
@@ -510,9 +511,9 @@ namespace {
         // [CHANGED] same grounded bonus for the old plan
         if (q.life >= horizon() && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
         int known = knownDeath(q.best, predictXs(), s.held);
-        if (known >= 0 && known < q.life) { q.life = known; q.blind = false; q.score = known; }
+        if (known >= 0 && known < q.life) { q.life = known; q.blind = false; q.score = known * 2; }
         int miss = predictMissed();
-        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= horizon(); q.skipped = predictMissedPortal(); q.missTick = miss; }
+        if (miss >= 0) { q.score = (std::min(miss, q.life) + q.life / 8) * 2; q.missed = q.life >= horizon(); q.skipped = predictMissedPortal(); q.missTick = miss; }
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
@@ -522,7 +523,7 @@ namespace {
         if (q.fly) {
             q.triedFly = true;
             q.limit = 2000; // tight flying needs more than 600 branches
-            flyReset(12, 24);
+            flyReset(12, 64);
         }
         if (dualNow()) { // [DUAL] any game mode
             q.fly = q.triedFly = true;
@@ -600,7 +601,7 @@ namespace {
             // hold/release spread search too, whatever mode we are in now
             if (!q.fly && !q.triedFly && !goodEnough(q.score) && (q.sims >= 120 || q.spent + used() >= q.budget * 0.3)) {
                 q.fly = q.triedFly = true;
-                flyReset(12, 24);
+                flyReset(12, 64);
             }
             if (q.fly) {
                 flyStep(pl);
@@ -637,7 +638,7 @@ namespace {
                 int m = r.flags >> 2;
                 if (r.got >= horizon() && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
                 // [CHANGED] skipping a portal ranks just above dying where it was skipped
-                if (r.miss >= 0) score = std::min(r.miss, r.got) + r.got / 8;
+                if (r.miss >= 0) score = (std::min(r.miss, r.got) + r.got / 8) * 2;
                 if (score > q.score) { if (r.got > q.life + 4) q.lastGain = q.sims; q.score = score; q.missed = r.miss >= 0 && r.got >= horizon(); q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
@@ -751,6 +752,11 @@ namespace bot {
         }
         float sec = std::min(ticks * stepDt / 60.f, 0.4f); // unknown: assume it keeps its speed for a bit
         return {m.vel.x * sec, m.vel.y * sec};
+    }
+    bool known(Mover const& m, int ticks) {
+        CCPoint p;
+        return ticks * stepDt / 60.f <= 0.4f ||
+            recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), p);
     }
     std::vector<GameObject*> const& triggers() { return trig; }
     std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
