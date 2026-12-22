@@ -162,6 +162,7 @@ static std::vector<float> g_ys2; // [DUAL] player 2 heights of the last predicti
 std::vector<float> const& predictYs2() { return g_ys2; }
 static std::vector<char> g_live;
 static bool g_onRing = false;
+static int g_ringClickTick = -1; // [DOUBLE] tick on which a click last fired an orb
 std::vector<float> const& predictXs() { return g_xs; }
 std::vector<char> const& predictLive() { return g_live; }
 static GameObject* g_missObj = nullptr;
@@ -1189,18 +1190,20 @@ static std::map<int, Boost> const BAKED = {
     {3500, {16, false}},
     {3501, {12.8, false}},
     {3506, {9.6, false}},
-    {3507, {7.68, false}},
+    {3507, {7.680000305175781, false}},
+    {3510, {16, false}},
     {3600, {11.18, false}},
     {3601, {8.944, false}},
-    {3602, {11.18, false}},
+    {3602, {11.42, false}},
+    {3603, {8.984, false}},
     {3606, {7.994, false}},
     {3607, {6.2888, false}},
-    {3610, {9.558, false}},
+    {3610, {10.062, false}},
     {3611, {8.086, false}},
     {8400, {-4.4719999999999995, true}},
-    {8401, {-3.6545, true}},
-    {8406, {-3.1444, true}},
-    {8407, {-2.51545, true}},
+    {8401, {-3.5935, true}},
+    {8406, {-3.1976, true}},
+    {8407, {-2.37895, true}},
     {8410, {-4.568, true}},
     {8411, {-3.3985, true}},
     {14000, {10.4, false}},
@@ -1209,13 +1212,15 @@ static std::map<int, Boost> const BAKED = {
     {14004, {6.4, false}},
     {14006, {6.72, false}},
     {14010, {10.4, false}},
-    {14100, {8.222, false}},
-    {14101, {6.117, false}},
+    {14100, {8.05, false}},
+    {14101, {6.578, false}},
     {14102, {3.929, false}},
-    {14106, {6.0529, false}},
+    {14106, {6.1551, false}},
     {14107, {4.9245, false}},
+    {14110, {8.05, false}},
+    {14111, {6.468, false}},
     {102200, {11.18, true}},
-    {102201, {9.136, true}},
+    {102201, {8.984, true}},
     {102202, {7.861, true}},
     {102203, {6.289, true}},
     {102204, {11.18, true}},
@@ -1225,14 +1230,25 @@ static std::map<int, Boost> const BAKED = {
     {102208, {11.23, true}},
     {102210, {11.42, true}},
     {102211, {8.944, true}},
+    {133000, {-15, false}},
     {133007, {-15, false}},
     {133200, {20, false}},
     {133201, {16, false}},
+    {133202, {10.08, false}},
     {133211, {16, false}},
     {133300, {15.497, false}},
-    {133301, {12.608, false}},
+    {133301, {12.343, false}},
     {133306, {10.7121, false}},
     {133307, {8.4273, false}},
+    {133310, {13.594, false}},
+    {175100, {5.0665, true}},
+    {175103, {0.9675, true}},
+    {175107, {2.9025, true}},
+    {175110, {-0, true}},
+    {175111, {2.992, true}},
+    {300500, {-1, true}},
+    {300501, {-1, true}},
+    {300510, {-1, false}},
 };
 
 // spider orb and pad teleport, which a speed change can't copy
@@ -1438,7 +1454,11 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             g_onRing = true; // [CHANGED]
             // [CHANGED] remember where orbs are, clicked or not
             if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
-            if (!g_fakeHold || !object || !player->m_stateRingJump) return; // no unused click: pass through
+            // [DOUBLE] orbs touched on the same tick share one click
+            bool shared = g_ringClickTick == g_simTick;
+            if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
+            if (g_used.count(object)) return;
+            if (shared) player->m_stateRingJump = true;
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
             if (id == 1594 || id == 3027) { // [FIX2] dash orbs are no longer refused
@@ -1446,8 +1466,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             }
             if (!g_used.insert(object).second) return;
             bool dash = id == 1704 || id == 1751; // [FIX2] a speed copy can't dash
-            if ((!dash && applyBoost(player, object)) || nativeBoost(this, player, object, true))
+            if ((!dash && applyBoost(player, object)) || nativeBoost(this, player, object, true)) {
                 player->m_stateRingJump = false; // click used up
+                g_ringClickTick = g_simTick;
+            }
             else { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
             return;
         }
@@ -1737,6 +1759,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeStop = false;
         g_fakeHold = hold;
         g_used.clear();
+        g_ringClickTick = -1;
         g_stopWhy = "";
         g_corrHeight = 0.f; // [PORTAL]
         g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
