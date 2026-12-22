@@ -1,3 +1,5 @@
+// ===== FILE: src/bot.cpp =====
+// Replace the whole file. Search "[CHANGED]" to see each edit.
 #include "bot.hpp"
 #include "brute.hpp"
 #include <Geode/ui/Notification.hpp>
@@ -8,6 +10,8 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+// [CHANGED] needed for best-first search
+#include <queue>
 #include <set>
 #include <tuple>
 
@@ -185,10 +189,24 @@ namespace {
     bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", true); }
 
     // Follow one path. Only when it dies, try a new click just before the death.
-    // Depth first, and it can stop after any path and carry on next frame.
+    // Best first, and it can stop after any path and carry on next frame.
+    // [CHANGED] best-first queue and result cache
+    struct Node {
+        int rank;  // higher is tried sooner
+        int order; // tie: newest first
+        std::vector<int> flips;
+        bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
+    };
+    struct Result { int got, flags; float y, vy; bool stopped; };
+    constexpr int ROOT = 1000000;
+
     struct Search {
         bool active = false;
-        std::vector<std::vector<int>> todo; // the back is tried next
+        std::priority_queue<Node> todo;
+        int order = 0;
+        // paths already simulated from this start, so the second pass never repeats one
+        std::map<std::vector<int>, Result> cache;
+        void push(int rank, std::vector<int> flips) { todo.push({rank, order++, std::move(flips)}); }
         // deaths already explored: where and how it died, plus the click history it had
         std::set<std::tuple<int, int, int, int, int, int>> seen;
         std::vector<int> best;
@@ -200,6 +218,14 @@ namespace {
 
     std::vector<int> straight() { // no new input: just let go
         return s.held ? std::vector<int>{0} : std::vector<int>{};
+    }
+
+    // starting points: let go, keep the current input, and the old plan
+    // [CHANGED] "keep holding" is now explored
+    void pushRoots() {
+        if (s.held) q.push(ROOT, {});
+        if (!q.best.empty()) q.push(ROOT + 1, q.best);
+        q.push(ROOT + 2, straight());
     }
 
     void begin(PlayLayer* pl) {
@@ -214,8 +240,7 @@ namespace {
         q.score = pathScore(q.life, q.blind);
         q.sims = 1;
         clearSwarm(pl);
-        q.todo = {straight()};
-        if (!q.best.empty()) q.todo.push_back(q.best);
+        pushRoots();
     }
 
     void finish() {
@@ -246,38 +271,51 @@ namespace {
                 // nothing worked: go again with every tick
                 q.gap = 1;
                 q.seen.clear();
-                q.todo = {straight()};
+                pushRoots();
                 continue;
             }
-            auto flips = std::move(q.todo.back());
-            q.todo.pop_back();
-            float y = 0.f, vy = 0.f;
-            int flags = 0;
-            bool stopped = false;
-            path.clear();
-            int got = predictPlan(pl, HORIZON, flips, &y, &vy, &flags, &stopped);
-            q.sims++;
-            showBranch(got < HORIZON && !stopped);
-            int score = pathScore(got, stopped);
-            if (score > q.score) { q.score = score; q.life = got; q.best = flips; q.blind = stopped; bestPath = path; }
-            if (got >= HORIZON || stopped) continue;
+            auto flips = q.todo.top().flips;
+            q.todo.pop();
+            // [CHANGED] never simulate the same path twice
+            auto hit = q.cache.find(flips);
+            if (hit == q.cache.end()) {
+                Result r{0, 0, 0.f, 0.f, false};
+                path.clear();
+                r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
+                q.sims++;
+                showBranch(r.got < HORIZON && !r.stopped);
+                int score = pathScore(r.got, r.stopped);
+                if (score > q.score) { q.score = score; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
+                hit = q.cache.emplace(flips, r).first;
+            }
+            Result const r = hit->second;
+            int const got = r.got;
+            if (got >= HORIZON || r.stopped) continue;
 
             std::vector<int> kept;
             for (int t : flips) if (t < got) kept.push_back(t);
             int last = kept.empty() ? -1 : kept.back();
+            int clicks = static_cast<int>(kept.size());
             // same death with the same click history as an earlier path: its alternatives are already queued
-            if (!q.seen.emplace(got, std::lround(y / 3.f), std::lround(vy * 2.f), flags,
-                                last, static_cast<int>(kept.size())).second) continue;
-            std::vector<int> times;
-            for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap) times.push_back(t);
-            // pushed earliest first: the latest click is tried first, tap before hold
-            for (auto it = times.rbegin(); it != times.rend(); ++it) {
-                auto hold = kept;
-                hold.push_back(*it);
-                auto tap = hold;
-                tap.push_back(*it + 4);
-                q.todo.push_back(std::move(hold));
-                q.todo.push_back(std::move(tap));
+            if (!q.seen.emplace(got, std::lround(r.y / 3.f), std::lround(r.vy * 2.f), r.flags,
+                                last, clicks).second) continue;
+            // [CHANGED] several hold lengths for ship, robot, wave, swing
+            // how long the press lasts (0 = stays). Hold length matters in ship, robot, wave and swing
+            int mode = r.flags >> 2;
+            bool analog = mode == 1 || mode == 4 || mode == 5 || mode == 7;
+            static std::vector<int> const longModes = {4, 12, 24, 0}, shortModes = {4, 0};
+            auto const& lengths = analog ? longModes : shortModes;
+            int n = 0; // 0 = the latest click time
+            for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap, n++) {
+                // deeper paths first, but a far-off click loses to another path's near one
+                // [CHANGED] further paths with fewer clicks go first
+                int rank = got * 2 - n * q.gap - clicks * 4;
+                for (size_t k = 0; k < lengths.size(); k++) {
+                    auto next = kept;
+                    next.push_back(t);
+                    if (lengths[k]) next.push_back(t + lengths[k]);
+                    q.push(rank - static_cast<int>(k), std::move(next));
+                }
             }
         }
         q.spent += used();
@@ -417,7 +455,8 @@ class $modify(BotScheduler, CCScheduler) {
         // so the screen and menu stay responsive
         auto pl = PlayLayer::get();
         if (s.on && q.active && pl && !pl->m_isPaused) {
-            step(pl, 6.0);
+            // [CHANGED] 12 ms of search per frame (was 6)
+            step(pl, 12.0);
             return;
         }
         int n = updatesPerFrame();
