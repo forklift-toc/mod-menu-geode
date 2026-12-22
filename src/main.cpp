@@ -144,7 +144,13 @@ static bool g_fakeStop = false;  // prediction ends at things we must not activa
 static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
-static char const* g_stopWhy = "";       // shown in the on-screen readout
+static char const* g_stopWhy = "";
+// [CHANGED] ticks at which the simulated player first touched each orb
+static int g_simTick = 0;
+static bool g_predicting = false; // the bot is predicting, not the preview line
+static std::set<GameObject*> g_ringsMet;
+static std::vector<int> g_ringTicks;
+std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
 
 // hitbox tab settings
@@ -1267,10 +1273,31 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
     }
 }
 
+// [CHANGED] moving platform contact. All heights are "gravity up" (negate y when flipped).
+// 0 = no contact, 1 = land on it, 2 = crash into its side or underside
+static int platformContact(float foot, float head, float top, float bottom, bool xOverlap, double fall) {
+    if (!xOverlap || foot > top || head < bottom) return 0;
+    if (fall <= 0.0 && top - foot <= 10.f) return 1;
+    float mid = (foot + head) / 2.f; // only the small inner box dies
+    return mid - 4.5f < top && mid + 4.5f > bottom ? 2 : 0;
+}
+
+// solids the simulation handles itself, at their predicted position
+static bool ghosted(PlayerObject* p, GameObject* obj) {
+    if (!g_predicting || p->m_isShip || p->m_isDart || p->m_isSwing || p->m_isBird) return false;
+    if (obj->m_objectType != GameObjectType::Solid) return false;
+    for (auto const& m : bot::movers()) {
+        if (m.obj == obj) return true;
+    }
+    return false;
+}
+
 // keep the simulated player from changing the level
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
+            // [CHANGED] remember where orbs are, clicked or not
+            if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
             if (!g_fakeHold || !object || !player->m_stateRingJump) return; // no unused click: pass through
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
@@ -1354,6 +1381,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
+            if (ghosted(player, obj)) continue; // [CHANGED]
             safe.push_back(obj);
         }
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
@@ -1853,6 +1881,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (tx > startX) triggerX = std::min(triggerX, tx);
         }
         size_t pos = 0;
+        g_ringsMet.clear();
+        g_ringTicks.clear();
+        g_predicting = true;
         int i = 0;
         for (; i < ticks; i++) {
             while (pos < flips.size() && flips[pos] <= i) {
@@ -1862,6 +1893,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 pos++;
             }
             g_fakeHold = held;
+            g_simTick = i;
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
@@ -1885,6 +1917,28 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+                // [CHANGED] cube, ball, robot, spider: land on the platform where it will be
+                if (!flying && type == GameObjectType::Solid) {
+                    auto a = fake->getObjectRect();
+                    auto b = m.obj->getObjectRect();
+                    b.origin.x += m.vel.x * look;
+                    b.origin.y += m.vel.y * look;
+                    bool flip = fake->m_isUpsideDown;
+                    float foot = flip ? -a.getMaxY() : a.getMinY(), head = flip ? -a.getMinY() : a.getMaxY();
+                    float top = flip ? -b.getMinY() : b.getMaxY(), bottom = flip ? -b.getMaxY() : b.getMinY();
+                    bool across = a.getMaxX() > b.getMinX() && a.getMinX() < b.getMaxX();
+                    double fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
+                    int hit = platformContact(foot, head, top, bottom, across, fall);
+                    if (hit == 2) g_fakeDead = true;
+                    if (hit == 1) {
+                        float up = flip ? foot - top : top - foot;
+                        fake->setPosition({fake->getPositionX(), fake->getPositionY() + up});
+                        fake->m_position.y = fake->getPositionY();
+                        fake->m_yVelocity = 0;
+                        fake->m_isOnGround = true;
+                    }
+                    continue;
+                }
                 if (!hazard && !(flying && solid)) continue;
                 // moving the object forward is the same as moving the player back
                 CCRect ahead(wide.origin.x - m.vel.x * look, wide.origin.y - m.vel.y * look,
@@ -1901,6 +1955,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (g_fakeDead || g_fakeStop) break;
         }
+        g_predicting = false;
         if (path) path->push_back(fake->getPosition());
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
