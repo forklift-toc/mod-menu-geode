@@ -95,21 +95,29 @@ namespace {
     std::vector<bot::Mover> moving;
     std::map<GameObject*, Seen> watch;
     int rescan = 0;
-    // where each mover was at each level time (240ths of a second). Kept between
-    // attempts, so after one death a repeating movement is known ahead of time
+    // where each mover was when the player was at each x. Kept between attempts,
+    // so after one death a movement is known ahead of time
     std::map<GameObject*, std::map<int, CCPoint>> tracks;
-    int nowTick = 0;
+    int nowX = 0;
 
-    bool recorded(GameObject* obj, int tick, CCPoint& out) {
+    bool recorded(GameObject* obj, int x, CCPoint& out) {
         auto t = tracks.find(obj);
         if (t == tracks.end()) return false;
-        auto hi = t->second.lower_bound(tick);
-        if (hi == t->second.end()) return false;
-        if (hi->first == tick) { out = hi->second; return true; }
+        auto hi = t->second.lower_bound(x);
+        if (hi == t->second.end()) {
+            // past the record: if it had come to rest, it stays there
+            if (t->second.size() < 2) return false;
+            auto last = std::prev(hi), before = std::prev(last);
+            if (std::abs(last->second.x - before->second.x) > 0.05f ||
+                std::abs(last->second.y - before->second.y) > 0.05f) return false;
+            out = last->second;
+            return true;
+        }
+        if (hi->first == x) { out = hi->second; return true; }
         if (hi == t->second.begin()) return false;
         auto lo = std::prev(hi);
-        if (hi->first - lo->first > 24) return false; // gap: don't guess across it
-        float k = static_cast<float>(tick - lo->first) / (hi->first - lo->first);
+        if (hi->first - lo->first > 48) return false; // gap: don't guess across it
+        float k = static_cast<float>(x - lo->first) / (hi->first - lo->first);
         out = CCPoint(lo->second.x + (hi->second.x - lo->second.x) * k,
                lo->second.y + (hi->second.y - lo->second.y) * k);
         return true;
@@ -166,12 +174,12 @@ namespace {
             }
         }
         moving.clear();
-        nowTick = static_cast<int>(std::lround(now * 240.0));
+        nowX = static_cast<int>(std::lround(x));
         for (auto obj : close) {
             auto pos = obj->getPosition();
             CCPoint was;
             // moved differently this time: that record is wrong
-            if (recorded(obj, nowTick, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
+            if (recorded(obj, nowX, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
                 tracks.erase(obj);
             auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
             double dt = now - w.t;
@@ -197,7 +205,7 @@ namespace {
             }
             bool known = tracks.count(obj) > 0;
             if (w.hot > 0 || known) {
-                tracks[obj][nowTick] = pos;
+                tracks[obj][nowX] = pos;
                 moving.push_back({obj, w.vel});
             }
         }
@@ -573,9 +581,9 @@ namespace {
 
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
-    CCPoint shift(Mover const& m, int ticks) {
+    CCPoint shift(Mover const& m, float atX, int ticks) {
         CCPoint then;
-        if (recorded(m.obj, nowTick + ticks, then)) {
+        if (recorded(m.obj, static_cast<int>(std::lround(atX)), then)) {
             auto at = m.obj->getPosition();
             return {then.x - at.x, then.y - at.y};
         }
