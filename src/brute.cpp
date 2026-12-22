@@ -3,6 +3,9 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <algorithm>
+#include <cmath>
+#include <map>
+#include <queue>
 #include <vector>
 
 using namespace geode::prelude;
@@ -10,17 +13,20 @@ using namespace geode::prelude;
 namespace {
     constexpr int SEG = 120;       // ticks per checkpoint (0.5 s)
     constexpr int BACK = 96;       // how far before a death new clicks are tried
-    constexpr int MAX_TRIES = 250; // per checkpoint, then go back one
+    constexpr int MAX_TRIES = 1500; // per checkpoint, then go back one
 
     using Plan = std::vector<int>; // ticks where jump flips
     struct Segment {
-        std::vector<Plan> todo;    // depth first: the back is tried next
+        // best first: plans that got farthest are tried first
+        std::priority_queue<std::pair<int, Plan>> todo;
+        std::map<int, int> visits; // deaths per spot, so one dead end can't eat the budget
         Plan plan;
         bool startHeld = false;
         int step = 4, tries = 0;
     };
 
     bool on = false, dead = false;
+    int k = 1; // physics steps per 1/240 s
     int tickNo = 0;
     size_t pos = 0;
     bool held = false;
@@ -52,25 +58,27 @@ namespace {
         auto* seg = &stack.back();
         seg->tries++;
         int last = seg->plan.empty() ? -1 : seg->plan.back();
-        // latest click times go on last, so they are tried first
-        // pushed earliest first, so the time just before the death is tried first,
-        // and at each time a quick tap before a press that stays held
-        std::vector<int> times;
-        for (int t = tickNo - 3; t > last && t >= tickNo - BACK; t -= seg->step) times.push_back(t);
-        for (auto it = times.rbegin(); it != times.rend(); ++it) {
-            Plan hold = seg->plan;
-            hold.push_back(*it);
-            Plan tap = hold;
-            tap.push_back(*it + 4);
-            seg->todo.push_back(std::move(hold));
-            seg->todo.push_back(std::move(tap));
+        int const crowd = seg->visits[tickNo / (4 * k)]++ * 16;
+        // every tick just before the death, wider steps farther back
+        for (int t = tickNo - 1; t > last && t >= tickNo - BACK * k;) {
+            int const dist = tickNo - t;
+            int const rank = (tickNo * 2 - dist) / k - static_cast<int>(seg->plan.size()) - crowd;
+            for (int len : {0, 1, 4 * k, 12 * k}) {
+                Plan next = seg->plan;
+                next.push_back(t);
+                if (len) next.push_back(t + len);
+                seg->todo.push({rank, std::move(next)});
+            }
+            t -= dist < 12 ? 1 : seg->step * k;
         }
         while (seg->todo.empty() || seg->tries >= MAX_TRIES) {
             if (seg->step > 1) {
                 // nothing worked: start this part again, trying every tick
                 seg->step = 1;
                 seg->tries = 0;
-                seg->todo = {Plan{}};
+                seg->todo = {};
+                seg->visits.clear();
+                seg->todo.push({0, Plan{}});
                 break;
             }
             if (stack.size() == 1) {
@@ -83,8 +91,8 @@ namespace {
             pl->removeCheckpoint(false);
             seg = &stack.back();
         }
-        seg->plan = std::move(seg->todo.back());
-        seg->todo.pop_back();
+        seg->plan = seg->todo.top().second;
+        seg->todo.pop();
     }
 }
 
@@ -117,6 +125,7 @@ class $modify(BrutePlayer, PlayerObject) {
                 pos++;
             }
             tickNo++;
+            k = std::clamp(static_cast<int>(std::lround(0.25f / dt)), 1, 16);
         }
         PlayerObject::update(dt);
     }
@@ -142,9 +151,14 @@ class $modify(BrutePlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (!on || dead || !m_isPracticeMode || tickNo < SEG) return;
+        if (!on || dead || !m_isPracticeMode || tickNo < SEG * k) return;
         // survived this part: lock it in with a checkpoint
         markCheckpoint();
+        // only keep the best few fallbacks of a finished part, to save memory
+        std::priority_queue<std::pair<int, Plan>> keep;
+        auto& old = stack.back().todo;
+        while (!old.empty() && keep.size() < 200) { keep.push(old.top()); old.pop(); }
+        old = std::move(keep);
         Segment next;
         next.startHeld = held;
         stack.push_back(next);
