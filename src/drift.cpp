@@ -2,19 +2,22 @@
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 #include <cmath>
 
 using namespace geode::prelude;
 
-// Drift logger: predicts 24 ticks ahead, then compares with what really
-// happened. Mismatches are saved, and copied to the clipboard on leaving.
+// Recon logger. Labeled entries with game state and the code to check.
+// While in a level it is also written to recon-live.txt, so a crash
+// still leaves a trail behind.
 
 std::vector<int> const& predictRings();
+char const* predictWhy();
 
 namespace {
     constexpr int WINDOW = 24;
-    constexpr float LIMIT = 2.f;   // height error worth logging
-    constexpr int MAX_LINES = 150;
+    constexpr float LIMIT = 2.f;           // height error worth logging
+    constexpr size_t MAX_BYTES = 60000;    // oldest entries are dropped first
 
     struct Probe {
         bool active = false, held = false;
@@ -23,10 +26,14 @@ namespace {
         double startVy = 0.0;
         int orbs = 0;
     } pr;
-    std::string g_log;
-    int g_lines = 0;
+
+    std::string g_head, g_body, g_crash, g_lastMode, g_lastBlind;
+    bool g_session = false, g_botWas = false, g_dirty = false;
+    float g_flushIn = 0.f;
+    int g_attempt = 0;
 
     bool enabled() { return Mod::get()->getSettingValue<bool>("drift-logger"); }
+    auto path(char const* name) { return Mod::get()->getSaveDir() / name; }
 
     bool holdingJump(PlayerObject* p) {
         return p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
@@ -38,29 +45,80 @@ namespace {
             : p->m_isSwing ? "swing" : "cube";
     }
 
-    void record(PlayLayer* pl, char const* what) {
-        pr.active = false;
-        if (g_lines >= MAX_LINES) return;
+    std::string state(PlayLayer* pl) {
         auto p = pl->m_player1;
-        int id = 0;
-        float best = 90.f * 90.f;
-        if (pl->m_objects) {
-            for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
-                if (!obj || obj->m_objectType == GameObjectType::Decoration) continue;
-                float dx = obj->getPositionX() - p->getPositionX();
-                float dy = obj->getPositionY() - p->getPositionY();
-                if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; id = obj->m_objectID; }
-            }
+        if (!p) return "no player";
+        return fmt::format("t {:.3f} | x {:.1f} y {:.1f} vy {:.2f} | {} speed {} | ground {} flip {} mini {} dual {} hold {}",
+            static_cast<double>(pl->m_gameState.m_levelTime), p->getPositionX(), p->getPositionY(),
+            static_cast<double>(p->m_yVelocity), modeName(p), p->m_playerSpeed,
+            +p->m_isOnGround, +p->m_isUpsideDown, p->m_vehicleSize < 1.f ? 1 : 0,
+            +pl->m_gameState.m_isDualMode, +holdingJump(p));
+    }
+
+    std::string nearby(PlayLayer* pl) {
+        std::string out;
+        auto p = pl->m_player1;
+        if (!p || !pl->m_objects) return out;
+        int listed = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj || obj->m_objectType == GameObjectType::Decoration) continue;
+            float dx = obj->getPositionX() - p->getPositionX();
+            float dy = obj->getPositionY() - p->getPositionY();
+            if (std::abs(dx) > 90.f || std::abs(dy) > 90.f) continue;
+            out += fmt::format("    obj id {} type {} dx {:.0f} dy {:.0f}{}\n", obj->m_objectID,
+                static_cast<int>(obj->m_objectType), dx, dy, bot::isMover(obj) ? " MOVING" : "");
+            if (++listed >= 8) break;
         }
-        g_log += fmt::format("{} | {} | x {:.0f}->{:.0f} | real y {:.1f} sim y {:.1f} | sim ticks {} | near id {}{}{}\n",
-            what, modeName(p), pr.startX, p->getPositionX(), p->getPositionY(), pr.simY,
-            pr.simLife, id, p->m_vehicleSize < 1.f ? " | mini" : "", p->m_isUpsideDown ? " | flipped" : "");
-        g_log.pop_back();
-        g_log += fmt::format(" | hold {} | start y {:.1f} vy {:.2f} | end vy {:.2f} | sim orbs {}\n",
-            pr.held ? 1 : 0, pr.startY, pr.startVy, static_cast<double>(p->m_yVelocity), pr.orbs);
-        g_lines++;
+        return out;
+    }
+
+    void add(char const* label, std::string const& text) {
+        if (!g_session) return;
+        g_body += fmt::format("[{}] #{} {}\n", label, g_attempt, text);
+        while (g_body.size() > MAX_BYTES) {
+            auto cut = g_body.find("\n[");
+            if (cut == std::string::npos) break;
+            g_body.erase(0, cut + 1);
+        }
+        g_dirty = true;
+    }
+
+    void flush() {
+        if (!g_session || !g_dirty) return;
+        (void)utils::file::writeString(path("recon-live.txt"), g_head + g_body);
+        g_dirty = false;
+    }
+
+    void compare(PlayLayer* pl, char const* label, char const* check) {
+        auto p = pl->m_player1;
+        pr.active = false;
+        add(label, fmt::format(
+            "CHECK: {}\n    start x {:.1f} y {:.1f} vy {:.2f} hold {}\n    sim y {:.1f} ticks {}/{} orbs {}\n    real {}\n{}",
+            check, pr.startX, pr.startY, pr.startVy, +pr.held, pr.simY, pr.simLife, WINDOW, pr.orbs,
+            state(pl), nearby(pl)));
+        flush();
     }
 }
+
+$on_mod(Loaded) {
+    // a leftover live file means the last session never left its level properly
+    g_crash = utils::file::readString(path("recon-live.txt")).unwrapOr("");
+    if (g_crash.empty()) return;
+    (void)utils::file::writeString(path("recon-crash.txt"), g_crash);
+    (void)utils::file::writeString(path("recon-live.txt"), "");
+}
+
+class $modify(ReconMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        if (!g_crash.empty()) {
+            utils::clipboard::write("[CRASH OR FORCE CLOSE] last trail:\n" + g_crash);
+            Notification::create("Crash trail copied", NotificationIcon::Warning, 3.f)->show();
+            g_crash.clear();
+        }
+        return true;
+    }
+};
 
 class $modify(DriftPlayer, PlayerObject) {
     void update(float dt) {
@@ -74,31 +132,91 @@ class $modify(DriftPlayer, PlayerObject) {
 };
 
 class $modify(DriftPlayLayer, PlayLayer) {
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        g_session = false;
+        pr.active = false;
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        if (!enabled()) return true;
+        auto mod = Mod::get();
+        g_head = fmt::format(
+            "=== RECON ===\nmod {} | geode {} | gd {} | {}\nlevel \"{}\" id {} | objects {}\n"
+            "native-orbs {} | trajectory {} | bot method {} | deep {}\n\n",
+            mod->getVersion().toVString(), Loader::get()->getVersion().toVString(),
+            Loader::get()->getGameVersion(), GEODE_PLATFORM_NAME,
+            std::string(level->m_levelName), level->m_levelID.value(),
+            m_objects ? m_objects->count() : 0,
+            +mod->getSettingValue<bool>("native-orbs"), +mod->getSavedValue<bool>("traj-on", false),
+            mod->getSavedValue<bool>("bot-trial", false) ? "trial" : "simulate",
+            +mod->getSavedValue<bool>("bot-boost", false));
+        g_body.clear();
+        g_lastMode.clear();
+        g_lastBlind.clear();
+        g_botWas = false;
+        g_attempt = 1;
+        g_session = true;
+        g_dirty = true;
+        flush();
+        return true;
+    }
+
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        bool alive = player && !player->m_isDead;
         PlayLayer::destroyPlayer(player, obj);
-        if (pr.active && player == m_player1 && player->m_isDead) {
-            if (pr.simLife >= WINDOW) record(this, "MISSED DEATH");
-            pr.active = false;
-        }
+        if (!alive || !player->m_isDead || (player != m_player1 && player != m_player2)) return;
+        if (pr.active && player == m_player1 && pr.simLife >= WINDOW)
+            compare(this, "MISSED DEATH", "main.cpp predict() / collideFake()");
+        pr.active = false;
+        add("DEATH", fmt::format("p{} killer id {} | {}", player == m_player1 ? 1 : 2,
+            obj ? obj->m_objectID : 0, state(this)));
+        flush();
     }
 
     void resetLevel() {
         pr.active = false;
         PlayLayer::resetLevel();
+        g_attempt++;
+        add("RESET", fmt::format("practice {} | {}", +m_isPracticeMode, state(this)));
+    }
+
+    void togglePracticeMode(bool practice) {
+        add("PRACTICE", practice ? "on" : "off");
+        flush();
+        PlayLayer::togglePracticeMode(practice);
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (!enabled() || !m_player1 || m_player1->m_isDead || m_gameState.m_isDualMode) {
+        if (!g_session || !m_player1) return;
+
+        if (bot::isOn() != g_botWas) {
+            g_botWas = !g_botWas;
+            add("BOT", fmt::format("{} | {}", g_botWas ? "on" : "off", state(this)));
+            flush();
+        }
+        std::string mode = modeName(m_player1);
+        if (mode != g_lastMode) {
+            g_lastMode = mode;
+            add("MODE", state(this));
+            flush();
+        }
+        // heartbeat: the last position known before a crash
+        g_flushIn += dt;
+        if (g_flushIn >= 2.f) {
+            g_flushIn = 0.f;
+            add("ALIVE", state(this));
+            flush();
+        }
+
+        if (!enabled() || bot::isOn() || m_player1->m_isDead || m_gameState.m_isDualMode) {
             pr.active = false;
             return;
         }
         if (pr.active) {
             if (pr.tick < WINDOW) return;
-            if (pr.simLife < WINDOW) record(this, "FALSE DEATH");
-            // a few extra ticks can pass in one frame, so only compare close ones
+            if (pr.simLife < WINDOW)
+                compare(this, "FALSE DEATH", "main.cpp predict() hazard and mover checks");
             else if (pr.tick <= WINDOW + 1 && std::abs(m_player1->getPositionY() - pr.simY) > LIMIT)
-                record(this, "DRIFT");
+                compare(this, "DRIFT", "main.cpp trajStart() state copy, then usePortal()/applyBoost()");
         }
         pr.held = holdingJump(m_player1);
         pr.startX = m_player1->getPositionX();
@@ -109,19 +227,25 @@ class $modify(DriftPlayLayer, PlayLayer) {
         bool stopped = false;
         pr.simLife = predictPlan(this, WINDOW, {}, &pr.simY, &vy, nullptr, &stopped);
         pr.orbs = static_cast<int>(predictRings().size());
-        pr.active = !stopped; // nothing to compare if it couldn't finish
+        pr.active = !stopped;
+        // log each kind of blind spot once per change, not every frame
+        std::string why = stopped ? predictWhy() : "";
+        if (!why.empty() && why != g_lastBlind)
+            add("BLIND", fmt::format("sim stopped: {} | CHECK: main.cpp search \"{}\"\n    {}", why, why, state(this)));
+        g_lastBlind = why;
     }
 
     void onQuit() {
         pr.active = false;
-        if (!g_log.empty()) {
-            (void)utils::file::writeString(Mod::get()->getSaveDir() / "drift-log.txt", g_log);
-            utils::clipboard::write(g_log);
-            Notification::create("Drift log copied", NotificationIcon::Success, 2.f)->show();
-            g_log.clear();
-            g_lines = 0;
+        if (g_session) {
+            add("QUIT", state(this));
+            auto all = g_head + g_body;
+            (void)utils::file::writeString(path("recon-log.txt"), all);
+            (void)utils::file::writeString(path("recon-live.txt"), "");
+            utils::clipboard::write(all);
+            Notification::create("Recon log copied", NotificationIcon::Success, 2.f)->show();
+            g_session = false;
         }
         PlayLayer::onQuit();
     }
 };
- 
