@@ -1,5 +1,4 @@
-// ===== FILE: src/bot.cpp =====
-// REPLACE your whole src/bot.cpp with this.
+// ===== REPLACE THIS FILE IN REPO: src/bot.cpp =====
 // Search "[FP]" to see the frame perfect and overthinking edits.
 #include "bot.hpp"
 #include "brute.hpp"
@@ -14,6 +13,7 @@
 // [CHANGED] needed for best-first search
 #include <queue>
 #include <set>
+#include <unordered_set>
 #include <tuple>
 
 using namespace geode::prelude;
@@ -102,6 +102,7 @@ namespace {
     struct Seen { CCPoint pos; double t = 0.0; CCPoint vel{0.f, 0.f}; int hot = 0; };
     std::vector<GameObject*> close, trig;
     std::vector<bot::Mover> moving;
+    std::unordered_set<GameObject*> movingSet; // fast lookup for the predictor
     std::map<GameObject*, Seen> watch;
     int rescan = 0;
     bool anyHot = false; // [BUG1] something nearby is moving right now
@@ -137,6 +138,7 @@ namespace {
         close.clear();
         trig.clear();
         moving.clear();
+        movingSet.clear();
         watch.clear();
         rescan = 0;
         anyHot = false;
@@ -185,6 +187,7 @@ namespace {
             }
         }
         moving.clear();
+        movingSet.clear();
         anyHot = false;
         nowX = static_cast<int>(std::lround(x));
         for (auto obj : close) {
@@ -219,6 +222,7 @@ namespace {
             if (w.hot > 0 || known) {
                 tracks[obj][nowX] = pos;
                 moving.push_back({obj, w.vel});
+                movingSet.insert(obj);
                 if (w.hot > 0) anyHot = true;
             }
         }
@@ -525,7 +529,11 @@ namespace {
         auto p = pl->m_player1;
         auto flies = [](PlayerObject* o) { return o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing; };
         q.fly = flies(p) || (pl->m_gameState.m_isDualMode && pl->m_player2 && flies(pl->m_player2));
-        if (q.fly) { q.triedFly = true; flyReset(12, 24); }
+        if (q.fly) {
+            q.triedFly = true;
+            q.limit = 2000; // tight flying needs more than 600 branches
+            flyReset(12, 24);
+        }
         if (dualNow()) { // [DUAL] any game mode
             q.fly = q.triedFly = true;
             q.budget = deepOn() ? 20000.0 : 8000.0; // the level waits while this runs
@@ -731,13 +739,14 @@ namespace {
 
     int updatesPerFrame() {
         auto pl = PlayLayer::get();
-        if (!pl || !pl->m_isPracticeMode || pl->m_isPaused) return 1;
+        if (!pl || !pl->m_isPracticeMode || pl->m_isPaused || !bot::isOn()) return 1;
         return bot::speed();
     }
 }
 
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
+    bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
     CCPoint shift(Mover const& m, float atX, int ticks) {
         CCPoint then;
         if (recorded(m.obj, static_cast<int>(std::lround(atX)), then)) {
@@ -851,7 +860,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             logged++;
         }
         if (fails.size() >= 300) fails.erase(fails.begin());
-        fails.push_back({done, x});
+        if (!player->m_isGoingLeft) fails.push_back({done, x});
         if (x > spot + 30.f) { spot = x; same = 0; }
         // stuck: the mistake is probably before the last checkpoint
         // [BUG2] only remove the newest checkpoint if the bot placed it
