@@ -295,7 +295,7 @@ namespace {
     };
     struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; float y2; }; // [CHANGED]
     constexpr int ROOT = 1000000;
-    struct Cand { std::vector<int> flips; bool held; float y, vy; CCPoint two; };
+    struct Cand { std::vector<int> flips; bool held; float y, vy; CCPoint two; int flags = 0; };
 
     struct Search {
         bool active = false;
@@ -449,12 +449,14 @@ namespace {
                 if (q.tick >= far) return flyEnd(true);
                 if (q.tick >= q.fineUntil) { q.seg = 4 * k; q.width = DUAL_WIDTH; }
             } else {
-            std::map<std::tuple<long, long, long, long>, size_t> cells;
+            std::map<std::tuple<long, long, long, long, bool, bool>, size_t> cells;
             std::vector<Cand> uniq;
             for (auto& c : q.next) {
                 float const cell = q.seg > 6 ? 6.f : 1.5f; // [FIX4] keep near-identical paths apart when tight
                 auto [it, isNew] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy),
-                    std::lround(c.two.x / 6.f), std::lround(c.two.y)}, uniq.size());
+                    std::lround(c.two.x / 6.f), std::lround(c.two.y),
+                    // swing: same spot with other gravity or button state is a different path
+                    pl->m_player1->m_isSwing && c.held, (c.flags & 1) != 0}, uniq.size());
                 if (isNew) uniq.push_back(std::move(c));
                 else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
             }
@@ -478,7 +480,7 @@ namespace {
         if (hold != from.held) c.flips.push_back(start);
         bool stopped = false;
         path.clear();
-        int got = predictPlan(pl, end, c.flips, &c.y, &c.vy, nullptr, &stopped);
+        int got = predictPlan(pl, end, c.flips, &c.y, &c.vy, &c.flags, &stopped);
         c.two = predictOther();
         if (predictMissed() >= 0) got = std::min(got, predictMissed());
         int known = knownDeath(c.flips, predictXs(), s.held);
@@ -686,7 +688,12 @@ namespace {
             int const crowd = q.visits[got / 4]++ * 16;
             // [FP] every tick close to the death, wider steps farther back
             static std::vector<int> const tight = {1, 2, 3, 4, 6, 9, 14, 24, 0};
-            for (int t = got - 1; t > last && t >= got - q.back;) {
+            // a falling cube ignores presses, so measure the window from the last
+            // tick where one still did something, not only from the death
+            int usable = std::min(got, static_cast<int>(r.live.size())) - 1;
+            while (usable > last && !r.live[usable]) usable--;
+            int const low = std::min(got, usable + 1) - q.back;
+            for (int t = got - 1; t > last && t >= low;) {
                 int const dist = got - t;
                 int const rank = got * 2 - dist - clicks * 2 - crowd;
                 // short, exact hold lengths only where they matter
