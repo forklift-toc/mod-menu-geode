@@ -153,6 +153,12 @@ static std::vector<int> g_ringTicks;
 // [CHANGED] first tick at which the path flew past a portal it should take (-1 = none)
 static int g_missTick = -1;
 int predictMissed() { return g_missTick; }
+// [CHANGED] per tick: where the player was, and whether a press could do anything there
+static std::vector<float> g_xs;
+static std::vector<char> g_live;
+static bool g_onRing = false;
+std::vector<float> const& predictXs() { return g_xs; }
+std::vector<char> const& predictLive() { return g_live; }
 static GameObject* g_missObj = nullptr;
 static std::set<GameObject*> g_ignored; // portals the bot gave up on this attempt
 GameObject* predictMissedPortal() { return g_missTick < 0 ? nullptr : g_missObj; }
@@ -1312,6 +1318,7 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
+            g_onRing = true; // [CHANGED]
             // [CHANGED] remember where orbs are, clicked or not
             if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
             if (!g_fakeHold || !object || !player->m_stateRingJump) return; // no unused click: pass through
@@ -1904,6 +1911,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         size_t pos = 0;
         g_ringsMet.clear();
         g_ringTicks.clear();
+        g_xs.clear();
+        g_live.clear();
         g_predicting = true;
         // [CHANGED] portals ahead that would change the player's current state
         g_missTick = -1;
@@ -1936,6 +1945,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             g_fakeHold = held;
             g_simTick = i;
+            g_onRing = false;
+            g_xs.push_back(fake->getPositionX());
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
@@ -1988,6 +1999,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (touches(wide, m.obj) || touches(ahead, m.obj)) g_fakeDead = true;
             }
             // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
+            // [CHANGED] only a cube in open air ignores a press
+            bool cube = !(fake->m_isShip || fake->m_isBird || fake->m_isBall || fake->m_isDart
+                || fake->m_isRobot || fake->m_isSpider || fake->m_isSwing);
+            g_live.push_back(!cube || fake->m_isOnGround || g_onRing);
             // [CHANGED] flew past a wanted portal? (taking a twin stacked beside it counts)
             if (g_missTick < 0) {
                 float back = fake->getObjectRect().getMinX();
@@ -2168,6 +2183,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
+        auto xs = g_xs;
+        auto live = g_live;
         int miss = g_missTick;
         auto missObj = g_missObj;
         float y2 = 0.f, vy2 = 0.f;
@@ -2176,6 +2193,9 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
         rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
         g_ringTicks = rings;
+        for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
+        g_live = live;
+        g_xs = xs;
         g_missTick = miss;
         g_missObj = missObj;
         if (life2 < life) {
