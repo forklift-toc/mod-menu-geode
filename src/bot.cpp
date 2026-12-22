@@ -218,6 +218,7 @@ namespace {
         std::vector<int> best;
         bool missed = false; // [CHANGED] best path survives but skips a portal
         GameObject* skipped = nullptr;
+        int missTick = 0;
         bool blind = false; // the best path ends in something we can't simulate
         int score = -1;     // pathScore of the best path
         int life = 0, sims = 0, gap = 4, back = 72, limit = 600;
@@ -250,7 +251,7 @@ namespace {
         // [CHANGED] same grounded bonus for the old plan
         if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
         int miss = predictMissed();
-        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= HORIZON; q.skipped = predictMissedPortal(); }
+        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= HORIZON; q.skipped = predictMissedPortal(); q.missTick = miss; }
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
@@ -258,8 +259,9 @@ namespace {
 
     void finish() {
         q.active = false;
-        // [CHANGED] gave up on a portal: don't spend the search on it again
-        if (q.missed && q.skipped) predictIgnore(q.skipped);
+        // [CHANGED] only give up on a portal once it is too close to reach. Farther
+        // ones get another try at the next check
+        if (q.missed && q.skipped && q.missTick < 60) predictIgnore(q.skipped);
         if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         s.plan = q.best;
         s.life = q.life;
@@ -273,7 +275,7 @@ namespace {
     // path ending mid-air gets up to 30 branches to find a better one
     bool enough() {
         // [CHANGED] portal out of reach or optional: don't search forever
-        if (q.missed && q.sims >= 200) return true;
+        if (q.missed && q.sims >= 600) return true;
         if (!goodEnough(q.score)) return false;
         if (q.score != 3 * HORIZON) return true;
         auto p = PlayLayer::get()->m_player1;
@@ -320,7 +322,7 @@ namespace {
                 if (r.got >= HORIZON && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
                 // [CHANGED] skipping a portal ranks just above dying where it was skipped
                 if (r.miss >= 0) score = std::min(r.miss, r.got) + r.got / 8;
-                if (score > q.score) { q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
+                if (score > q.score) { q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
             Result const r = hit->second;
