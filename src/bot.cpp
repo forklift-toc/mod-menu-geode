@@ -27,6 +27,7 @@ void predictIgnore(GameObject* portal);
 std::vector<float> const& predictXs();
 std::vector<char> const& predictLive();
 std::vector<float> const& predictYs(); // [LOG]
+std::vector<float> const& predictYs2(); // [DUAL]
 
 // Path bot. Follows one path and only tries a new click when that path dies.
 
@@ -472,7 +473,9 @@ namespace {
     }
 
     // [LOG] what the simulation expected from the chosen plan
-    std::vector<float> planX, planY;
+    std::vector<float> planX, planY, planY2;
+    std::vector<float> realY, realY2; // [DUAL] heights really reached since this plan started
+    std::string planFlips;
     int planLife = 0, prevLife = 0, prevAfter = 0;
     std::string deathLog;
     int logged = 0;
@@ -496,6 +499,11 @@ namespace {
             planLife = predictPlan(pl, HORIZON, s.plan);
             planX = predictXs();
             planY = predictYs();
+            planY2 = predictYs2();
+            planFlips.clear();
+            for (int t : s.plan) planFlips += fmt::format(" {}", t);
+            realY.clear();
+            realY2.clear();
         }
     }
 
@@ -730,6 +738,11 @@ class $modify(BotPlayer, PlayerObject) {
         if (pl && pl->m_player1 == this && dt > 0.f) stepDt = dt;
         if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
+        // [DUAL] remember where both players really went, to compare on death
+        if (s.on && pl && dt > 0.f) {
+            if (pl->m_player1 == this && realY.size() < 480) realY.push_back(getPositionY());
+            if (pl->m_player2 == this && pl->m_gameState.m_isDualMode && realY2.size() < 480) realY2.push_back(getPositionY());
+        }
     }
 };
 
@@ -743,16 +756,28 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
         // [LOG] compare the real death with what was predicted
-        if (player == m_player1 && logged < 40 && !planX.empty() && m_objects) {
+        if (logged < 40 && !planX.empty() && !planY.empty() && m_objects) {
             float y = player->getPositionY();
+            auto const& simY = player == m_player2 && !planY2.empty() ? planY2 : planY;
             size_t i = std::lower_bound(planX.begin(), planX.end(), x) - planX.begin();
-            i = std::min(i, planY.size() - 1);
+            i = std::min(i, simY.size() - 1);
             deathLog += fmt::format("death x {:.2f} y {:.2f} | sim y {:.2f} at tick {} | sim safe {} | mode{}{}{} speed {}",
-                x, y, planY[i], i, planLife, player->m_isDart ? " wave" : player->m_isShip ? " ship" : " other",
+                x, y, simY[i], i, planLife, player->m_isDart ? " wave" : player->m_isShip ? " ship" : " other",
                 player->m_vehicleSize < 1.f ? " mini" : "", player->m_isUpsideDown ? " flipped" : "", player->m_playerSpeed);
             if (obj) deathLog += fmt::format(" | killer id {} dx {:.1f} dy {:.1f} rot {:.0f} scale {:.2f}",
                 obj->m_objectID, obj->getPositionX() - x, obj->getPositionY() - y, obj->getRotation(), obj->getScale());
             deathLog += fmt::format(" | before: safe {}, rechecked after {}", prevLife, prevAfter);
+            deathLog += fmt::format(" | dual {} died p{}\n  clicks at ticks:{}", m_gameState.m_isDualMode, player == m_player2 ? 2 : 1, planFlips);
+            // height after each step: real/predicted. The first gap shows where the sim goes wrong
+            auto compare = [&](char const* name, std::vector<float> const& real, std::vector<float> const& sim) {
+                size_t n = std::min(real.size(), sim.empty() ? 0 : sim.size() - 1);
+                if (!n) return;
+                deathLog += fmt::format("\n  {}:", name);
+                for (size_t k = n > 16 ? n - 16 : 0; k < n; k++)
+                    deathLog += fmt::format(" {}={:.1f}/{:.1f}", k + 1, real[k], sim[k + 1]);
+            };
+            compare("p1", realY, planY);
+            compare("p2", realY2, planY2);
             deathLog += "\n";
             logged++;
         }
