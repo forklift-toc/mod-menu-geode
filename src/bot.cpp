@@ -1,4 +1,5 @@
 
+
 // ===== REPLACE THIS FILE IN REPO: src/bot.cpp =====
 // Search "[FP]" to see the frame perfect and overthinking edits.
 #include "bot.hpp"
@@ -35,7 +36,7 @@ std::vector<float> const& predictYs2(); // [DUAL]
 // Path bot. Follows one path and only tries a new click when that path dies.
 
 namespace {
-    constexpr int HORIZON = 480;  // ticks looked ahead (480 = 2 seconds)
+    constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
     constexpr int REPLAN = 48;    // ticks between checks
     constexpr int BLIND_SIMS = 64; // when the best path ends in something unknown, more searching rarely helps
 
@@ -45,7 +46,7 @@ namespace {
 
     float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
     int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
-    int horizon() { return HORIZON * stepsPer240(); } // always 2 seconds
+    int horizon() { return HORIZON * stepsPer240(); } // always 1 second
 
     // How good a path is. Safe the whole way beats "safe until something unknown",
     // which beats a known death; inside each group later is better.
@@ -184,11 +185,11 @@ namespace {
                 if (!obj) continue;
                 float dx = (obj->getPositionX() - x) * (pl->m_player1->m_isGoingLeft ? -1.f : 1.f);
                 if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
-                    if (dx > 0.f && dx < 1400.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
+                    if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
                     continue;
                 }
                 if (obj->m_objectType == GameObjectType::Decoration) continue;
-                if (dx > -100.f && dx < 1200.f) close.push_back(obj);
+                if (dx > -100.f && dx < 600.f) close.push_back(obj);
             }
         }
         moving.clear();
@@ -429,7 +430,7 @@ namespace {
                 if (q.seg == 1) return flyEnd(false);
                 q.fineUntil = std::max(q.fineUntil, q.tick + q.seg + 12);
                 q.seg = q.seg > 6 ? 6 : q.seg > 3 ? 3 : 1;
-                q.width = 96;
+                q.width = q.seg > 3 ? 32 : 48;
                 int const back = q.tick - 24;
                 while (!q.past.empty() && q.tick > std::max(0, back)) {
                     q.tick = q.past.back().first;
@@ -471,7 +472,7 @@ namespace {
             q.at = 0;
             q.tick = std::min(q.tick + q.seg, horizon());
             if (q.tick >= horizon()) return flyEnd(true);
-            if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 64; } // [FIX5] past it
+            if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 24; } // [FIX5] past it
             }
         }
         auto const& from = q.beam[q.at];
@@ -523,7 +524,7 @@ namespace {
         if (q.fly) {
             q.triedFly = true;
             q.limit = 2000; // tight flying needs more than 600 branches
-            flyReset(12, 64);
+            flyReset(12, 24);
         }
         if (dualNow()) { // [DUAL] any game mode
             q.fly = q.triedFly = true;
@@ -601,7 +602,7 @@ namespace {
             // hold/release spread search too, whatever mode we are in now
             if (!q.fly && !q.triedFly && !goodEnough(q.score) && (q.sims >= 120 || q.spent + used() >= q.budget * 0.3)) {
                 q.fly = q.triedFly = true;
-                flyReset(12, 64);
+                flyReset(12, 24);
             }
             if (q.fly) {
                 flyStep(pl);
