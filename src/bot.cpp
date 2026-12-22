@@ -110,8 +110,8 @@ namespace {
         auto lo = std::prev(hi);
         if (hi->first - lo->first > 24) return false; // gap: don't guess across it
         float k = static_cast<float>(tick - lo->first) / (hi->first - lo->first);
-        out = {lo->second.x + (hi->second.x - lo->second.x) * k,
-               lo->second.y + (hi->second.y - lo->second.y) * k};
+        out = CCPoint(lo->second.x + (hi->second.x - lo->second.x) * k,
+               lo->second.y + (hi->second.y - lo->second.y) * k);
         return true;
     }
 
