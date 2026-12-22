@@ -1,4 +1,3 @@
-// ===== REPLACE THIS FILE IN REPO: src/bot.hpp =====
 #pragma once
 #include <Geode/Geode.hpp>
 #include <string>
