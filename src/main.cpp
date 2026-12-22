@@ -1370,6 +1370,33 @@ static void keepInCorridor(PlayerObject* p) {
     p->m_isOnGround = bottom != p->m_isUpsideDown;
 }
 
+// The game's floor and ceiling belong to the real player's mode. After the hidden
+// player goes through a portal, give the collision code that portal's limits instead
+class $modify(TrajectoryLimits, GJBaseGameLayer) {
+    float getMinPortalY() {
+        if (g_simulating && g_corrHeight > 0.f) return g_corrFloor;
+        return GJBaseGameLayer::getMinPortalY();
+    }
+    float getMaxPortalY() {
+        if (g_simulating && g_corrHeight > 0.f) return g_corrFloor + g_corrHeight;
+        return GJBaseGameLayer::getMaxPortalY();
+    }
+};
+
+// collisions for the hidden player. Backup for builds where the hooks above are
+// inlined away: undo a jump from inside the new portal's limits to far outside them
+static void collideFake(GJBaseGameLayer* layer, PlayerObject* p, float dt) {
+    float const before = p->getPositionY();
+    layer->checkCollisions(p, dt, false);
+    if (g_corrHeight <= 0.f) return;
+    float const low = g_corrFloor - 20.f, high = g_corrFloor + g_corrHeight + 20.f;
+    float const after = p->getPositionY();
+    if (before >= low && before <= high && (after < low || after > high)) {
+        p->setPosition({p->getPositionX(), before});
+        p->m_position.y = before;
+    }
+}
+
 // apply a mode portal to the simulated player only
 static void switchFake(PlayerObject* p, GameObject* portal) {
     if (!portal) return;
@@ -1880,7 +1907,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 }
             }
             if (g_fakeStop) break;
-            this->checkCollisions(fake, step, false);
+            collideFake(this, fake, step);
             keepInCorridor(fake);
             m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
@@ -2137,7 +2164,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
                 fake->spiderTestJump(false);
             fake->updateRotation(g_realDt);
-            this->checkCollisions(fake, g_realDt, false);
+            collideFake(this, fake, g_realDt);
             keepInCorridor(fake);
             // a passed-by-position trigger changes the level: unknown from here
             for (auto t : bot::triggers()) {
@@ -2432,4 +2459,3 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
- 
