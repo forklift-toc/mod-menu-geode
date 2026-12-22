@@ -1,5 +1,5 @@
 // ===== FILE: src/bot.cpp =====
-// REPLACE your whole src/bot.cpp with this. No other files change.
+// REPLACE your whole src/bot.cpp with this.
 // Search "[FIX]" to see the new edits ("[CHANGED]" marks are older ones).
 #include "bot.hpp"
 #include "brute.hpp"
@@ -315,6 +315,7 @@ namespace {
         int missTick = 0;
         bool blind = false; // the best path ends in something we can't simulate
         int score = -1;     // pathScore of the best path
+        bool triedFly = false; // [FIX3]
         int life = 0, sims = 0, flySims = 0, gap = 4, back = 72, limit = 600; // [FIX] flySims
         double spent = 0.0, budget = 500.0; // milliseconds
     } q;
@@ -364,13 +365,15 @@ namespace {
         if (q.at >= q.beam.size()) { // layer finished
             if (q.next.empty()) {
                 if (q.seg > 6) return flyReset(6, 32); // tight spot: finer control
+                if (q.seg > 3) return flyReset(3, 48); // [FIX4] tighter still
                 return flyEnd(false);
             }
             // one path per height and speed, then an even spread from lowest to highest
             std::map<std::tuple<long, long, long, long>, size_t> cells;
             std::vector<Cand> uniq;
             for (auto& c : q.next) {
-                auto [it, isNew] = cells.try_emplace({std::lround(c.y / 6.f), std::lround(c.vy),
+                float const cell = q.seg > 6 ? 6.f : 1.5f; // [FIX4] keep near-identical paths apart when tight
+                auto [it, isNew] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy),
                     std::lround(c.two.x / 6.f), std::lround(c.two.y)}, uniq.size());
                 if (isNew) uniq.push_back(std::move(c));
                 else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
@@ -426,7 +429,7 @@ namespace {
         auto p = pl->m_player1;
         auto flies = [](PlayerObject* o) { return o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing; };
         q.fly = flies(p) || (pl->m_gameState.m_isDualMode && pl->m_player2 && flies(pl->m_player2));
-        if (q.fly) flyReset(12, 24);
+        if (q.fly) { q.triedFly = true; flyReset(12, 24); }
     }
 
     void finish() {
@@ -466,6 +469,12 @@ namespace {
                 (q.blind && q.sims >= BLIND_SIMS)) {
                 done = true;
                 break;
+            }
+            // [FIX3] click search struggling (a mode portal ahead, say): try the
+            // hold/release spread search too, whatever mode we are in now
+            if (!q.fly && !q.triedFly && !goodEnough(q.score) && (q.sims >= 120 || q.spent + used() >= q.budget * 0.3)) {
+                q.fly = q.triedFly = true;
+                flyReset(12, 24);
             }
             if (q.fly) {
                 flyStep(pl);
