@@ -303,6 +303,12 @@ protected:
         return true;
     }
 
+    // a closed window can outlive the tap (the popup holds a Ref), so forget it now
+    void onClose(CCObject* sender) override {
+        if (s_instance == this) s_instance = nullptr;
+        Popup::onClose(sender);
+    }
+
     void update(float) override {
         this->setOpacity(0);
     }
@@ -1472,6 +1478,8 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     return false;
 }
 
+static bool g_nativeCall = false; // lets our own bumpPlayer call through the hook
+
 // ask the game's own orb/pad code to move the hidden player.
 // Returns false if nothing changed, so the path stays "unknown" there.
 static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObject* obj, bool ring) {
@@ -1479,7 +1487,11 @@ static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObjec
     double oldY = p->m_yVelocity;
     bool oldFlip = p->m_isUpsideDown, oldDash = p->m_isDashing;
     if (ring) p->ringJump(static_cast<RingObject*>(obj), false);
-    else layer->GJBaseGameLayer::bumpPlayer(p, obj);
+    else {
+        g_nativeCall = true;
+        layer->GJBaseGameLayer::bumpPlayer(p, obj);
+        g_nativeCall = false;
+    }
     return p->m_yVelocity != oldY || p->m_isUpsideDown != oldFlip || p->m_isDashing != oldDash;
 }
 
@@ -1518,6 +1530,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
+        if (g_nativeCall) { GJBaseGameLayer::bumpPlayer(player, object); return; }
         if (g_fakePlayer && player == g_fakePlayer) {
             if (!object || !g_used.insert(object).second) return;
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
