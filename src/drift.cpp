@@ -1,3 +1,4 @@
+// ===== REPLACE THIS FILE IN REPO: src/drift.cpp =====
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -9,6 +10,8 @@ using namespace geode::prelude;
 // Drift logger: predicts 24 ticks ahead, then compares with what really
 // happened. Mismatches are saved, and copied to the clipboard on leaving.
 
+std::vector<int> const& predictRings();
+
 namespace {
     constexpr int WINDOW = 24;
     constexpr float LIMIT = 2.f;   // height error worth logging
@@ -17,7 +20,9 @@ namespace {
     struct Probe {
         bool active = false, held = false;
         int tick = 0, simLife = 0;
-        float simY = 0.f, startX = 0.f;
+        float simY = 0.f, startX = 0.f, startY = 0.f;
+        double startVy = 0.0;
+        int orbs = 0;
     } pr;
     std::string g_log;
     int g_lines = 0;
@@ -51,6 +56,9 @@ namespace {
         g_log += fmt::format("{} | {} | x {:.0f}->{:.0f} | real y {:.1f} sim y {:.1f} | sim ticks {} | near id {}{}{}\n",
             what, modeName(p), pr.startX, p->getPositionX(), p->getPositionY(), pr.simY,
             pr.simLife, id, p->m_vehicleSize < 1.f ? " | mini" : "", p->m_isUpsideDown ? " | flipped" : "");
+        g_log.pop_back();
+        g_log += fmt::format(" | hold {} | start y {:.1f} vy {:.2f} | end vy {:.2f} | sim orbs {}\n",
+            pr.held ? 1 : 0, pr.startY, pr.startVy, static_cast<double>(p->m_yVelocity), pr.orbs);
         g_lines++;
     }
 }
@@ -95,10 +103,13 @@ class $modify(DriftPlayLayer, PlayLayer) {
         }
         pr.held = holdingJump(m_player1);
         pr.startX = m_player1->getPositionX();
+        pr.startY = m_player1->getPositionY();
+        pr.startVy = m_player1->m_yVelocity;
         pr.tick = 0;
         float vy = 0.f;
         bool stopped = false;
         pr.simLife = predictPlan(this, WINDOW, {}, &pr.simY, &vy, nullptr, &stopped);
+        pr.orbs = static_cast<int>(predictRings().size());
         pr.active = !stopped; // nothing to compare if it couldn't finish
     }
 
