@@ -1,5 +1,7 @@
 // ===== REPLACE THIS FILE IN REPO: src/main.cpp =====
 
+// ===== FILE: src/main.cpp =====
+// Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1429,7 +1431,10 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     auto type = obj->m_objectType;
     if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
         type != GameObjectType::AnimatedHazard) return false;
-    return bot::isMover(obj);
+    for (auto const& m : bot::movers()) {
+        if (m.obj == obj) return true;
+    }
+    return false;
 }
 
 // [FIX2] ask the game's own orb/pad code to move the hidden player.
@@ -1462,7 +1467,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             }
             if (!g_used.insert(object).second) return;
             bool dash = id == 1704 || id == 1751; // [FIX2] a speed copy can't dash
-            if ((!dash && applyBoost(player, object)) || nativeBoost(this, player, object, true)) {
+            if (nativeBoost(this, player, object, true) || (!dash && applyBoost(player, object))) {
                 player->m_stateRingJump = false; // click used up
                 g_ringClickTick = g_simTick;
             }
