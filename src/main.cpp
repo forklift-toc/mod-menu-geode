@@ -1,6 +1,5 @@
+// ===== REPLACE THIS FILE IN REPO: src/main.cpp =====
 
-// ===== FILE: src/main.cpp =====
-// Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1430,10 +1429,7 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     auto type = obj->m_objectType;
     if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
         type != GameObjectType::AnimatedHazard) return false;
-    for (auto const& m : bot::movers()) {
-        if (m.obj == obj) return true;
-    }
-    return false;
+    return bot::isMover(obj);
 }
 
 // [FIX2] ask the game's own orb/pad code to move the hidden player.
