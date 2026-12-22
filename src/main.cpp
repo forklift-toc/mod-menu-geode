@@ -143,6 +143,7 @@ static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
 static char const* g_stopWhy = "";
+static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
@@ -155,6 +156,10 @@ int predictMissed() { return g_missTick; }
 // per tick: where the player was, and whether a press could do anything there
 static std::vector<float> g_xs;
 static std::vector<float> g_ys;
+static std::vector<float> g_vys;
+static std::vector<int> g_states; // 1 = on ground, 2 = flipped
+std::vector<float> const& predictVys() { return g_vys; }
+std::vector<int> const& predictStates() { return g_states; }
 std::vector<float> const& predictYs() { return g_ys; }
 static std::vector<float> g_ys2; // player 2 heights of the last prediction
 std::vector<float> const& predictYs2() { return g_ys2; }
@@ -1371,6 +1376,12 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     int id = portal->m_objectID;
     if (id != 12 && id != 13 && id != 47 && id != 111 && id != 660 &&
         id != 745 && id != 1331 && id != 1933) return;
+    // already in this mode (still overlapping the portal just used): leave the player alone
+    bool const cube = !(p->m_isShip || p->m_isBall || p->m_isBird || p->m_isDart
+        || p->m_isRobot || p->m_isSpider || p->m_isSwing);
+    if ((id == 12 && cube) || (id == 13 && p->m_isShip) || (id == 47 && p->m_isBall) || (id == 111 && p->m_isBird)
+        || (id == 660 && p->m_isDart) || (id == 745 && p->m_isRobot) || (id == 1331 && p->m_isSpider)
+        || (id == 1933 && p->m_isSwing)) return;
     p->toggleFlyMode(id == 13, true);
     p->toggleRollMode(id == 47, true);
     p->toggleBirdMode(id == 111, true);
@@ -1456,6 +1467,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             if (g_used.count(object)) return;
+            // the real player already used this one, so it will not fire again
+            if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (shared) player->m_stateRingJump = true;
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
@@ -1480,6 +1493,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
             if (!object || !g_used.insert(object).second) return;
+            if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (!applyBoost(player, object) && !nativeBoost(this, player, object, false)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
             return;
         }
@@ -1764,6 +1778,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12;
         this->scanLevel(1 << 30); // finish the read if it is still going
         g_simulating = true;
+        g_src = src;
 
         src->saveToCheckpoint(cp);
         fake->loadFromCheckpoint(cp);
@@ -2065,6 +2080,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_ringTicks.clear();
         g_xs.clear();
         g_ys.clear();
+        g_vys.clear();
+        g_states.clear();
         g_live.clear();
         g_predicting = true;
         // portals ahead that would change the player's current state
@@ -2113,6 +2130,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_onRing = false;
             g_xs.push_back(fake->getPositionX());
             g_ys.push_back(fake->getPositionY());
+            g_vys.push_back(static_cast<float>(fake->m_yVelocity));
+            g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
             fake->update(g_realDt);
             // spider: if the press did not teleport the hidden player, do it here
             if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
@@ -2381,6 +2400,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         auto rings = g_ringTicks;
         auto xs = g_xs;
         auto ys = g_ys;
+        auto vys = g_vys;
+        auto states = g_states;
         auto live = g_live;
         int miss = g_missTick;
         auto missObj = g_missObj;
@@ -2395,6 +2416,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_live = live;
         g_xs = xs;
         g_ys = ys;
+        g_vys = vys;
+        g_states = states;
         g_missTick = miss;
         g_missObj = missObj;
         g_other = CCPoint(y2, vy2);
@@ -2409,3 +2432,4 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
+ 
