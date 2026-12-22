@@ -1,3 +1,4 @@
+
 #include "bot.hpp"
 #include "brute.hpp"
 #include "input.hpp"
@@ -22,6 +23,8 @@ using namespace geode::prelude;
 // defined in main.cpp: orb touches of the last prediction
 std::vector<int> const& predictRings();
 char const* predictWhy();
+std::vector<float> const& predictVys();
+std::vector<int> const& predictStates();
 cocos2d::CCPoint predictOther(); // dual: player 2 height and speed, else 0
 int predictMissed();
 GameObject* predictMissedPortal();
@@ -300,6 +303,10 @@ namespace {
     };
     struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; std::vector<char> live; float y2; char const* why = ""; };
     constexpr int ROOT = 1000000;
+    // every path the last search simulated, for the recon log
+    struct Branch { std::vector<int> flips; int safe; float y, vy; char const* why; bool flight; };
+    std::vector<Branch> branches;
+    constexpr size_t MAX_BRANCHES = 3000;
     struct Cand { std::vector<int> flips; bool held; float y, vy; CCPoint two; int flags = 0; };
 
     struct Search {
@@ -490,6 +497,7 @@ namespace {
         if (predictMissed() >= 0) got = std::min(got, predictMissed());
         int known = knownDeath(c.flips, predictXs(), s.held);
         if (known >= 0 && known < got) { got = known; stopped = false; }
+        if (branches.size() < MAX_BRANCHES) branches.push_back({c.flips, got, c.y, c.vy, predictWhy(), true});
         q.flySims++; // shown on screen only: must not count toward the click search limit
         showBranch(got < end && !stopped);
         if (got > q.longLife) { q.longLife = got; q.longest = c.flips; q.longStopped = stopped; }
@@ -499,6 +507,7 @@ namespace {
 
     void begin(PlayLayer* pl) {
         q = Search();
+        branches.clear();
         planStart = pl->m_gameState.m_levelTime;
         q.active = true;
         q.back = deepOn() ? 144 : 72;
@@ -543,10 +552,12 @@ namespace {
     int planLife = 0, prevLife = 0, prevAfter = 0;
     std::string deathLog;
     // recon: the real player's last physics steps
-    struct Tick { float x, y; double vy; bool ground, flip, hold; };
+    struct Tick { float x, y; double vy; bool ground, flip, hold; int k; float px, py, pvy; int pstate; };
+    std::vector<float> planVy;
+    std::vector<int> planState;
     std::deque<Tick> hist;
     float lastLoggedX = -1e9f;
-    constexpr int MAX_LOGGED = 12; // different death spots, so the log stays pasteable
+    constexpr int MAX_LOGGED = 6; // different death spots, so the log stays pasteable
 
     char const* modeOf(PlayerObject* p) {
         return p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
@@ -573,23 +584,33 @@ namespace {
         out += fmt::format("plan: clicks{} | predicted safe {}/{} | branches {} | known deaths {}\n",
             clickText(s.plan), planLife, horizon(), s.sims, fails.size());
 
-        out += "real ticks (x y yvel ground flipped hold), oldest first:\n";
-        for (auto const& h : hist)
-            out += fmt::format("{:.1f} {:.1f} {:.2f} {}{}{}\n", h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
+        out += "ticks, oldest first. k = tick of the plan in use | REAL x y yvel ground flip hold | SIM x y yvel ground flip\n";
+        bool marked = false;
+        for (auto const& h : hist) {
+            out += fmt::format("{} | {:.2f} {:.2f} {:.3f} {}{}{}", h.k, h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
+            if (h.pstate < 0) { out += " | -\n"; continue; }
+            out += fmt::format(" | {:.2f} {:.2f} {:.3f} {}{}", h.px, h.py, h.pvy, h.pstate & 1, (h.pstate >> 1) & 1);
+            if (!marked && (std::abs(h.py - h.y) > 1.f || std::abs(h.px - h.x) > 1.f)) {
+                out += "  <-- FIRST MISMATCH";
+                marked = true;
+            }
+            out += "\n";
+        }
 
-        out += "predicted x,y for this plan, every 4 ticks:";
-        for (size_t i = 0; i < std::min(planX.size(), planY.size()) && i < 120; i += 4)
-            out += fmt::format(" {}:{:.0f},{:.1f}", i, planX[i], planY[i]);
-
-        // the longest surviving paths the click search tried
-        std::vector<decltype(q.cache)::value_type const*> tried;
-        for (auto const& e : q.cache) tried.push_back(&e);
-        std::sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->second.got > b->second.got; });
-        out += fmt::format("\nsearch: {} click paths, {} flight steps. Best:\n", tried.size(), q.flySims);
-        for (size_t i = 0; i < std::min<size_t>(tried.size(), 10); i++) {
-            auto const& r = tried[i]->second;
-            out += fmt::format("  safe {} endY {:.1f} stop '{}' clicks{}\n",
-                r.got, r.y, r.why, clickText(tried[i]->first));
+        std::map<std::string, int> stops;
+        std::vector<Branch const*> tried;
+        for (auto const& br : branches) {
+            tried.push_back(&br);
+            stops[br.safe >= horizon() ? "survived" : br.why[0] ? br.why : "died"]++;
+        }
+        std::stable_sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->safe > b->safe; });
+        out += fmt::format("branches in last search: {} |", tried.size());
+        for (auto const& [why, n] : stops) out += fmt::format(" {}={}", why, n);
+        out += "\n";
+        for (size_t i = 0; i < std::min<size_t>(tried.size(), 30); i++) {
+            auto const& br = *tried[i];
+            out += fmt::format("  {} safe {} endY {:.1f} yvel {:.2f} '{}' clicks{}\n",
+                br.flight ? "F" : "C", br.safe, br.y, br.vy, br.why, clickText(br.flips));
         }
 
         out += "nearby objects (id type dx dy width height):\n";
@@ -626,6 +647,8 @@ namespace {
             planLife = predictPlan(pl, horizon(), s.plan);
             planX = predictXs();
             planY = predictYs();
+            planVy = predictVys();
+            planState = predictStates();
             planY2 = predictYs2();
             planFlips.clear();
             for (int t : s.plan) planFlips += fmt::format(" {}", t);
@@ -699,6 +722,7 @@ namespace {
                 // the real game already proved these clicks die
                 int known = knownDeath(flips, predictXs(), s.held);
                 if (known >= 0 && known < r.got) { r.got = known; r.stopped = false; }
+                if (branches.size() < MAX_BRANCHES) branches.push_back({flips, r.got, r.y, r.vy, r.why, false});
                 q.sims++;
                 showBranch(r.got < horizon() && !r.stopped);
                 int score = pathScore(r.got, r.stopped);
@@ -720,8 +744,8 @@ namespace {
             int last = kept.empty() ? -1 : kept.back();
             int clicks = static_cast<int>(kept.size());
             // same death with the same click history as an earlier path: its alternatives are already queued
-            if (!q.seen.emplace(got, std::lround(r.y / 3.f), std::lround(r.vy * 2.f), r.flags,
-                                last, clicks, std::lround(r.y2 / 3.f)).second) continue;
+            if (!q.seen.emplace(got, std::lround(r.y * 4.f), std::lround(r.vy * 20.f), r.flags,
+                                last, clicks, std::lround(r.y2 * 4.f)).second) continue;
             // several hold lengths for ship, robot, wave, swing
             // how long the press lasts (0 = stays). Hold length matters in ship, robot, wave and swing
             int mode = r.flags >> 2;
@@ -896,9 +920,12 @@ class $modify(BotPlayer, PlayerObject) {
         if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
         if (s.on && pl && pl->m_player1 == this && dt > 0.f) {
+            size_t const k = static_cast<size_t>(std::max(0, s.off));
+            bool const have = k < planX.size() && k < planY.size() && k < planVy.size() && k < planState.size();
             hist.push_back({getPositionX(), getPositionY(), static_cast<double>(m_yVelocity),
-                static_cast<bool>(m_isOnGround), static_cast<bool>(m_isUpsideDown), jumpinput::holding(this)});
-            if (hist.size() > 60) hist.pop_front();
+                static_cast<bool>(m_isOnGround), static_cast<bool>(m_isUpsideDown), jumpinput::holding(this),
+                s.off, have ? planX[k] : 0.f, have ? planY[k] : 0.f, have ? planVy[k] : 0.f, have ? planState[k] : -1});
+            if (hist.size() > 120) hist.pop_front();
         }
         // remember where both players really went, to compare on death
         if (s.on && pl && dt > 0.f) {
@@ -961,6 +988,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         planX.clear(); // the last life's prediction no longer applies
         planY.clear();
         planY2.clear();
+        planVy.clear();
+        planState.clear();
         realY.clear();
         realY2.clear();
         planFlips.clear();
