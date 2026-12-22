@@ -143,6 +143,11 @@ class $modify(BrutePlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        if (on) { // crash guard, see bot.cpp
+            for (auto p : {m_player1, m_player2}) {
+                if (p) p->m_pendingCheckpoint = nullptr;
+            }
+        }
         PlayLayer::resetLevel();
         if (!on) return;
         dead = false;
