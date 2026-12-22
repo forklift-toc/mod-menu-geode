@@ -1,4 +1,3 @@
-# ===== REPLACE THIS FILE IN REPO: .github/workflows/build.yml =====
 name: Build Geode Mod
 
 on:
