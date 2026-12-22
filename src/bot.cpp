@@ -256,11 +256,11 @@ namespace {
     std::vector<Fail> fails;  // click histories that really killed the player
 
     // would these clicks repeat a death? Compares everything before the death spot
-    bool repeats(std::vector<Click> const& plan, Fail const& f, float tol) {
+    bool repeats(std::vector<Click> const& plan, Fail const& f) {
         size_t n = 0;
         for (auto const& c : plan) {
             if (c.x >= f.x) continue;
-            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > tol) return false;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.x - f.clicks[n].x) > 0.5f) return false;
             n++;
         }
         return n == f.clicks.size();
@@ -268,9 +268,7 @@ namespace {
 
     // tick where a predicted path would walk into a remembered death (-1 = none)
     int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
-        if (xs.size() < 2) return -1;
-        // under half a step of travel, so neighbouring ticks never count as the same click
-        float const tol = 0.4f * (xs.back() - xs.front()) / (xs.size() - 1);
+        if (xs.empty()) return -1;
         int hit = -1;
         for (auto const& f : fails) {
             if (f.x <= xs.front() || f.x > xs.back()) continue;
@@ -280,7 +278,7 @@ namespace {
                 down = !down;
                 if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({xs[t], down});
             }
-            if (!repeats(plan, f, tol)) continue;
+            if (!repeats(plan, f)) continue;
             int i = static_cast<int>(std::lower_bound(xs.begin(), xs.end(), f.x) - xs.begin());
             if (hit < 0 || i < hit) hit = i;
         }
@@ -352,6 +350,34 @@ namespace {
         q.push(ROOT + 2, straight());
     }
 
+    // [DUAL] both players are one state: searched together, further ahead
+    bool dualNow() {
+        auto pl = PlayLayer::get();
+        return pl && pl->m_gameState.m_isDualMode && pl->m_player2;
+    }
+    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
+    int lookAhead() { return dualNow() ? HORIZON * stepsPer240() : HORIZON; } // always 1 second in duals
+    constexpr int DUAL_WIDTH = 96;
+
+    // keep a spread over BOTH heights: widen the grid until few enough paths are left
+    std::vector<Cand> spreadDual(std::vector<Cand>& all, size_t width) {
+        for (float cell = 1.f;; cell *= 1.3f) {
+            std::map<std::tuple<long, long, long, long, bool>, size_t> cells;
+            std::vector<size_t> keep;
+            for (size_t i = 0; i < all.size(); i++) {
+                auto const& c = all[i];
+                auto [it, isNew] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.two.x / cell),
+                    std::lround(c.vy), std::lround(c.two.y), c.held}, keep.size());
+                if (isNew) keep.push_back(i);
+                else if (c.flips.size() < all[keep[it->second]].flips.size()) keep[it->second] = i;
+            }
+            if (keep.size() > width && cell < 200.f) continue;
+            std::vector<Cand> out;
+            for (size_t i : keep) out.push_back(std::move(all[i]));
+            return out;
+        }
+    }
+
     void flyReset(int seg, int width) {
         q.seg = seg;
         q.width = width;
@@ -384,7 +410,23 @@ namespace {
 
     // simulates one new piece
     void flyStep(PlayLayer* pl) {
+        bool const dual = dualNow();
+        int const k = stepsPer240(), far = lookAhead();
         if (q.at >= q.beam.size()) { // layer finished
+            if (q.next.empty() && dual) {
+                if (q.seg <= k) return flyEnd(false);
+                q.fineUntil = std::max(q.fineUntil, q.tick + 24 * k);
+                q.seg = std::max(k, q.seg / 2);
+                q.width = std::min(q.width * 2, DUAL_WIDTH * 4);
+                int const back = q.tick - 120 * k; // half a second
+                while (!q.past.empty() && q.tick > std::max(0, back)) {
+                    q.tick = q.past.back().first;
+                    q.beam = std::move(q.past.back().second);
+                    q.past.pop_back();
+                }
+                q.at = 0;
+                return;
+            }
             if (q.next.empty()) {
                 // [FP] already half a second safe: take it and look again later
                 if (q.longLife >= COMMIT) {
@@ -406,6 +448,16 @@ namespace {
                 return;
             }
             // one path per height and speed, then an even spread from lowest to highest
+            if (dual) {
+                auto kept = spreadDual(q.next, q.width);
+                q.past.emplace_back(q.tick, std::move(q.beam));
+                q.beam = std::move(kept);
+                q.next.clear();
+                q.at = 0;
+                q.tick = std::min(q.tick + q.seg, far);
+                if (q.tick >= far) return flyEnd(true);
+                if (q.tick >= q.fineUntil) { q.seg = 4 * k; q.width = DUAL_WIDTH; }
+            } else {
             std::map<std::tuple<long, long, long, long>, size_t> cells;
             std::vector<Cand> uniq;
             for (auto& c : q.next) {
@@ -426,11 +478,12 @@ namespace {
             q.tick = std::min(q.tick + q.seg, HORIZON);
             if (q.tick >= HORIZON) return flyEnd(true);
             if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 24; } // [FIX5] past it
+            }
         }
         auto const& from = q.beam[q.at];
         bool hold = q.choice == 1;
         Cand c{from.flips, hold, 0.f, 0.f, {0.f, 0.f}};
-        int start = q.tick, end = std::min(start + q.seg, HORIZON);
+        int start = q.tick, end = std::min(start + q.seg, far);
         if (hold != from.held) c.flips.push_back(start);
         bool stopped = false;
         path.clear();
@@ -455,7 +508,10 @@ namespace {
         // keep the rest of the old plan if it is still safe
         for (size_t i = s.pos; i < s.plan.size(); i++) q.best.push_back(std::max(0, s.plan[i] - s.off));
         int flags = 0;
-        q.life = predictPlan(pl, HORIZON, q.best, nullptr, nullptr, &flags, &q.blind);
+        q.life = predictPlan(pl, lookAhead(), q.best, nullptr, nullptr, &flags, &q.blind);
+        bool const whole = q.life >= lookAhead();
+        q.life = std::min(q.life, HORIZON);
+        if (dualNow() && !whole && !q.blind) q.life = std::min(q.life, HORIZON - 1);
         q.score = pathScore(q.life, q.blind);
         // [CHANGED] same grounded bonus for the old plan
         if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
@@ -470,6 +526,11 @@ namespace {
         auto flies = [](PlayerObject* o) { return o->m_isShip || o->m_isBird || o->m_isDart || o->m_isSwing; };
         q.fly = flies(p) || (pl->m_gameState.m_isDualMode && pl->m_player2 && flies(pl->m_player2));
         if (q.fly) { q.triedFly = true; flyReset(12, 24); }
+        if (dualNow()) { // [DUAL] any game mode
+            q.fly = q.triedFly = true;
+            q.budget = deepOn() ? 20000.0 : 8000.0; // the level waits while this runs
+            flyReset(4 * stepsPer240(), DUAL_WIDTH);
+        }
     }
 
     // [LOG] what the simulation expected from the chosen plan
