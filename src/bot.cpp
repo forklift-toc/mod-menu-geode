@@ -521,7 +521,7 @@ namespace {
             // [CHANGED] several hold lengths for ship, robot, wave, swing
             // how long the press lasts (0 = stays). Hold length matters in ship, robot, wave and swing
             int mode = r.flags >> 2;
-            bool analog = mode == 1 || mode == 4 || mode == 5 || mode == 7;
+            bool analog = mode == 1 || mode == 4 || mode == 5 || mode == 7 || !r.rings.empty(); // [FIX2] dash length
             static std::vector<int> const longModes = {4, 12, 24, 0}, shortModes = {4, 0};
             auto const& lengths = analog ? longModes : shortModes;
             // [CHANGED] try clicking on each orb this path passed through, before anything else
@@ -533,6 +533,9 @@ namespace {
                     if (down) next.push_back(rt - 1); // let go first
                     next.push_back(rt + late);
                     next.push_back(rt + late + 4);
+                    auto kept_down = next; // [FIX2] dash orbs: also try staying held
+                    kept_down.pop_back();
+                    q.push(got * 2 + 199 - late - clicks * 4, std::move(kept_down));
                     q.push(got * 2 + 200 - late - clicks * 4, std::move(next));
                 }
             }
