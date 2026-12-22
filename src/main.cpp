@@ -1,7 +1,3 @@
-// ===== REPLACE THIS FILE IN REPO: src/main.cpp =====
-
-// ===== FILE: src/main.cpp =====
-// Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -147,23 +143,23 @@ static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
 static char const* g_stopWhy = "";
-// [CHANGED] ticks at which the simulated player first touched each orb
+// ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
-// [CHANGED] first tick at which the path flew past a portal it should take (-1 = none)
+// first tick at which the path flew past a portal it should take (-1 = none)
 static int g_missTick = -1;
 int predictMissed() { return g_missTick; }
-// [CHANGED] per tick: where the player was, and whether a press could do anything there
+// per tick: where the player was, and whether a press could do anything there
 static std::vector<float> g_xs;
-static std::vector<float> g_ys; // [LOG]
+static std::vector<float> g_ys;
 std::vector<float> const& predictYs() { return g_ys; }
-static std::vector<float> g_ys2; // [DUAL] player 2 heights of the last prediction
+static std::vector<float> g_ys2; // player 2 heights of the last prediction
 std::vector<float> const& predictYs2() { return g_ys2; }
 static std::vector<char> g_live;
 static bool g_onRing = false;
-static int g_ringClickTick = -1; // [DOUBLE] tick on which a click last fired an orb
+static int g_ringClickTick = -1; // tick on which a click last fired an orb
 std::vector<float> const& predictXs() { return g_xs; }
 std::vector<char> const& predictLive() { return g_live; }
 static GameObject* g_missObj = nullptr;
@@ -1348,16 +1344,16 @@ class $modify(TrajectoryPlayer, PlayerObject) {
     }
 };
 
-// [PORTAL] floor and ceiling a mode portal creates (0 height = none)
+// floor and ceiling a mode portal creates (0 height = none)
 static float g_corrFloor = 0.f, g_corrHeight = 0.f;
-static int g_srcMode = 0; // [CEIL] mode portal id matching the real player
+static int g_srcMode = 0; // mode portal id matching the real player
 
 static void keepInCorridor(PlayerObject* p) {
     if (g_corrHeight <= 0.f) return;
     float half = p->m_vehicleSize < 1.f ? 9.f : 15.f;
     float y = p->getPositionY();
     float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
-    // [CEIL] far outside in one tick means the limits are wrong: drop them
+    // far outside in one tick means the limits are wrong: drop them
     if (y > high + 20.f || y < low - 20.f) { g_corrHeight = 0.f; return; }
     if (y >= low && y <= high) return;
     bool bottom = y < low;
@@ -1381,9 +1377,9 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleRobotMode(id == 745, true);
     p->toggleSpiderMode(id == 1331, true);
     p->toggleSwingMode(id == 1933, true);
-    // [PORTAL] ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
+    // ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
     g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
-    // [CEIL] already this mode for real: the game's own limits are right
+    // already this mode for real: the game's own limits are right
     if (id == g_srcMode) g_corrHeight = 0.f;
     float bottom = portal->getPositionY() - g_corrHeight / 2.f;
     g_corrFloor = std::max(90.f, std::floor(bottom / 30.f) * 30.f);
@@ -1402,7 +1398,7 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         case 203: p->m_playerSpeed = 1.3f; break;
         case 1334: p->m_playerSpeed = 1.6f; break;
         case 45: case 46: break; // mirror: no effect on physics
-        // [CHANGED] classic teleport: move to the height of the linked exit
+        // classic teleport: move to the height of the linked exit
         case 747:
             if (auto out = static_cast<TeleportPortalObject*>(portal)->m_orangePortal) {
                 p->setPosition({p->getPositionX(), out->getPositionY()});
@@ -1416,7 +1412,7 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
     }
 }
 
-// [CHANGED] moving platform contact. All heights are "gravity up" (negate y when flipped).
+// moving platform contact. All heights are "gravity up" (negate y when flipped).
 // 0 = no contact, 1 = land on it, 2 = crash into its side or underside
 static int platformContact(float foot, float head, float top, float bottom, bool xOverlap, double fall) {
     if (!xOverlap || foot > top || head < bottom) return 0;
@@ -1437,7 +1433,7 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     return false;
 }
 
-// [FIX2] ask the game's own orb/pad code to move the hidden player.
+// ask the game's own orb/pad code to move the hidden player.
 // Returns false if nothing changed, so the path stays "unknown" there.
 static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObject* obj, bool ring) {
     if (!Mod::get()->getSettingValue<bool>("native-orbs") || teleports(obj->m_objectID)) return false;
@@ -1452,21 +1448,21 @@ static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObjec
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
-            g_onRing = true; // [CHANGED]
-            // [CHANGED] remember where orbs are, clicked or not
+            g_onRing = true;
+            // remember where orbs are, clicked or not
             if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
-            // [DOUBLE] orbs touched on the same tick share one click
+            // orbs touched on the same tick share one click
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             if (g_used.count(object)) return;
             if (shared) player->m_stateRingJump = true;
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
-            if (id == 1594 || id == 3027) { // [FIX2] dash orbs are no longer refused
+            if (id == 1594 || id == 3027) { // dash orbs are no longer refused
                 g_stopWhy = "special orb"; g_fakeStop = true; return;
             }
             if (!g_used.insert(object).second) return;
-            bool dash = id == 1704 || id == 1751; // [FIX2] a speed copy can't dash
+            bool dash = id == 1704 || id == 1751; // a speed copy can't dash
             if (nativeBoost(this, player, object, true) || (!dash && applyBoost(player, object))) {
                 player->m_stateRingJump = false; // click used up
                 g_ringClickTick = g_simTick;
@@ -1549,7 +1545,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
-            if (ghosted(player, obj)) continue; // [CHANGED]
+            if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
@@ -1653,9 +1649,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int state[2] = {-1, -1};
         int age = 0;
         std::vector<GameObject*> duals; // dual portals in this level
-        std::vector<GameObject*> portals; // [CHANGED] mode, gravity and size portals
+        std::vector<GameObject*> portals; // mode, gravity and size portals
         bool dualsFound = false;
-        int scanned = 0; // [CHANGED] how far the level read has got
+        int scanned = 0; // how far the level read has got
         Ref<CCDrawNode> boxes;
         std::deque<TrailBox> trail;   // finite trail: one box per frame
         // Infinite Trail: boxes are drawn once into their own node and never
@@ -1718,7 +1714,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         m_fields->left = 0;
     }
 
-    // [CHANGED] read the whole level for portals, a chunk at a time
+    // read the whole level for portals, a chunk at a time
     void scanLevel(int chunk) {
         if (m_fields->dualsFound || !m_objects) return;
         static std::set<int> const wantedIds = {10, 11, 12, 13, 47, 99, 101, 111, 200, 201, 202, 203,
@@ -1762,9 +1758,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_used.clear();
         g_ringClickTick = -1;
         g_stopWhy = "";
-        g_corrHeight = 0.f; // [PORTAL]
+        g_corrHeight = 0.f;
         g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
-            : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12; // [CEIL]
+            : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12;
         this->scanLevel(1 << 30); // finish the read if it is still going
         g_simulating = true;
 
@@ -1866,7 +1862,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (g_fakeStop) break;
             this->checkCollisions(fake, step, false);
-            keepInCorridor(fake); // [PORTAL]
+            keepInCorridor(fake);
             m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
         }
@@ -1937,7 +1933,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
         PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
 
-        // [BUG5] keep the Infinite Trail from growing forever
+        // keep the Infinite Trail from growing forever
         if (m_fields->trailCount >= 6000) this->clearTrailNode();
 
         // Infinite Trail lives in its own node, the finite one in the deque
@@ -2067,7 +2063,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_ys.clear();
         g_live.clear();
         g_predicting = true;
-        // [CHANGED] portals ahead that would change the player's current state
+        // portals ahead that would change the player's current state
         g_missTick = -1;
         std::vector<GameObject*> want;
         {
@@ -2113,7 +2109,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
-            keepInCorridor(fake); // [PORTAL]
+            keepInCorridor(fake);
             // a passed-by-position trigger changes the level: unknown from here
             for (auto t : bot::triggers()) {
                 auto e = static_cast<EffectGameObject*>(t);
@@ -2124,7 +2120,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     g_fakeStop = true;
                 }
             }
-            // [CHANGED] dual portal blind spot fixed
+            // dual portal blind spot fixed
             // a dual portal ahead: player 2 is not simulated, so nothing past it is known
             auto body = fake->getObjectRect();
             for (auto portal : m_fields->duals) {
@@ -2184,12 +2180,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     } else g_fakeDead = true;
                 }
             }
-            // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
-            // [CHANGED] only a cube in open air ignores a press
+            // no longer stops at triggers: keep looking, so portals past them are seen
+            // only a cube in open air ignores a press
             bool cube = !(fake->m_isShip || fake->m_isBird || fake->m_isBall || fake->m_isDart
                 || fake->m_isRobot || fake->m_isSpider || fake->m_isSwing);
             g_live.push_back(!cube || fake->m_isOnGround || g_onRing);
-            // [CHANGED] flew past a wanted portal? (taking a twin stacked beside it counts)
+            // flew past a wanted portal? (taking a twin stacked beside it counts)
             if (g_missTick < 0) {
                 auto rect = fake->getObjectRect();
                 float back = dir > 0.f ? rect.getMinX() : -rect.getMaxX();
@@ -2209,7 +2205,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (path) path->push_back(fake->getPosition());
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
-        // [CHANGED] report the game mode to the search
+        // report the game mode to the search
         int mode = fake->m_isShip ? 1 : fake->m_isBird ? 2 : fake->m_isBall ? 3 : fake->m_isDart ? 4
             : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
         if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0) | (mode << 2);
@@ -2224,9 +2220,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        this->scanLevel(1500); // [CHANGED]
+        this->scanLevel(1500);
         this->drawHitboxes();
-        // [BUG3] no preview while the bot runs: they share the hidden player
+        // no preview while the bot runs: they share the hidden player
         if (!g_trajOn || bot::isOn() || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
                 this->clearLines();
@@ -2370,7 +2366,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
     g_other = CCPoint(0.f, 0.f);
     g_ys2.clear();
-    // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
+    // dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
         auto xs = g_xs;
@@ -2396,7 +2392,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
             life = life2;
             stop = stop2;
-            // [DUAL] y and vy stay player 1's: player 2's are in predictOther()
+            // y and vy stay player 1's: player 2's are in predictOther()
             if (flags) *flags = flags2;
         }
     }
