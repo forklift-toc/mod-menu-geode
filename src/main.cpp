@@ -1,3 +1,5 @@
+// ===== FILE: src/main.cpp =====
+// Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1843,6 +1845,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         constexpr int MOVER_LOOK = 96;            // how far ahead (in ticks) movers are extrapolated
         this->trajStart(m_player1, held);
         g_simulating = true;
+        // [CHANGED] trigger position found once per path
+        // nearest level-changing trigger ahead, found once per path
+        float triggerX = 1e9f;
+        for (auto t : bot::triggers()) {
+            float tx = t->getPositionX();
+            if (tx > startX) triggerX = std::min(triggerX, tx);
+        }
         size_t pos = 0;
         int i = 0;
         for (; i < ticks; i++) {
@@ -1856,6 +1865,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
+            // [CHANGED] dual portal blind spot fixed
+            // a dual portal ahead: player 2 is not simulated, so nothing past it is known
+            auto body = fake->getObjectRect();
+            for (auto portal : m_fields->duals) {
+                if (portal->getPositionX() > startX && body.intersectsRect(portal->getObjectRect())) {
+                    g_stopWhy = "dual portal";
+                    g_fakeStop = true;
+                }
+            }
             if (path && i % 6 == 0) path->push_back(fake->getPosition());
             // moving objects: check where they are now and where they will be, going by how
             // fast they have been moving (the game only collides with them where they are now)
@@ -1875,13 +1893,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             // a trigger that changes the level lies ahead: nothing past it can be trusted
             if (!g_fakeDead && !g_fakeStop) {
-                for (auto t : bot::triggers()) {
-                    float tx = t->getPositionX();
-                    if (tx > startX && fake->getPositionX() >= tx - 1.f) {
-                        g_stopWhy = "trigger ahead";
-                        g_fakeStop = true;
-                        break;
-                    }
+                // [CHANGED] cheaper trigger check
+                if (fake->getPositionX() >= triggerX - 1.f) {
+                    g_stopWhy = "trigger ahead";
+                    g_fakeStop = true;
                 }
             }
             if (g_fakeDead || g_fakeStop) break;
@@ -1889,7 +1904,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (path) path->push_back(fake->getPosition());
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
-        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0);
+        // [CHANGED] report the game mode to the search
+        int mode = fake->m_isShip ? 1 : fake->m_isBird ? 2 : fake->m_isBall ? 3 : fake->m_isDart ? 4
+            : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
+        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0) | (mode << 2);
         g_simulating = false;
         // only count the ticks that were really checked
         int life = g_fakeDead || g_fakeStop ? i : ticks;
