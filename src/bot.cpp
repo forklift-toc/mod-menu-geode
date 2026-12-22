@@ -19,6 +19,9 @@ using namespace geode::prelude;
 
 // [CHANGED] defined in main.cpp: orb touches of the last prediction
 std::vector<int> const& predictRings();
+int predictMissed(); // [CHANGED]
+GameObject* predictMissedPortal();
+void predictIgnore(GameObject* portal);
 
 // Path bot. Follows one path and only tries a new click when that path dies.
 
@@ -200,7 +203,7 @@ namespace {
         std::vector<int> flips;
         bool operator<(Node const& o) const { return rank != o.rank ? rank < o.rank : order < o.order; }
     };
-    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; }; // [CHANGED]
+    struct Result { int got, flags; float y, vy; bool stopped; std::vector<int> rings; int miss; GameObject* portal; }; // [CHANGED]
     constexpr int ROOT = 1000000;
 
     struct Search {
@@ -213,6 +216,8 @@ namespace {
         // deaths already explored: where and how it died, plus the click history it had
         std::set<std::tuple<int, int, int, int, int, int>> seen;
         std::vector<int> best;
+        bool missed = false; // [CHANGED] best path survives but skips a portal
+        GameObject* skipped = nullptr;
         bool blind = false; // the best path ends in something we can't simulate
         int score = -1;     // pathScore of the best path
         int life = 0, sims = 0, gap = 4, back = 72, limit = 600;
@@ -244,6 +249,8 @@ namespace {
         q.score = pathScore(q.life, q.blind);
         // [CHANGED] same grounded bonus for the old plan
         if (q.life >= HORIZON && !q.blind && (flags >> 2 == 0 || flags >> 2 == 5) && (flags & 2)) q.score++;
+        int miss = predictMissed();
+        if (miss >= 0) { q.score = std::min(miss, q.life) + q.life / 8; q.missed = q.life >= HORIZON; q.skipped = predictMissedPortal(); }
         q.sims = 1;
         clearSwarm(pl);
         pushRoots();
@@ -251,6 +258,8 @@ namespace {
 
     void finish() {
         q.active = false;
+        // [CHANGED] gave up on a portal: don't spend the search on it again
+        if (q.missed && q.skipped) predictIgnore(q.skipped);
         if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         s.plan = q.best;
         s.life = q.life;
@@ -263,6 +272,8 @@ namespace {
     // [CHANGED] stop at once for a grounded or flying safe path. A cube or robot
     // path ending mid-air gets up to 30 branches to find a better one
     bool enough() {
+        // [CHANGED] portal out of reach or optional: don't search forever
+        if (q.missed && q.sims >= 200) return true;
         if (!goodEnough(q.score)) return false;
         if (q.score != 3 * HORIZON) return true;
         auto p = PlayLayer::get()->m_player1;
@@ -295,22 +306,27 @@ namespace {
             // [CHANGED] never simulate the same path twice
             auto hit = q.cache.find(flips);
             if (hit == q.cache.end()) {
-                Result r{0, 0, 0.f, 0.f, false, {}};
+                Result r{0, 0, 0.f, 0.f, false, {}, -1, nullptr};
                 path.clear();
                 r.got = predictPlan(pl, HORIZON, flips, &r.y, &r.vy, &r.flags, &r.stopped);
                 r.rings = predictRings();
+                r.miss = predictMissed();
+                r.portal = predictMissedPortal();
                 q.sims++;
                 showBranch(r.got < HORIZON && !r.stopped);
                 int score = pathScore(r.got, r.stopped);
                 // [CHANGED] cube and robot: a safe path that ends on the ground beats one still in the air
                 int m = r.flags >> 2;
                 if (r.got >= HORIZON && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
-                if (score > q.score) { q.score = score; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
+                // [CHANGED] skipping a portal ranks just above dying where it was skipped
+                if (r.miss >= 0) score = std::min(r.miss, r.got) + r.got / 8;
+                if (score > q.score) { q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
             Result const r = hit->second;
-            int const got = r.got;
-            if (got >= HORIZON || r.stopped) continue;
+            // [CHANGED] a skipped portal is treated like a death there, so it tries jumping in
+            int const got = r.miss >= 0 ? std::min(r.miss, r.got) : r.got;
+            if (r.miss < 0 && (got >= HORIZON || r.stopped)) continue;
 
             std::vector<int> kept;
             for (int t : flips) if (t < got) kept.push_back(t);
