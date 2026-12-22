@@ -26,12 +26,20 @@ namespace {
     bool held = false;
     std::vector<Segment> stack;
 
+    bool holdingJump(PlayerObject* p) {
+        auto it = p->m_holdingButtons.find(static_cast<int>(PlayerButton::Jump));
+        return it != p->m_holdingButtons.end() && it->second;
+    }
+
     void setHold(PlayLayer* pl, bool want) {
         held = want;
-        for (auto p : {pl->m_player1, pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr}) {
-            if (!p) continue;
-            if (want) p->pushButton(PlayerButton::Jump);
-            else p->releaseButton(PlayerButton::Jump);
+        // player 1 goes through the game's own input handler, like a real click
+        pl->handleButton(want, static_cast<int>(PlayerButton::Jump), true);
+        // dual mode: make sure player 2 ends up the same, however the game routed it
+        auto p2 = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
+        if (p2 && holdingJump(p2) != want) {
+            if (want) p2->pushButton(PlayerButton::Jump);
+            else p2->releaseButton(PlayerButton::Jump);
         }
     }
 
