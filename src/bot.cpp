@@ -916,7 +916,7 @@ class $modify(BotPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) stepDt = dt;
-        if (s.on && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
+        if (s.on && pl && pl->m_isPracticeMode && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
         if (s.on && pl && pl->m_player1 == this && dt > 0.f) {
             size_t const k = static_cast<size_t>(std::max(0, s.off));
@@ -1034,6 +1034,13 @@ class $modify(BotPlayLayer, PlayLayer) {
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& label = m_fields->label;
+        // left practice mode: stop the bot, like trial and error does
+        if (s.on && !m_isPracticeMode) {
+            s.on = false;
+            q.active = false;
+            forgetMovers();
+            jumpinput::setHold(this, false);
+        }
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
         int const replan = REPLAN * stepsPer240();
