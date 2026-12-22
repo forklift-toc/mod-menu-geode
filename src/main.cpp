@@ -150,6 +150,13 @@ static int g_simTick = 0;
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
+// [CHANGED] first tick at which the path flew past a portal it should take (-1 = none)
+static int g_missTick = -1;
+int predictMissed() { return g_missTick; }
+static GameObject* g_missObj = nullptr;
+static std::set<GameObject*> g_ignored; // portals the bot gave up on this attempt
+GameObject* predictMissedPortal() { return g_missTick < 0 ? nullptr : g_missObj; }
+void predictIgnore(GameObject* portal) { g_ignored.insert(portal); }
 std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
 
@@ -1268,7 +1275,16 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         case 203: p->m_playerSpeed = 1.3f; break;
         case 1334: p->m_playerSpeed = 1.6f; break;
         case 45: case 46: break; // mirror: no effect on physics
-        case 747: case 749: case 2902: g_stopWhy = "teleport"; g_fakeStop = true; break;
+        // [CHANGED] classic teleport: move to the height of the linked exit
+        case 747:
+            if (auto out = static_cast<TeleportPortalObject*>(portal)->m_orangePortal) {
+                p->setPosition({p->getPositionX(), out->getPositionY()});
+                p->m_position.y = out->getPositionY();
+                p->m_isOnGround = false;
+            } else { g_stopWhy = "teleport"; g_fakeStop = true; }
+            break;
+        case 749: break; // exit portal: does nothing by itself
+        case 2902: g_stopWhy = "teleport"; g_fakeStop = true; break;
         default: switchFake(p, portal);
     }
 }
@@ -1485,7 +1501,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int state[2] = {-1, -1};
         int age = 0;
         std::vector<GameObject*> duals; // dual portals in this level
+        std::vector<GameObject*> portals; // [CHANGED] mode, gravity and size portals
         bool dualsFound = false;
+        int scanned = 0; // [CHANGED] how far the level read has got
         Ref<CCDrawNode> boxes;
         std::deque<TrailBox> trail;   // finite trail: one box per frame
         // Infinite Trail: boxes are drawn once into their own node and never
@@ -1520,6 +1538,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        g_ignored.clear();
         m_fields->trail.clear();
         m_fields->nearby.clear();
         m_fields->nearbyAge = 0;
@@ -1545,6 +1564,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (m_fields->info) m_fields->info->setString("");
         m_fields->dirty = 15;
         m_fields->left = 0;
+    }
+
+    // [CHANGED] read the whole level for portals, a chunk at a time
+    void scanLevel(int chunk) {
+        if (m_fields->dualsFound || !m_objects) return;
+        static std::set<int> const wantedIds = {10, 11, 12, 13, 47, 99, 101, 111, 200, 201, 202, 203,
+            286, 287, 660, 745, 747, 1331, 1334, 1933, 2902};
+        int total = static_cast<int>(m_objects->count());
+        for (; m_fields->scanned < total && chunk > 0; m_fields->scanned++, chunk--) {
+            auto obj = static_cast<GameObject*>(m_objects->objectAtIndex(m_fields->scanned));
+            if (!obj) continue;
+            if (obj->m_objectID == 286 || obj->m_objectID == 287) m_fields->duals.push_back(obj);
+            if (wantedIds.count(obj->m_objectID)) m_fields->portals.push_back(obj);
+        }
+        m_fields->dualsFound = m_fields->scanned >= total;
     }
 
     bool trajReady() {
@@ -1575,13 +1609,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeHold = hold;
         g_used.clear();
         g_stopWhy = "";
-        if (!m_fields->dualsFound && m_objects) {
-            m_fields->dualsFound = true;
-            for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
-                if (obj && (obj->m_objectID == 286 || obj->m_objectID == 287))
-                    m_fields->duals.push_back(obj);
-            }
-        }
+        this->scanLevel(1 << 30); // finish the read if it is still going
         g_simulating = true;
 
         src->saveToCheckpoint(cp);
@@ -1861,22 +1889,43 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     // run the hidden player, flipping jump at these ticks; returns ticks survived
-    int predict(int ticks, std::vector<int> const& flips, float* y, float* vy,
-                int* flags, bool* stopped) {
+    int predict(PlayerObject* src, bool draw, int ticks, std::vector<int> const& flips,
+                float* y, float* vy, int* flags, bool* stopped) {
         if (stopped) *stopped = false;
         if (!this->trajReady()) return 0;
         auto fake = m_fields->fake.data();
-        auto path = bot::trace();
-        bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-        float startX = m_player1->getPositionX();
+        auto path = draw ? bot::trace() : nullptr;
+        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        float startX = src->getPositionX();
         float secPerTick = g_realDt / 60.f;       // 0.25 = one 240 Hz tick
         constexpr int MOVER_LOOK = 96;            // how far ahead (in ticks) movers are extrapolated
-        this->trajStart(m_player1, held);
+        this->trajStart(src, held);
         g_simulating = true;
         size_t pos = 0;
         g_ringsMet.clear();
         g_ringTicks.clear();
         g_predicting = true;
+        // [CHANGED] portals ahead that would change the player's current state
+        g_missTick = -1;
+        std::vector<GameObject*> want;
+        {
+            auto p = src;
+            int mode = p->m_isShip ? 13 : p->m_isBall ? 47 : p->m_isBird ? 111 : p->m_isDart ? 660
+                : p->m_isRobot ? 745 : p->m_isSpider ? 1331 : p->m_isSwing ? 1933 : 12;
+            bool mini = p->m_vehicleSize < 1.f;
+            for (auto o : m_fields->portals) {
+                int id = o->m_objectID;
+                bool dual = m_gameState.m_isDualMode;
+                float speed = id == 200 ? 0.7f : id == 201 ? 0.9f : id == 202 ? 1.1f : id == 203 ? 1.3f : id == 1334 ? 1.6f : 0.f;
+                if (g_ignored.count(o) || (id == 286 && dual) || (id == 287 && !dual)
+                    || (speed > 0.f && std::abs(src->m_playerSpeed - speed) < 0.01f)) continue;
+                float dx = o->getPositionX() - startX;
+                if (dx <= 0.f || std::abs(o->getPositionY() - p->getPositionY()) > 600.f) continue;
+                if (id == mode || (id == 10 && !p->m_isUpsideDown) || (id == 11 && p->m_isUpsideDown)
+                    || (id == 101 && mini) || (id == 99 && !mini)) continue;
+                want.push_back(o);
+            }
+        }
         int i = 0;
         for (; i < ticks; i++) {
             while (pos < flips.size() && flips[pos] <= i) {
@@ -1939,6 +1988,19 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (touches(wide, m.obj) || touches(ahead, m.obj)) g_fakeDead = true;
             }
             // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
+            // [CHANGED] flew past a wanted portal? (taking a twin stacked beside it counts)
+            if (g_missTick < 0) {
+                float back = fake->getObjectRect().getMinX();
+                for (auto o : want) {
+                    if (back <= o->getObjectRect().getMaxX()) continue;
+                    bool taken = false;
+                    for (auto u : want) {
+                        if (u->m_objectID == o->m_objectID && g_used.count(u)
+                            && std::abs(u->getPositionX() - o->getPositionX()) < 60.f) taken = true;
+                    }
+                    if (!taken) { g_missTick = i; g_missObj = o; break; }
+                }
+            }
             if (g_fakeDead || g_fakeStop) break;
         }
         g_predicting = false;
@@ -1960,6 +2022,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        this->scanLevel(1500); // [CHANGED]
         this->drawHitboxes();
         if (!g_trajOn || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
@@ -2099,5 +2162,30 @@ class $modify(PathPlayLayer, PlayLayer) {
 
 int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* y, float* vy,
                 int* flags, bool* stopped) {
-    return static_cast<TrajectoryPlayLayer*>(pl)->predict(ticks, flips, y, vy, flags, stopped);
+    auto layer = static_cast<TrajectoryPlayLayer*>(pl);
+    bool stop = false;
+    int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
+    // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
+    if (pl->m_gameState.m_isDualMode && pl->m_player2) {
+        auto rings = g_ringTicks;
+        int miss = g_missTick;
+        auto missObj = g_missObj;
+        float y2 = 0.f, vy2 = 0.f;
+        int flags2 = 0;
+        bool stop2 = false;
+        int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
+        rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
+        g_ringTicks = rings;
+        g_missTick = miss;
+        g_missObj = missObj;
+        if (life2 < life) {
+            life = life2;
+            stop = stop2;
+            if (y) *y = y2;
+            if (vy) *vy = vy2;
+            if (flags) *flags = flags2;
+        }
+    }
+    if (stopped) *stopped = stop;
+    return life;
 }
