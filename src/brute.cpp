@@ -124,7 +124,7 @@ class $modify(BrutePlayer, PlayerObject) {
 class $modify(BrutePlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
-        if (on && !dead && player == m_player1 && player->m_isDead) {
+        if (on && !dead && (player == m_player1 || player == m_player2) && player->m_isDead) {
             dead = true;
             fail(this);
         }
