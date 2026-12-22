@@ -26,6 +26,7 @@ GameObject* predictMissedPortal();
 void predictIgnore(GameObject* portal);
 std::vector<float> const& predictXs();
 std::vector<char> const& predictLive();
+std::vector<float> const& predictYs(); // [LOG]
 
 // Path bot. Follows one path and only tries a new click when that path dies.
 
@@ -466,6 +467,12 @@ namespace {
         if (q.fly) { q.triedFly = true; flyReset(12, 24); }
     }
 
+    // [LOG] what the simulation expected from the chosen plan
+    std::vector<float> planX, planY;
+    int planLife = 0;
+    std::string deathLog;
+    int logged = 0;
+
     void finish() {
         q.active = false;
         // [CHANGED] only give up on a portal once it is too close to reach. Farther
@@ -478,6 +485,12 @@ namespace {
         s.sims = q.sims + q.flySims; // [FIX]
         s.off = 0;
         s.pos = 0;
+        // [LOG] run the chosen plan once more and keep its positions
+        if (auto pl = PlayLayer::get()) {
+            planLife = predictPlan(pl, HORIZON, s.plan);
+            planX = predictXs();
+            planY = predictYs();
+        }
     }
 
     // [CHANGED] stop at once for a grounded or flying safe path. A cube or robot
@@ -722,6 +735,19 @@ class $modify(BotPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, obj);
         if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
+        // [LOG] compare the real death with what was predicted
+        if (player == m_player1 && logged < 40 && !planX.empty() && m_objects) {
+            float y = player->getPositionY();
+            size_t i = std::lower_bound(planX.begin(), planX.end(), x) - planX.begin();
+            i = std::min(i, planY.size() - 1);
+            deathLog += fmt::format("death x {:.2f} y {:.2f} | sim y {:.2f} at tick {} | sim safe {} | mode{}{}{} speed {}",
+                x, y, planY[i], i, planLife, player->m_isDart ? " wave" : player->m_isShip ? " ship" : " other",
+                player->m_vehicleSize < 1.f ? " mini" : "", player->m_isUpsideDown ? " flipped" : "", player->m_playerSpeed);
+            if (obj) deathLog += fmt::format(" | killer id {} dx {:.1f} dy {:.1f} rot {:.0f} scale {:.2f}",
+                obj->m_objectID, obj->getPositionX() - x, obj->getPositionY() - y, obj->getRotation(), obj->getScale());
+            deathLog += "\n";
+            logged++;
+        }
         if (fails.size() >= 300) fails.erase(fails.begin());
         fails.push_back({done, x});
         if (x > spot + 30.f) { spot = x; same = 0; }
@@ -762,6 +788,14 @@ class $modify(BotPlayLayer, PlayLayer) {
         forgetMovers();
         tracks.clear();
         mine.clear();
+        if (!deathLog.empty()) { // [LOG]
+            utils::clipboard::write(deathLog);
+            Notification::create("Bot death log copied", NotificationIcon::Success, 2.f)->show();
+            deathLog.clear();
+            logged = 0;
+        }
+        planX.clear();
+        planY.clear();
         PlayLayer::onQuit();
     }
 
