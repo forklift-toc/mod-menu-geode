@@ -1,6 +1,6 @@
 // ===== FILE: src/bot.cpp =====
 // REPLACE your whole src/bot.cpp with this.
-// Search "[FIX]" to see the new edits ("[CHANGED]" marks are older ones).
+// Search "[FP]" to see the frame perfect and overthinking edits.
 #include "bot.hpp"
 #include "brute.hpp"
 #include <Geode/ui/Notification.hpp>
@@ -33,6 +33,10 @@ namespace {
     constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
     constexpr int REPLAN = 48;    // ticks between checks
     constexpr int BLIND_SIMS = 64; // when the best path ends in something unknown, more searching rarely helps
+
+    constexpr int FINE = 20;      // [FP] try every tick this close to a death
+    constexpr int COMMIT = 120;   // [FP] flight: safe this long is enough to move
+    constexpr int STALL = 80;     // [FP] sims without progress before moving on
 
     // How good a path is. Safe the whole way beats "safe until something unknown",
     // which beats a known death; inside each group later is better.
@@ -321,6 +325,9 @@ namespace {
         bool triedFly = false; // [FIX3]
         int life = 0, sims = 0, flySims = 0, gap = 4, back = 72, limit = 600; // [FIX] flySims
         double spent = 0.0, budget = 500.0; // milliseconds
+        int lastGain = 0;        // [FP] q.sims at the last improvement
+        bool commit = false;     // [FP] flight path is good enough
+        bool longStopped = false; // [FP] longest attempt ended in something unknown
     } q;
 
     std::vector<int> straight() { // no new input: just let go
@@ -355,12 +362,12 @@ namespace {
             q.best = q.beam[q.beam.size() / 2].flips;
             q.life = HORIZON;
             q.score = 3 * HORIZON;
-        } else if (q.longLife > q.score) { // [FIX] never replace a "safe until unknown" path with a death; hand the best attempt to the click search
+        } else if (pathScore(q.longLife, q.longStopped) > q.score) { // [FIX] never replace a "safe until unknown" path with a death; hand the best attempt to the click search
             q.best = q.longest;
             q.life = q.longLife;
-            q.score = q.longLife;
+            q.score = pathScore(q.longLife, q.longStopped);
         } else return;
-        q.blind = false;
+        q.blind = !found && q.longStopped;
         q.missed = false;
         q.push(ROOT + 3, q.best);
     }
@@ -369,6 +376,11 @@ namespace {
     void flyStep(PlayLayer* pl) {
         if (q.at >= q.beam.size()) { // layer finished
             if (q.next.empty()) {
+                // [FP] already half a second safe: take it and look again later
+                if (q.longLife >= COMMIT) {
+                    q.commit = true;
+                    return flyEnd(false);
+                }
                 // [FIX5] stuck: back up a little and go finer, only around this spot
                 if (q.seg == 1) return flyEnd(false);
                 q.fineUntil = std::max(q.fineUntil, q.tick + q.seg + 12);
@@ -419,7 +431,7 @@ namespace {
         if (known >= 0 && known < got) { got = known; stopped = false; }
         q.flySims++; // [FIX] shown on screen only: must not count toward the click search limit
         showBranch(got < end && !stopped);
-        if (got > q.longLife) { q.longLife = got; q.longest = c.flips; }
+        if (got > q.longLife) { q.longLife = got; q.longest = c.flips; q.longStopped = stopped; }
         if (got >= end) q.next.push_back(std::move(c));
         if (++q.choice > 1) { q.choice = 0; q.at++; }
     }
@@ -469,6 +481,9 @@ namespace {
     bool enough() {
         // [CHANGED] portal out of reach or optional: don't search forever
         if (q.missed && q.sims >= 600) return true;
+        // [FP] tight part: nothing better for a while and there is room to replan
+        if (q.commit) return true;
+        if (!q.fly && !q.missed && q.life >= 72 && q.sims - q.lastGain >= STALL) return true;
         if (!goodEnough(q.score)) return false;
         if (q.score != 3 * HORIZON) return true;
         auto p = PlayLayer::get()->m_player1;
@@ -530,7 +545,7 @@ namespace {
                 if (r.got >= HORIZON && !r.stopped && (m == 0 || m == 5) && (r.flags & 2)) score++;
                 // [CHANGED] skipping a portal ranks just above dying where it was skipped
                 if (r.miss >= 0) score = std::min(r.miss, r.got) + r.got / 8;
-                if (score > q.score) { q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
+                if (score > q.score) { if (r.got > q.life + 4) q.lastGain = q.sims; q.score = score; q.missed = r.miss >= 0 && r.got >= HORIZON; q.skipped = r.portal; q.missTick = r.miss; q.life = r.got; q.best = flips; q.blind = r.stopped; bestPath = path; }
                 hit = q.cache.emplace(flips, r).first;
             }
             Result const& r = hit->second; // no copy
@@ -554,10 +569,11 @@ namespace {
             // [CHANGED] try clicking on each orb this path passed through, before anything else
             for (int rt : r.rings) {
                 if (rt <= last + 1 || rt >= got) continue;
-                for (int late : {1, 7}) {
+                for (int late : {-2, 0, 1, 7}) { // [ORB] also press on or just before the touch
                     auto next = kept;
                     bool down = s.held != (clicks % 2 == 1);
-                    if (down) next.push_back(rt - 1); // let go first
+                    if (rt + late <= last + 1) continue; // [ORB]
+                    if (down) next.push_back(rt + late - 1); // let go first
                     next.push_back(rt + late);
                     next.push_back(rt + late + 4);
                     auto kept_down = next; // [FIX2] dash orbs: also try staying held
@@ -569,20 +585,23 @@ namespace {
             // each more path dying around here lowers the priority of its children,
             // so the search goes back and tries changing an earlier click
             int const crowd = q.visits[got / 4]++ * 16;
-            int n = 0; // 0 = the latest click time
-            for (int t = got - 3; t > last && t >= got - q.back; t -= q.gap, n++) {
-                // deeper paths first, but a far-off click loses to another path's near one
-                // [CHANGED] further paths with fewer clicks go first
-                int rank = got * 2 - n * q.gap - clicks * 4 - crowd;
-                for (size_t k = 0; k < lengths.size(); k++) {
+            // [FP] every tick close to the death, wider steps farther back
+            static std::vector<int> const tight = {1, 2, 3, 4, 6, 9, 14, 24, 0};
+            for (int t = got - 1; t > last && t >= got - q.back;) {
+                int const dist = got - t;
+                int const rank = got * 2 - dist - clicks * 2 - crowd;
+                // short, exact hold lengths only where they matter
+                auto const& use = analog && dist <= FINE ? tight : lengths;
+                for (size_t k = 0; k < use.size(); k++) {
                     // [CHANGED] skip presses a cube in mid-air would ignore
                     bool pressing = s.held == (clicks % 2 == 1);
-                    if (pressing && !useful(r.live, t, lengths[k], q.gap)) continue;
+                    if (pressing && !useful(r.live, t, use[k], q.gap)) continue;
                     auto next = kept;
                     next.push_back(t);
-                    if (lengths[k]) next.push_back(t + lengths[k]);
+                    if (use[k]) next.push_back(t + use[k]);
                     q.push(rank - static_cast<int>(k), std::move(next));
                 }
+                t -= dist < FINE ? 1 : q.gap;
             }
         }
         q.spent += used();
