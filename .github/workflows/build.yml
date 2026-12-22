@@ -21,6 +21,10 @@ jobs:
         continue-on-error: true
         with:
           target: Android64
+      # try 1 leaves the cache server running, which makes try 2 fail with "Address in use"
+      - name: Stop sccache before retrying
+        if: steps.build1.outcome == 'failure'
+        run: sccache --stop-server || true
       - name: Build the mod (try 2)
         if: steps.build1.outcome == 'failure'
         uses: geode-sdk/build-geode-mod@main
