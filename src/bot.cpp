@@ -804,6 +804,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!done.empty() && done.back().down) done.push_back({x - 0.01f, false}); // the respawn lets go
         q.active = false;
         forgetMovers();
+        planX.clear(); // [LOG] the last life's prediction no longer applies
+        planY.clear();
+        planY2.clear();
+        realY.clear();
+        realY2.clear();
+        planFlips.clear();
         if (swarm) swarm->clear();
         if (!s.on) return;
         setHold(this, false);
