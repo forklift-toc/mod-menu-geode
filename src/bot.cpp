@@ -299,8 +299,11 @@ namespace {
         // hold/release pieces and keep a spread of different heights
         bool fly = false;
         std::vector<Cand> beam, next;
+        // [FIX5] earlier layers, so a tight spot can be retried without starting over
+        std::vector<std::pair<int, std::vector<Cand>>> past;
+        int tick = 0, fineUntil = 0;
         size_t at = 0;
-        int choice = 0, layer = 0, seg = 12, width = 24, longLife = 0;
+        int choice = 0, seg = 12, width = 24, longLife = 0;
         std::vector<int> longest;
         int order = 0;
         // paths already simulated from this start, so the second pass never repeats one
@@ -339,7 +342,9 @@ namespace {
         q.next.clear();
         q.at = 0;
         q.choice = 0;
-        q.layer = 0;
+        q.past.clear();
+        q.tick = 0;
+        q.fineUntil = 0;
     }
 
     void flyEnd(bool found) {
@@ -364,9 +369,19 @@ namespace {
     void flyStep(PlayLayer* pl) {
         if (q.at >= q.beam.size()) { // layer finished
             if (q.next.empty()) {
-                if (q.seg > 6) return flyReset(6, 32); // tight spot: finer control
-                if (q.seg > 3) return flyReset(3, 48); // [FIX4] tighter still
-                return flyEnd(false);
+                // [FIX5] stuck: back up a little and go finer, only around this spot
+                if (q.seg == 1) return flyEnd(false);
+                q.fineUntil = std::max(q.fineUntil, q.tick + q.seg + 12);
+                q.seg = q.seg > 6 ? 6 : q.seg > 3 ? 3 : 1;
+                q.width = q.seg > 3 ? 32 : 48;
+                int const back = q.tick - 24;
+                while (!q.past.empty() && q.tick > std::max(0, back)) {
+                    q.tick = q.past.back().first;
+                    q.beam = std::move(q.past.back().second);
+                    q.past.pop_back();
+                }
+                q.at = 0;
+                return;
             }
             // one path per height and speed, then an even spread from lowest to highest
             std::map<std::tuple<long, long, long, long>, size_t> cells;
@@ -380,17 +395,20 @@ namespace {
             }
             std::sort(uniq.begin(), uniq.end(), [](auto const& a, auto const& b) { return a.y < b.y; });
             size_t n = uniq.size(), w = q.width;
+            q.past.emplace_back(q.tick, std::move(q.beam));
             q.beam.clear();
             for (size_t i = 0; i < std::min(n, w); i++)
                 q.beam.push_back(std::move(uniq[n <= w ? i : i * (n - 1) / (w - 1)]));
             q.next.clear();
             q.at = 0;
-            if (++q.layer * q.seg >= HORIZON) return flyEnd(true);
+            q.tick = std::min(q.tick + q.seg, HORIZON);
+            if (q.tick >= HORIZON) return flyEnd(true);
+            if (q.seg < 12 && q.tick >= q.fineUntil) { q.seg = 12; q.width = 24; } // [FIX5] past it
         }
         auto const& from = q.beam[q.at];
         bool hold = q.choice == 1;
         Cand c{from.flips, hold, 0.f, 0.f, {0.f, 0.f}};
-        int start = q.layer * q.seg, end = std::min(start + q.seg, HORIZON);
+        int start = q.tick, end = std::min(start + q.seg, HORIZON);
         if (hold != from.held) c.flips.push_back(start);
         bool stopped = false;
         path.clear();
