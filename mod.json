@@ -10,7 +10,7 @@
 	"id": "forklift.qol",
 	"name": "Forklift QoL",
 	"developer": "Forklift",
-	"description": "Editor quality-of-life tools. v1: group channel viewer.",
+	"description": "Editor tools, hitboxes, trajectory preview and a practice mode bot.",
 	"tags": ["editor", "utility"],
 	"settings": {
 		"show-group-button": {
