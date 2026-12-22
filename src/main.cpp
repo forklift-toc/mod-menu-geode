@@ -1389,6 +1389,17 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     return false;
 }
 
+// [FIX2] ask the game's own orb/pad code to move the hidden player.
+// Returns false if nothing changed, so the path stays "unknown" there.
+static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObject* obj, bool ring) {
+    if (!Mod::get()->getSettingValue<bool>("native-orbs") || teleports(obj->m_objectID)) return false;
+    double oldY = p->m_yVelocity;
+    bool oldFlip = p->m_isUpsideDown, oldDash = p->m_isDashing;
+    if (ring) p->ringJump(static_cast<RingObject*>(obj), false);
+    else layer->GJBaseGameLayer::bumpPlayer(p, obj);
+    return p->m_yVelocity != oldY || p->m_isUpsideDown != oldFlip || p->m_isDashing != oldDash;
+}
+
 // keep the simulated player from changing the level
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
@@ -1399,11 +1410,13 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (!g_fakeHold || !object || !player->m_stateRingJump) return; // no unused click: pass through
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
-            if (id == 1704 || id == 1751 || id == 1594 || id == 3027) {
+            if (id == 1594 || id == 3027) { // [FIX2] dash orbs are no longer refused
                 g_stopWhy = "special orb"; g_fakeStop = true; return;
             }
             if (!g_used.insert(object).second) return;
-            if (applyBoost(player, object)) player->m_stateRingJump = false; // click used up
+            bool dash = id == 1704 || id == 1751; // [FIX2] a speed copy can't dash
+            if ((!dash && applyBoost(player, object)) || nativeBoost(this, player, object, true))
+                player->m_stateRingJump = false; // click used up
             else { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
             return;
         }
@@ -1416,7 +1429,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
             if (!object || !g_used.insert(object).second) return;
-            if (!applyBoost(player, object)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
+            if (!applyBoost(player, object) && !nativeBoost(this, player, object, false)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
             return;
         }
         if (!player || !object) { GJBaseGameLayer::bumpPlayer(player, object); return; }
