@@ -613,6 +613,14 @@ namespace {
                     auto kept_down = next; // [FIX2] dash orbs: also try staying held
                     kept_down.pop_back();
                     q.push(got * 2 + 199 - late - clicks * 4, std::move(kept_down));
+                    // [DOUBLE] stacked or close orbs: a 1 tick tap, and tap twice in a row
+                    auto swift = next;
+                    swift.back() = rt + late + 1;
+                    auto twice = swift;
+                    twice.push_back(rt + late + 2);
+                    twice.push_back(rt + late + 3);
+                    q.push(got * 2 + 198 - late - clicks * 4, std::move(swift));
+                    q.push(got * 2 + 197 - late - clicks * 4, std::move(twice));
                     q.push(got * 2 + 200 - late - clicks * 4, std::move(next));
                 }
             }
