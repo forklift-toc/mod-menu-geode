@@ -1,3 +1,4 @@
+
 // ===== FILE: src/main.cpp =====
 // Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
@@ -1326,6 +1327,23 @@ class $modify(TrajectoryPlayer, PlayerObject) {
     }
 };
 
+// [PORTAL] floor and ceiling a mode portal creates (0 height = none)
+static float g_corrFloor = 0.f, g_corrHeight = 0.f;
+
+static void keepInCorridor(PlayerObject* p) {
+    if (g_corrHeight <= 0.f) return;
+    float half = p->m_vehicleSize < 1.f ? 9.f : 15.f;
+    float y = p->getPositionY();
+    float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
+    if (y >= low && y <= high) return;
+    bool bottom = y < low;
+    float to = bottom ? low : high;
+    p->setPosition({p->getPositionX(), to});
+    p->m_position.y = to;
+    p->m_yVelocity = 0;
+    p->m_isOnGround = bottom != p->m_isUpsideDown;
+}
+
 // apply a mode portal to the simulated player only
 static void switchFake(PlayerObject* p, GameObject* portal) {
     if (!portal) return;
@@ -1339,6 +1357,10 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleRobotMode(id == 745, true);
     p->toggleSpiderMode(id == 1331, true);
     p->toggleSwingMode(id == 1933, true);
+    // [PORTAL] ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
+    g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
+    float bottom = portal->getPositionY() - g_corrHeight / 2.f;
+    g_corrFloor = std::max(90.f, std::floor(bottom / 30.f) * 30.f);
 }
 
 static void usePortal(PlayerObject* p, GameObject* portal) {
@@ -1705,6 +1727,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeHold = hold;
         g_used.clear();
         g_stopWhy = "";
+        g_corrHeight = 0.f; // [PORTAL]
         this->scanLevel(1 << 30); // finish the read if it is still going
         g_simulating = true;
 
@@ -1806,6 +1829,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (g_fakeStop) break;
             this->checkCollisions(fake, step, false);
+            keepInCorridor(fake); // [PORTAL]
             m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
         }
@@ -2043,6 +2067,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->update(g_realDt);
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
+            keepInCorridor(fake); // [PORTAL]
             // [CHANGED] dual portal blind spot fixed
             // a dual portal ahead: player 2 is not simulated, so nothing past it is known
             auto body = fake->getObjectRect();
