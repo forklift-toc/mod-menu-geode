@@ -1,3 +1,4 @@
+
 // ===== FILE: src/main.cpp =====
 // Replace the whole file. Search "[CHANGED]" to see each edit.
 #include <Geode/Geode.hpp>
@@ -163,6 +164,8 @@ static GameObject* g_missObj = nullptr;
 static std::set<GameObject*> g_ignored; // portals the bot gave up on this attempt
 GameObject* predictMissedPortal() { return g_missTick < 0 ? nullptr : g_missObj; }
 void predictIgnore(GameObject* portal) { g_ignored.insert(portal); }
+static CCPoint g_other{0.f, 0.f}; // dual: player 2 end height and speed
+CCPoint predictOther() { return g_other; }
 std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
 
@@ -219,6 +222,8 @@ $on_mod(Loaded) {
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
     g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
 }
+
+static std::string learnedText(); // defined with the boost table below
 
 // ---------------------------------------------------------------
 // The mod menu window: tabs on the left, content on the right.
@@ -753,10 +758,17 @@ protected:
         add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), -52.f);
         add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), -76.f);
 
-        auto note = CCLabelBMFont::create("Speed and bot work in practice mode.", "chatFont.fnt");
-        note->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, -98.f});
-        m_tabs[t].nodes.push_back(note);
+        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), -100.f);
+    }
+
+    void onCopyLearned(CCObject*) {
+        auto text = learnedText();
+        if (text.empty()) {
+            Notification::create("Nothing learned yet", NotificationIcon::Info, 1.5f)->show();
+            return;
+        }
+        utils::clipboard::write(text);
+        Notification::create("Learned values copied", NotificationIcon::Success, 1.5f)->show();
     }
 
     void onTracker(CCObject* sender) {
@@ -1168,11 +1180,23 @@ class $modify(IconMenuLayer, MenuLayer) {
 // what each orb / pad did to the real player, so predictions can copy it
 struct Boost { double yVel; bool flips; };
 static std::map<int, Boost> g_learned;
+// values shipped with the mod: paste lines from "Copy Learned" in here
+static std::map<int, Boost> const BAKED = {
+};
+
+static void loadBoosts();
+static std::string learnedText() {
+    loadBoosts();
+    std::string out;
+    for (auto const& [key, b] : g_learned) out += fmt::format("    {{{}, {{{}, {}}}}},\n", key, b.yVel, b.flips);
+    return out;
+}
 
 static void loadBoosts() {
     static bool loaded = false;
     if (loaded) return;
     loaded = true;
+    g_learned = BAKED; // what the phone has learned itself wins
     std::istringstream in(utils::file::readString(Mod::get()->getSaveDir() / "boosts.txt").unwrapOr(""));
     int key; double vel; bool flips;
     while (in >> key >> vel >> flips) g_learned[key] = {vel, flips};
@@ -1306,8 +1330,10 @@ static int platformContact(float foot, float head, float top, float bottom, bool
 
 // solids the simulation handles itself, at their predicted position
 static bool ghosted(PlayerObject* p, GameObject* obj) {
-    if (!g_predicting || p->m_isShip || p->m_isDart || p->m_isSwing || p->m_isBird) return false;
-    if (obj->m_objectType != GameObjectType::Solid) return false;
+    if (!g_predicting) return false;
+    auto type = obj->m_objectType;
+    if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
+        type != GameObjectType::AnimatedHazard) return false;
     for (auto const& m : bot::movers()) {
         if (m.obj == obj) return true;
     }
@@ -1905,8 +1931,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto path = draw ? bot::trace() : nullptr;
         bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
-        float secPerTick = g_realDt / 60.f;       // 0.25 = one 240 Hz tick
-        constexpr int MOVER_LOOK = 96;            // how far ahead (in ticks) movers are extrapolated
         this->trajStart(src, held);
         g_simulating = true;
         size_t pos = 0;
@@ -1970,19 +1994,19 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // moving objects: check where they are now and where they will be, going by how
             // fast they have been moving (the game only collides with them where they are now)
             auto me = fake->getObjectRect();
-            CCRect wide(me.origin.x - 6.f, me.origin.y - 6.f, me.size.width + 12.f, me.size.height + 12.f);
-            bool flying = fake->m_isShip || fake->m_isDart || fake->m_isSwing || fake->m_isBird;
-            float look = static_cast<float>(std::min(i + 1, MOVER_LOOK)) * secPerTick;
+            CCRect wide(me.origin.x - 2.f, me.origin.y - 2.f, me.size.width + 4.f, me.size.height + 4.f);
+            bool wave = fake->m_isDart;
             for (auto const& m : bot::movers()) {
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-                // [CHANGED] cube, ball, robot, spider: land on the platform where it will be
-                if (!flying && type == GameObjectType::Solid) {
+                CCPoint move = bot::shift(m, i + 1);
+                // everything but wave can land on a platform where it will be
+                if (!wave && type == GameObjectType::Solid) {
                     auto a = fake->getObjectRect();
                     auto b = m.obj->getObjectRect();
-                    b.origin.x += m.vel.x * look;
-                    b.origin.y += m.vel.y * look;
+                    b.origin.x += move.x;
+                    b.origin.y += move.y;
                     bool flip = fake->m_isUpsideDown;
                     float foot = flip ? -a.getMaxY() : a.getMinY(), head = flip ? -a.getMinY() : a.getMaxY();
                     float top = flip ? -b.getMinY() : b.getMaxY(), bottom = flip ? -b.getMaxY() : b.getMinY();
@@ -1999,11 +2023,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     }
                     continue;
                 }
-                if (!hazard && !(flying && solid)) continue;
+                if (!hazard && !solid) continue;
+                if (!wave && type == GameObjectType::Slope) continue; // the game handles those
                 // moving the object forward is the same as moving the player back
-                CCRect ahead(wide.origin.x - m.vel.x * look, wide.origin.y - m.vel.y * look,
+                CCRect ahead(wide.origin.x - move.x, wide.origin.y - move.y,
                              wide.size.width, wide.size.height);
-                if (touches(wide, m.obj) || touches(ahead, m.obj)) g_fakeDead = true;
+                if (touches(ahead, m.obj)) g_fakeDead = true;
             }
             // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
             // [CHANGED] only a cube in open air ignores a press
@@ -2187,6 +2212,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
+    g_other = {0.f, 0.f};
     // [CHANGED] dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
         auto rings = g_ringTicks;
@@ -2205,7 +2231,9 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_xs = xs;
         g_missTick = miss;
         g_missObj = missObj;
-        if (life2 < life) {
+        g_other = {y2, vy2};
+        // a death on the same tick beats "unknown from here"
+        if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
             life = life2;
             stop = stop2;
             if (y) *y = y2;
@@ -2216,3 +2244,4 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
+ 
