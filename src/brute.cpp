@@ -1,4 +1,3 @@
-// ===== REPLACE THIS FILE IN REPO: src/brute.cpp =====
 #include "brute.hpp"
 #include "input.hpp"
 #include <Geode/ui/Notification.hpp>
@@ -84,7 +83,7 @@ namespace {
             }
             if (stack.size() == 1) {
                 on = false;
-                setHold(pl, false); // [BUG4]
+                setHold(pl, false);
                 say("Trial and error: no route found");
                 return;
             }
