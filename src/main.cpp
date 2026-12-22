@@ -1178,8 +1178,14 @@ static void learnBoost(PlayerObject* p, GameObject* obj, double oldY, bool oldFl
     int key = boostKey(p, obj);
     auto it = g_learned.find(key);
     if (it != g_learned.end() && it->second.yVel == b.yVel && it->second.flips == b.flips) return;
+    bool isNew = it == g_learned.end();
     g_learned[key] = b;
     saveBoosts();
+    if (isNew) {
+        log::info("learned boost: object {} (key {}) yVel {} flips {}", obj->m_objectID, key, b.yVel, b.flips);
+        Notification::create(fmt::format("Bot learned object {}", obj->m_objectID),
+            NotificationIcon::Success, 0.8f)->show();
+    }
 }
 
 // only changes the hidden player's movement, never touches the object
@@ -1832,6 +1838,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto fake = m_fields->fake.data();
         auto path = bot::trace();
         bool held = m_player1->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        float startX = m_player1->getPositionX();
+        float secPerTick = g_realDt / 60.f;       // 0.25 = one 240 Hz tick
+        constexpr int MOVER_LOOK = 96;            // how far ahead (in ticks) movers are extrapolated
         this->trajStart(m_player1, held);
         g_simulating = true;
         size_t pos = 0;
@@ -1848,15 +1857,32 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
             if (path && i % 6 == 0) path->push_back(fake->getPosition());
-            // keep a gap from moving objects, since they are only known where they are now
+            // moving objects: check where they are now and where they will be, going by how
+            // fast they have been moving (the game only collides with them where they are now)
             auto me = fake->getObjectRect();
             CCRect wide(me.origin.x - 6.f, me.origin.y - 6.f, me.size.width + 12.f, me.size.height + 12.f);
             bool flying = fake->m_isShip || fake->m_isDart || fake->m_isSwing || fake->m_isBird;
-            for (auto obj : bot::movers()) {
-                auto type = obj->m_objectType;
+            float look = static_cast<float>(std::min(i + 1, MOVER_LOOK)) * secPerTick;
+            for (auto const& m : bot::movers()) {
+                auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-                if ((hazard || (flying && solid)) && touches(wide, obj)) g_fakeDead = true;
+                if (!hazard && !(flying && solid)) continue;
+                // moving the object forward is the same as moving the player back
+                CCRect ahead(wide.origin.x - m.vel.x * look, wide.origin.y - m.vel.y * look,
+                             wide.size.width, wide.size.height);
+                if (touches(wide, m.obj) || touches(ahead, m.obj)) g_fakeDead = true;
+            }
+            // a trigger that changes the level lies ahead: nothing past it can be trusted
+            if (!g_fakeDead && !g_fakeStop) {
+                for (auto t : bot::triggers()) {
+                    float tx = t->getPositionX();
+                    if (tx > startX && fake->getPositionX() >= tx - 1.f) {
+                        g_stopWhy = "trigger ahead";
+                        g_fakeStop = true;
+                        break;
+                    }
+                }
             }
             if (g_fakeDead || g_fakeStop) break;
         }
