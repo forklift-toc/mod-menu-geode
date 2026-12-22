@@ -5,7 +5,12 @@
 
 namespace bot {
     bool isOn();
-    std::vector<GameObject*> const& movers(); // moving objects near the player
+    struct Mover {
+        GameObject* obj;
+        cocos2d::CCPoint vel; // units per second, measured from how it moved lately
+    };
+    std::vector<Mover> const& movers();               // moving objects near the player
+    std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
     char const* text();
     char const* boostText();
