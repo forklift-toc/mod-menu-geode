@@ -19,6 +19,12 @@
 			"description": "Show the group viewer button in the editor.",
 			"default": true
 		},
+		"native-orbs": {
+			"type": "bool",
+			"name": "Native Orbs and Pads",
+			"description": "Predict unlearned and dash orbs with the game's own code.",
+			"default": true
+		},
 		"drift-logger": {
 			"type": "bool",
 			"name": "Drift Logger",
