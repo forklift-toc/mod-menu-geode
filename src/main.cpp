@@ -2114,6 +2114,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->updateRotation(g_realDt);
             this->checkCollisions(fake, g_realDt, false);
             keepInCorridor(fake); // [PORTAL]
+            // a passed-by-position trigger changes the level: unknown from here
+            for (auto t : bot::triggers()) {
+                auto e = static_cast<EffectGameObject*>(t);
+                if (e->m_isTouchTriggered || e->m_isSpawnTriggered) continue;
+                if ((t->getPositionX() - startX) * dir > 0.f &&
+                    (fake->getPositionX() - t->getPositionX()) * dir >= 0.f) {
+                    g_stopWhy = "trigger";
+                    g_fakeStop = true;
+                }
+            }
             // [CHANGED] dual portal blind spot fixed
             // a dual portal ahead: player 2 is not simulated, so nothing past it is known
             auto body = fake->getObjectRect();
@@ -2127,12 +2137,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // moving objects: check where they are now and where they will be, going by how
             // fast they have been moving (the game only collides with them where they are now)
             auto me = fake->getObjectRect();
-            CCRect wide(me.origin.x - 2.f, me.origin.y - 2.f, me.size.width + 4.f, me.size.height + 4.f);
+            CCRect wide = me; // no padding
             bool wave = fake->m_isDart;
             for (auto const& m : bot::movers()) {
+                if (m.obj->m_isNoTouch || m.obj->m_isGroupDisabled) continue;
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+                if ((hazard || solid) && !bot::known(m, i + 1) &&
+                    std::abs(m.obj->getPositionX() - fake->getPositionX()) < 90.f) {
+                    g_stopWhy = "moving object";
+                    g_fakeStop = true;
+                }
                 CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
                 // everything but wave can land on a platform where it will be
                 if (!wave && type == GameObjectType::Solid) {
@@ -2161,7 +2177,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 // moving the object forward is the same as moving the player back
                 CCRect ahead(wide.origin.x - move.x, wide.origin.y - move.y,
                              wide.size.width, wide.size.height);
-                if (touches(ahead, m.obj)) g_fakeDead = true;
+                if (touches(ahead, m.obj)) {
+                    if (type == GameObjectType::Slope) {
+                        g_stopWhy = "moving slope";
+                        g_fakeStop = true;
+                    } else g_fakeDead = true;
+                }
             }
             // [CHANGED] no longer stops at triggers: keep looking, so portals past them are seen
             // [CHANGED] only a cube in open air ignores a press
