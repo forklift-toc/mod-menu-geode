@@ -1,4 +1,3 @@
-
 #include "bot.hpp"
 #include "brute.hpp"
 #include "input.hpp"
@@ -966,6 +965,13 @@ class $modify(BotPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        // crash guard: the game can be left holding a freed pending checkpoint and
+        // crashes removing it here. The bot places its own, so just forget it
+        if (s.on) {
+            for (auto p : {m_player1, m_player2}) {
+                if (p) p->m_pendingCheckpoint = nullptr;
+            }
+        }
         PlayLayer::resetLevel();
         // start position switched: recorded times and deaths belong to another run
         if (s.on && startAt != static_cast<void*>(m_startPosObject)) {
