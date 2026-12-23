@@ -13,6 +13,8 @@
 #include <Geode/modify/CCDirector.hpp>
 #include "bot.hpp"
 #include <algorithm>
+#include <sstream>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -239,6 +241,118 @@ static std::string learnedText(); // defined with the boost table below
 // m_ui is only set when the menu is opened inside the editor;
 // the Groups / Channels tabs need it, Trajectory does not.
 // ---------------------------------------------------------------
+// ---------- macros: save and replay the clicks of a run ----------
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <filesystem>
+
+namespace macro {
+    struct Click { double t; bool down; };
+    std::vector<Click> run, playing; // run = this attempt so far (respawns cut off)
+    size_t next = 0;
+    bool recording = false, replaying = false;
+    std::string name = "macro1";
+
+    void say(std::string const& text) {
+        geode::Notification::create(text, geode::NotificationIcon::Info, 1.5f)->show();
+    }
+    std::filesystem::path folder() { return geode::Mod::get()->getSaveDir() / "macros"; }
+
+    std::vector<std::string> list() {
+        std::vector<std::string> out;
+        std::error_code ec;
+        for (auto const& f : std::filesystem::directory_iterator(folder(), ec))
+            if (f.path().extension() == ".txt") out.push_back(f.path().stem().string());
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    void save() {
+        if (run.empty()) return say("No clicks to save");
+        std::string out;
+        for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, c.down ? 1 : 0);
+        (void)geode::utils::file::createDirectoryAll(folder());
+        bool ok = geode::utils::file::writeString(folder() / (name + ".txt"), out).isOk();
+        say(ok ? "Saved " + name : std::string("Save failed"));
+    }
+
+    void record() {
+        recording = !recording;
+        if (!recording) return save();
+        replaying = false;
+        say("Recording. Tap again to save");
+    }
+
+    void play() {
+        auto pl = PlayLayer::get();
+        if (replaying) {
+            replaying = false;
+            if (pl) jumpinput::setHold(pl, false);
+            return say("Playback stopped");
+        }
+        if (!pl) return say("Open a level first");
+        auto data = geode::utils::file::readString(folder() / (name + ".txt"));
+        if (!data) return say("No macro called " + name);
+        std::istringstream in(data.unwrap());
+        playing.clear();
+        double t;
+        int down;
+        while (in >> t >> down) playing.push_back({t, down != 0});
+        if (bot::isOn()) bot::toggle();
+        recording = false;
+        pl->resetLevelFromStart();
+        next = 0;
+        replaying = true;
+        say("Playing " + name + ". Close the menu");
+    }
+
+    void remove() {
+        std::error_code ec;
+        bool ok = std::filesystem::remove(folder() / (name + ".txt"), ec);
+        say(ok ? "Deleted " + name : "No macro called " + name);
+    }
+}
+
+class $modify(MacroInput, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        auto pl = PlayLayer::get();
+        if (pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && button == jumpinput::jump())
+            macro::run.push_back({m_gameState.m_levelTime, down});
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+class $modify(MacroPlayer, PlayerObject) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (macro::replaying && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            double const now = pl->m_gameState.m_levelTime + 0.5 / 240.0;
+            while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
+                jumpinput::setHold(pl, macro::playing[macro::next++].down);
+        }
+        PlayerObject::update(dt);
+    }
+};
+
+class $modify(MacroLevel, PlayLayer) {
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
+        auto& run = macro::run;
+        while (!run.empty() && run.back().t >= cut) run.pop_back();
+        if (!run.empty() && run.back().down) run.push_back({cut, false}); // respawn lets go
+        macro::next = 0;
+        while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
+    }
+    void onQuit() {
+        if (macro::recording) macro::save();
+        macro::recording = macro::replaying = false;
+        macro::run.clear();
+        PlayLayer::onQuit();
+    }
+};
+
 class ModMenuWindow : public Popup {
 public:
     static inline ModMenuWindow* s_instance = nullptr;
@@ -299,6 +413,7 @@ protected:
         this->buildTrajTab();
         this->buildHitboxTab();
         this->buildPathTab();
+        this->buildMacroTab();
         this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
         return true;
     }
@@ -738,6 +853,61 @@ protected:
         Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
         m_trajLenLbl->setString(lenText().c_str());
         m_trajIn->setString(std::to_string(g_trajLen));
+    }
+
+    // ---------- the "Macro" tab ----------
+    TextInput* m_macroName = nullptr;
+    bool m_confirmDelete = false;
+
+    static char const* recordText() { return macro::recording ? "Stop and Save" : "Record"; }
+    static char const* playText() { return macro::replaying ? "Stop Playing" : "Play"; }
+
+    void buildMacroTab() {
+        int t = this->addTab("Macro");
+        float cx = 51.f;
+        m_macroName = TextInput::create(170.f, "name");
+        m_macroName->setCommonFilter(CommonFilter::Name);
+        m_macroName->setMaxCharCount(20);
+        m_macroName->setString(macro::name);
+        m_macroName->setCallback([](std::string const& s) { if (!s.empty()) macro::name = s; });
+        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 62.f});
+        m_tabs[t].nodes.push_back(m_macroName);
+        auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
+            auto btn = this->makeBtn(text, cb, 0.6f);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
+            m_tabs[t].nodes.push_back(btn);
+        };
+        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 62.f);
+        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 62.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 28.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -2.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx, -32.f);
+    }
+
+    void stepMacro(int by) {
+        auto all = macro::list();
+        if (all.empty()) return macro::say("No saved macros");
+        int const n = static_cast<int>(all.size());
+        auto it = std::find(all.begin(), all.end(), macro::name);
+        int i = it == all.end() ? 0 : (static_cast<int>(it - all.begin()) + by + n) % n;
+        macro::name = all[i];
+        m_macroName->setString(macro::name);
+        m_confirmDelete = false;
+    }
+    void onMacroPrev(CCObject*) { this->stepMacro(-1); }
+    void onMacroNext(CCObject*) { this->stepMacro(1); }
+    void onMacroRecord(CCObject* sender) {
+        macro::record();
+        relabel(sender, recordText());
+    }
+    void onMacroPlay(CCObject* sender) {
+        macro::play();
+        relabel(sender, playText());
+    }
+    void onMacroDelete(CCObject*) {
+        m_confirmDelete = !m_confirmDelete;
+        if (m_confirmDelete) return macro::say("Tap Delete again to delete " + macro::name);
+        macro::remove();
     }
 
     // ---------- the "Pathfinder" tab ----------
@@ -1202,19 +1372,20 @@ static std::map<int, Boost> const BAKED = {
     {3507, {7.680000305175781, false}},
     {3510, {16, false}},
     {3512, {9.6, false}},
-    {3600, {11.18, false}},
+    {3600, {10.62, false}},
     {3601, {8.944, false}},
-    {3602, {11.42, false}},
+    {3602, {11.18, false}},
     {3603, {8.984, false}},
+    {3604, {11.23, false}},
     {3606, {7.994, false}},
-    {3607, {6.2608, false}},
+    {3607, {6.288799892902374, false}},
     {3610, {10.107, false}},
     {3611, {8.086, false}},
     {3612, {7.826, false}},
-    {8400, {-4.472, true}},
-    {8401, {-3.5935, true}},
-    {8406, {-3.1304, true}},
-    {8407, {-2.55815, true}},
+    {8400, {-4.248, true}},
+    {8401, {-3.6545, true}},
+    {8406, {-3.197599945545196, true}},
+    {8407, {-2.515449957162142, true}},
     {8410, {-4.492, true}},
     {8411, {-3.3985, true}},
     {8412, {-3.1304, true}},
@@ -1222,16 +1393,18 @@ static std::map<int, Boost> const BAKED = {
     {14001, {8.32, false}},
     {14002, {5.6, false}},
     {14004, {6.4, false}},
-    {14006, {6.72, false}},
+    {14006, {6.720000267028809, false}},
     {14007, {5.376, false}},
     {14010, {10.4, false}},
     {14013, {5.376, false}},
-    {14100, {7.646, false}},
+    {14100, {8.05, false}},
     {14101, {6.44, false}},
     {14102, {3.929, false}},
     {14103, {3.324, false}},
-    {14106, {6.1551, false}},
-    {14107, {4.8426, false}},
+    {14104, {4.717, false}},
+    {14105, {3.568, false}},
+    {14106, {6.155099895179271, false}},
+    {14107, {4.842599917531014, false}},
     {14110, {8.086, false}},
     {14111, {6.468, false}},
     {14112, {5.635, false}},
@@ -1241,7 +1414,7 @@ static std::map<int, Boost> const BAKED = {
     {102203, {6.395, true}},
     {102204, {11.23, true}},
     {102205, {8.984, true}},
-    {102206, {7.826, true}},
+    {102206, {7.994, true}},
     {102207, {6.3952, true}},
     {102208, {11.23, true}},
     {102210, {11.23, true}},
@@ -1262,12 +1435,13 @@ static std::map<int, Boost> const BAKED = {
     {133212, {12, false}},
     {133300, {15.497, false}},
     {133301, {12.343, false}},
+    {133305, {12.218, false}},
     {133306, {10.4867, false}},
     {133307, {8.5694, false}},
     {133310, {13.594, false}},
     {175100, {3.806, true}},
     {175103, {0.9675, true}},
-    {175107, {3.096, true}},
+    {175107, {1.806, true}},
     {175110, {-0, true}},
     {175111, {2.992, true}},
     {300410, {-1, false}},
