@@ -272,6 +272,7 @@ namespace {
     double tickSec() { return stepDt / 60.0; }
     std::vector<Click> clicksMade[2];  // clicks really made in this attempt, per lane
     std::vector<Fail> fails;  // click histories that really killed the player
+    int stuck = 0;            // deaths since the last real progress
 
     // would these clicks repeat a death? Compares everything before the death spot
     bool repeats(std::vector<Click> const& plan, Fail const& f) {
@@ -352,9 +353,10 @@ namespace {
     // queue a click on each orb the last plan touched, to be tried first
     void queueOrbs(std::vector<int> const& flips) {
         for (int ring : predictRings()) {
-            for (int late : {0, 4, 8, -2, 12, 16, 20}) { // across the time spent on the orb
+            // every tick across the orb (only every other one until we get stuck)
+            for (int late = -3; late <= 24; late += stuck >= 2 ? 1 : 2) {
                 int const t = ring + late;
-                if (t < 0 || q.orbSeen.size() >= 400) continue;
+                if (t < 0 || q.orbSeen.size() >= (stuck >= 2 ? 1600u : 600u)) continue;
                 std::vector<int> f;
                 for (int x : flips) if (x < t - 1) f.push_back(x);
                 if (cur().held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
@@ -403,7 +405,7 @@ namespace {
         branches.clear();
         planStart = pl->m_gameState.m_levelTime;
         q.active = true;
-        q.budget = deepOn() ? 4000.0 : 1200.0;
+        q.budget = (deepOn() ? 4000.0 : 1200.0) * (1 + std::min(stuck, 6) / 2);
         clearSwarm(pl);
         // no new input first, then letting go, then the rest of the old plan
         q.list.push_back({});
@@ -505,7 +507,7 @@ namespace {
         // same height and speed: keep the one with fewer clicks
         std::map<std::tuple<long, long, bool>, size_t> cells;
         std::vector<Cand> uniq;
-        float const cell = q.seg == 1 ? 1.f : 4.f;
+        float const cell = q.seg == 1 || stuck >= 2 ? 0.25f : 1.f;
         for (auto& c : q.next) {
             bool const down = cur().held != (c.flips.size() % 2 == 1);
             auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f), down}, uniq.size());
@@ -513,7 +515,7 @@ namespace {
             else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
         }
         std::sort(uniq.begin(), uniq.end(), [](Cand const& a, Cand const& b) { return a.y < b.y; });
-        size_t const n = uniq.size(), w = deepOn() ? 40 : 20;
+        size_t const n = uniq.size(), w = (deepOn() ? 40 : 20) * (stuck >= 2 ? 3 : 1);
         q.past.emplace_back(q.tick, std::move(q.beam));
         q.beam.clear();
         for (size_t i = 0; i < std::min(n, w); i++)
@@ -769,7 +771,7 @@ namespace {
             done = advance(pl) || q.spent + used() >= q.budget;
             // don't freeze for seconds chasing a perfect path: after 150 ms,
             // one that is safe for 3/4 of the look-ahead is good enough
-            if (q.life >= horizon() * 3 / 4 && q.spent + used() >= 150.0) done = true;
+            if (stuck < 2 && q.life >= horizon() * 3 / 4 && q.spent + used() >= 150.0) done = true;
         }
         q.spent += used();
         if (done) finish(); // out of time: the plan that got furthest is used
@@ -884,6 +886,7 @@ namespace bot {
         trackCount = 0;
         for (auto& c : clicksMade) c.clear();
         fails.clear();
+        stuck = 0;
         spot = 0.0;
         same = 0;
         mine.clear();
@@ -935,7 +938,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (fails.size() >= 300) fails.erase(fails.begin());
         int const side = bot::split(this) && player == m_player2 ? 1 : 0;
         fails.push_back({clicksMade[side], died, side});
-        if (died > spot + 0.1) { spot = died; same = 0; }
+        if (died > spot + 0.1) { spot = died; same = 0; stuck = 0; }
+        else stuck++;
         // stuck: the mistake is probably before the last checkpoint
         // back up even if the newest checkpoint isn't one the bot placed
         auto points = m_checkpointArray;
