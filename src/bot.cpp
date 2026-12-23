@@ -952,7 +952,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         trackCount = 0;
         mine.clear();
         if (!deathLog.empty()) {
-            (void)utils::file::writeString(Mod::get()->getSaveDir() / "bot-log.txt", deathLog);
+            (void)utils::file::writeString((Mod::get()->getSaveDir() / "bot-log.txt").string(), deathLog);
             copyOnQuit(deathLog);
             Notification::create("Bot death log copied", NotificationIcon::Success, 2.f)->show();
             deathLog.clear();
@@ -1138,7 +1138,7 @@ bool forEachFunction(char const* lib, F&& f) {
             found++;
         });
         auto file = Mod::get()->getSaveDir() / "game-dump.txt";
-        bool saved = ok && found && utils::file::writeString(file, out).isOk();
+        bool saved = ok && found && utils::file::writeString(file.string(), out).isOk();
         Notification::create(saved ? fmt::format("Dumped {} functions", found) : std::string("Game dump failed"),
             saved ? NotificationIcon::Success : NotificationIcon::Error, 3.f)->show();
         log::info("game dump: {} functions, {}", found, file);
