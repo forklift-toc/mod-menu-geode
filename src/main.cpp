@@ -1412,6 +1412,7 @@ class $modify(TrajectoryLimits, GJBaseGameLayer) {
 // inlined away: undo a jump from inside the new portal's limits to far outside them
 static void collideFake(GJBaseGameLayer* layer, PlayerObject* p, float dt) {
     float const before = p->getPositionY();
+    p->m_stateDartSlide = 0; // set again each tick while inside a D block
     layer->checkCollisions(p, dt, false);
     if (g_corrHeight <= 0.f) return;
     float const low = g_corrFloor - 20.f, high = g_corrFloor + g_corrHeight + 20.f;
@@ -1616,6 +1617,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
+            // D block: the wave may slide here instead of dying
+            if (id == 1755 && touches(player->getObjectRect(), obj)) player->m_stateDartSlide = 1;
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
@@ -2254,9 +2257,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
                 CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
-                // a slope that isn't moving: the game's own collision already uses its
-                // real triangle. The box check below would fill in the empty half
-                if (type == GameObjectType::Slope && std::abs(move.x) < 1.f && std::abs(move.y) < 1.f) continue;
+                // at rest: the game's own collision handles it, with its real shape and
+                // D block sliding. The box check below knows neither
+                if (std::abs(m.vel.x) < 1.f && std::abs(m.vel.y) < 1.f &&
+                    std::abs(move.x) < 1.f && std::abs(move.y) < 1.f) continue;
                 if ((hazard || solid) && !bot::known(m, i + 1) &&
                     std::abs(m.obj->getPositionX() - fake->getPositionX()) < 90.f) {
                     g_stopWhy = "moving object";
