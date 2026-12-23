@@ -554,6 +554,13 @@ namespace {
         }
         auto const flips = q.list[q.at++];
         Eval e = eval(pl, flips, horizon());
+        // cube in mid-air that dies before landing or touching an orb: no click
+        // can change that, so don't burn thousands of simulations on it
+        if (q.phase == QUIET && q.at == 1 && !e.stopped && e.got < horizon() && !pl->m_player1->m_isOnGround) {
+            auto const& live = predictLive();
+            int const n = std::min<int>(e.got + 1, live.size());
+            if (std::none_of(live.begin(), live.begin() + n, [](char c) { return c != 0; })) return true;
+        }
         bool const safe = e.got >= horizon() || (e.stopped && e.got >= horizon() / 2);
         if (q.phase == SINGLE) {
             if (safe) q.window.push_back({flips, (e.flags & 2) != 0});
@@ -643,13 +650,22 @@ namespace {
         out += "search behind the last jump: " + (takeoffText.empty() ? std::string("none\n") : takeoffText);
         out += "nearby objects (id type dx dy width height):\n";
         int listed = 0;
+        std::vector<std::pair<float, GameObject*>> around;
         for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
             if (!obj || obj->m_objectType == GameObjectType::Decoration) continue;
+            around.emplace_back(std::hypot(obj->getPositionX() - p->getPositionX(), obj->getPositionY() - p->getPositionY()), obj);
+        }
+        std::sort(around.begin(), around.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        for (auto const& [dist, obj] : around) {
             float dx = obj->getPositionX() - p->getPositionX(), dy = obj->getPositionY() - p->getPositionY();
             if (std::abs(dx) > 150.f || std::abs(dy) > 200.f) continue;
             auto r = obj->getObjectRect();
-            out += fmt::format("  {} {} {:.0f} {:.0f} {:.0f} {:.0f}\n", obj->m_objectID,
-                static_cast<int>(obj->m_objectType), dx, dy, r.size.width, r.size.height);
+            std::string speed;
+            for (auto const& m : moving) {
+                if (m.obj == obj) speed = fmt::format(" moving {:.1f} {:.1f}", m.vel.x, m.vel.y);
+            }
+            out += fmt::format("  {} {} {:.0f} {:.0f} {:.0f} {:.0f}{}\n", obj->m_objectID,
+                static_cast<int>(obj->m_objectType), dx, dy, r.size.width, r.size.height, speed);
             if (++listed >= 40) break;
         }
         return out;
