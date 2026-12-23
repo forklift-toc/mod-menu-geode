@@ -272,8 +272,8 @@ namespace macro {
         if (run.empty()) return say("No clicks to save");
         std::string out;
         for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, c.down ? 1 : 0);
-        (void)geode::utils::file::createDirectoryAll(folder());
-        bool ok = geode::utils::file::writeString(folder() / (name + ".txt"), out).isOk();
+        (void)geode::utils::file::createDirectoryAll(folder().string());
+        bool ok = geode::utils::file::writeString((folder() / (name + ".txt")).string(), out).isOk();
         say(ok ? "Saved " + name : std::string("Save failed"));
     }
 
@@ -292,7 +292,7 @@ namespace macro {
             return say("Playback stopped");
         }
         if (!pl) return say("Open a level first");
-        auto data = geode::utils::file::readString(folder() / (name + ".txt"));
+        auto data = geode::utils::file::readString((folder() / (name + ".txt")).string());
         if (!data) return say("No macro called " + name);
         std::istringstream in(data.unwrap());
         playing.clear();
@@ -1468,7 +1468,7 @@ static void loadBoosts() {
     if (loaded) return;
     loaded = true;
     g_learned = BAKED; // what the phone has learned itself wins
-    std::istringstream in(utils::file::readString(Mod::get()->getSaveDir() / "boosts.txt").unwrapOr(""));
+    std::istringstream in(utils::file::readString((Mod::get()->getSaveDir() / "boosts.txt").string()).unwrapOr(""));
     int key; double vel; bool flips;
     while (in >> key >> vel >> flips) g_learned[key] = {vel, flips};
 }
@@ -1476,7 +1476,7 @@ static void loadBoosts() {
 static void saveBoosts() {
     std::ostringstream out;
     for (auto const& [key, b] : g_learned) out << key << ' ' << b.yVel << ' ' << b.flips << '\n';
-    (void)utils::file::writeString(Mod::get()->getSaveDir() / "boosts.txt", out.str());
+    (void)utils::file::writeString((Mod::get()->getSaveDir() / "boosts.txt").string(), out.str());
 }
 
 static int boostKey(PlayerObject* p, GameObject* obj) {
