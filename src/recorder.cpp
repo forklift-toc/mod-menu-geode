@@ -1,0 +1,179 @@
+// Records where objects really are over one noclip pass, then checks later runs against it.
+#include "bot.hpp"
+#include <Geode/ui/Notification.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+
+using namespace geode::prelude;
+
+namespace {
+    struct Sample { int t; float x, y, rot; bool off; }; // t = level time in 1/240 s
+
+    std::unordered_map<GameObject*, std::vector<Sample>> timeline;
+    bool pending = false, recording = false, finished = false;
+    int lastTime = 0, checked = 0, wrong = 0;
+    float worst = 0.f;
+
+    void say(char const* text) { Notification::create(text, NotificationIcon::Info, 2.f)->show(); }
+
+    void forget() {
+        timeline.clear();
+        pending = recording = finished = false;
+        lastTime = checked = wrong = 0;
+        worst = 0.f;
+    }
+
+    int timeNow(PlayLayer* pl) { return static_cast<int>(std::lround(pl->m_gameState.m_levelTime * 240.0)); }
+
+    Sample look(GameObject* obj, int t) {
+        auto pos = obj->getPosition();
+        return {t, pos.x, pos.y, obj->getRotation(), obj->m_isGroupDisabled};
+    }
+
+    // only objects around the player: the game keeps those up to date
+    template <class F>
+    void nearby(PlayLayer* pl, F each) {
+        float const px = pl->m_player1->getPositionX();
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj || obj->m_isTrigger || obj->m_objectType == GameObjectType::Decoration) continue;
+            if (std::abs(obj->getPositionX() - px) < 800.f) each(obj);
+        }
+    }
+
+    void record(PlayLayer* pl) {
+        int const t = timeNow(pl);
+        lastTime = t;
+        nearby(pl, [t](GameObject* obj) {
+            auto s = look(obj, t);
+            auto& list = timeline[obj];
+            // store only changes, so still objects cost one entry
+            if (!list.empty()) {
+                auto const& last = list.back();
+                if (std::abs(last.x - s.x) < 0.05f && std::abs(last.y - s.y) < 0.05f &&
+                    std::abs(last.rot - s.rot) < 0.5f && last.off == s.off) return;
+            }
+            list.push_back(s);
+        });
+    }
+
+    // where the recording says the object was at time t
+    bool recorded(GameObject* obj, int t, Sample& out) {
+        auto it = timeline.find(obj);
+        if (it == timeline.end()) return false;
+        auto const& list = it->second;
+        auto hi = std::upper_bound(list.begin(), list.end(), t, [](int v, Sample const& s) { return v < s.t; });
+        if (hi == list.begin()) return false;
+        out = *std::prev(hi);
+        // smooth between two close samples of a moving object
+        if (hi != list.end() && hi->t - out.t <= 12) {
+            float const k = static_cast<float>(t - out.t) / (hi->t - out.t);
+            out.x += (hi->x - out.x) * k;
+            out.y += (hi->y - out.y) * k;
+        }
+        return true;
+    }
+
+    void compare(PlayLayer* pl) {
+        int const t = timeNow(pl);
+        if (t > lastTime) return;
+        nearby(pl, [t](GameObject* obj) {
+            Sample was;
+            if (!recorded(obj, t, was)) return;
+            auto pos = obj->getPosition();
+            float const diff = std::hypot(pos.x - was.x, pos.y - was.y);
+            checked++;
+            if (diff > 3.f || was.off != obj->m_isGroupDisabled) wrong++;
+            worst = std::max(worst, diff);
+        });
+    }
+
+    void stopRecording(PlayLayer* pl) {
+        recording = false;
+        finished = true;
+        if (pl->m_player1) pl->m_player1->setVisible(true);
+        if (pl->m_player2) pl->m_player2->setVisible(true);
+        say("Recording saved. Restart and play to check it");
+    }
+}
+
+class $modify(RecPause, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        auto sprite = ButtonSprite::create(recording ? "Stop Recording" : "Record Level");
+        sprite->setScale(0.6f);
+        auto button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(RecPause::onRecord));
+        auto menu = CCMenu::create();
+        menu->addChild(button);
+        menu->setPosition({CCDirector::get()->getWinSize().width / 2, 22.f});
+        this->addChild(menu, 100);
+    }
+
+    void onRecord(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        if (recording) return stopRecording(pl);
+        if (!pl->m_isPracticeMode) return say("Start practice mode first");
+        if (bot::isOn()) return say("Turn the bot off first");
+        forget();
+        pending = true;
+        say("Resume to start recording");
+    }
+};
+
+class $modify(RecPlayLayer, PlayLayer) {
+    struct Fields { CCLabelBMFont* label = nullptr; };
+
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        // noclip while recording (the game's anticheat object still goes through)
+        if (recording && obj != m_anticheatSpike) return;
+        PlayLayer::destroyPlayer(player, obj);
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (pending) {
+            pending = false;
+            recording = true;
+            this->resetLevelFromStart();
+            return;
+        }
+        if (recording && !m_isPracticeMode) {
+            forget();
+            m_player1->setVisible(true);
+            return;
+        }
+        if (recording) {
+            m_player1->setVisible(false);
+            if (m_player2) m_player2->setVisible(false);
+            record(this);
+        } else if (finished && !m_player1->m_isDead) {
+            compare(this);
+        }
+
+        auto& label = m_fields->label;
+        if (!label && (recording || finished)) {
+            label = CCLabelBMFont::create("", "chatFont.fnt");
+            label->setScale(0.6f);
+            auto win = CCDirector::get()->getWinSize();
+            label->setPosition({win.width / 2, win.height - 60.f});
+            this->addChild(label, 1000);
+        }
+        if (!label) return;
+        label->setVisible(recording || finished);
+        if (recording) label->setString(fmt::format("Recording: {} objects", timeline.size()).c_str());
+        else if (finished) label->setString(fmt::format("Check: {} compared, {} off, worst {:.1f}", checked, wrong, worst).c_str());
+    }
+
+    void levelComplete() {
+        if (recording) stopRecording(this);
+        PlayLayer::levelComplete();
+    }
+
+    void onQuit() {
+        forget();
+        PlayLayer::onQuit();
+    }
+};
