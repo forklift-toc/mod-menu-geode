@@ -1,4 +1,5 @@
 
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -259,7 +260,7 @@ namespace macro {
     size_t next = 0;
     bool recording = false, replaying = false;
     bool sending = false; // true while playback itself is clicking
-    std::string name = "macro1";
+    std::string name = "Macro 1";
     double lastTime = 0.0;
     int tps = 240, wantedTps = 0; // measured now, and the TPS the macro was saved at
 
@@ -275,6 +276,37 @@ namespace macro {
             if (f.path().extension() == ".txt") out.push_back(f.path().stem().string());
         std::sort(out.begin(), out.end());
         return out;
+    }
+
+    // the old default name becomes the first slot
+    void migrate() {
+        std::error_code ec;
+        auto const old = folder() / "macro1.txt", now = folder() / "Macro 1.txt";
+        if (std::filesystem::exists(old, ec) && !std::filesystem::exists(now, ec))
+            std::filesystem::rename(old, now, ec);
+    }
+
+    bool exists(std::string const& n) {
+        std::error_code ec;
+        return std::filesystem::exists(folder() / (n + ".txt"), ec);
+    }
+
+    // saved macros, plus the selected one if it's still empty
+    std::vector<std::string> slots() {
+        auto out = list();
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+        // shorter first, so Macro 2 comes before Macro 10
+        std::sort(out.begin(), out.end(), [](std::string const& a, std::string const& b) {
+            return a.size() != b.size() ? a.size() < b.size() : a < b;
+        });
+        return out;
+    }
+
+    // the lowest "Macro N" that has nothing saved in it
+    std::string freeName() {
+        int i = 1;
+        while (exists(fmt::format("Macro {}", i))) i++;
+        return fmt::format("Macro {}", i);
     }
 
     void save() {
@@ -1016,6 +1048,7 @@ protected:
     void buildMacroTab() {
         int t = this->addTab("Macro");
         float cx = 51.f;
+        macro::migrate();
         m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
@@ -1038,18 +1071,26 @@ protected:
         add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
         add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 0.f);
         add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -30.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx, -60.f);
+        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -60.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -60.f);
     }
 
     void stepMacro(int by) {
-        auto all = macro::list();
-        if (all.empty()) return macro::say("No saved macros");
+        auto all = macro::slots();
         int const n = static_cast<int>(all.size());
         auto it = std::find(all.begin(), all.end(), macro::name);
         int i = it == all.end() ? 0 : (static_cast<int>(it - all.begin()) + by + n) % n;
         macro::name = all[i];
         m_macroName->setString(macro::name);
         m_confirmDelete = false;
+        macro::say(macro::name + (macro::exists(macro::name) ? " (saved)" : " (empty)"));
+    }
+    void onMacroNew(CCObject*) {
+        if (macro::recording) return macro::say("Stop recording first");
+        macro::name = macro::freeName();
+        m_macroName->setString(macro::name);
+        m_confirmDelete = false;
+        macro::say(macro::name + " is ready. Tap Record");
     }
     void onMacroPrev(CCObject*) { this->stepMacro(-1); }
     void onMacroNext(CCObject*) { this->stepMacro(1); }
@@ -2861,6 +2902,14 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
                 int* flags, bool* stopped) {
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
+    if (bot::split(pl)) { // separate buttons: only the player being searched
+        auto p = bot::side() ? pl->m_player2 : pl->m_player1;
+        int const life = layer->predict(p, true, ticks, flips, y, vy, flags, &stop);
+        g_other = CCPoint(0.f, 0.f);
+        g_ys2.clear();
+        if (stopped) *stopped = stop;
+        return life;
+    }
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
     g_other = CCPoint(0.f, 0.f);
     g_ys2.clear();
