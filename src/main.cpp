@@ -3011,14 +3011,15 @@ class $modify(TraceEditor, LevelEditorLayer) {
     struct Fields {
         PathTracer paths;
         Ref<CCDrawNode> trail;
+        Ref<CCDrawNode> preview;
         std::deque<TrailBox> boxes;
         CCRect last[2];
         bool hasLast[2] = {false, false};
         int drawn = 0;
     };
 
-    void clearTraces() {
-        m_fields->paths.clear();
+    void clearTraces(bool keepPaths = false) {
+        if (!keepPaths) m_fields->paths.clear();
         if (m_fields->trail) m_fields->trail->clear();
         m_fields->boxes.clear();
         m_fields->hasLast[0] = m_fields->hasLast[1] = false;
@@ -3028,9 +3029,74 @@ class $modify(TraceEditor, LevelEditorLayer) {
     bool init(GJGameLevel* level, bool noUI) {
         g_editorTest = false;
         g_steps.clear();
-        return LevelEditorLayer::init(level, noUI);
+        if (!LevelEditorLayer::init(level, noUI)) return false;
+        this->schedule(schedule_selector(TraceEditor::previewTick), 0.25f);
+        return true;
+    }
+    // Object Paths without playtesting: worked out from the Move triggers
+    void previewTick(float) {
+        auto& node = m_fields->preview;
+        if (node) node->clear();
+        if (!hbGet("hb-paths")) return m_fields->paths.clear();
+        // real paths from the last playtest replace the estimate
+        if (g_editorTest || m_fields->paths.segments > 0 || !m_objectLayer || !m_objects) return;
+        if (!node) {
+            node = CCDrawNode::create();
+            m_objectLayer->addChild(node, 1000);
+        }
+
+        std::unordered_map<int, std::vector<GameObject*>> groups;
+        std::vector<EffectGameObject*> moves;
+        for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
+            if (!obj) continue;
+            if (obj->m_objectID == 901) {
+                if (auto e = typeinfo_cast<EffectGameObject*>(obj)) moves.push_back(e);
+            }
+            if (obj->m_isTrigger) continue;
+            forEachGroup(obj, [&](int g) { groups[g].push_back(obj); });
+        }
+        // left to right, so several moves on one object chain together
+        std::sort(moves.begin(), moves.end(), [](auto a, auto b) {
+            return a->getPositionX() < b->getPositionX();
+        });
+
+        std::unordered_map<GameObject*, CCPoint> at; // where each object has got to
+        auto where = [&](GameObject* o) {
+            auto it = at.find(o);
+            return it != at.end() ? it->second : o->getPosition();
+        };
+        int segments = 0;
+        for (auto t : moves) {
+            // these follow the player or camera, so there is no fixed path
+            if (t->m_lockToPlayerX || t->m_lockToPlayerY || t->m_lockToCameraX || t->m_lockToCameraY) continue;
+            auto members = groups.find(t->m_targetGroupID);
+            if (members == groups.end()) continue;
+
+            // 10 in the trigger = 1 block (30 units); small step: 30 = 1 block
+            CCPoint offset = t->m_moveOffset * (t->m_smallStep ? 1.f : 3.f);
+            if (t->m_useMoveTarget) {
+                auto target = groups.find(t->m_centerGroupID);
+                if (target == groups.end()) continue;
+                auto center = groups.find(t->m_targetModCenterID);
+                auto anchor = center != groups.end() ? center->second.front() : members->second.front();
+                offset = where(target->second.front()) - where(anchor);
+                if (t->m_moveTargetMode == MoveTargetType::XOnly) offset.y = 0.f;
+                if (t->m_moveTargetMode == MoveTargetType::YOnly) offset.x = 0.f;
+            }
+            if (offset.x == 0.f && offset.y == 0.f) continue;
+
+            for (auto obj : members->second) {
+                if (segments >= 4000) return; // keep the editor smooth
+                CCPoint const from = where(obj), to = from + offset;
+                node->drawSegment(from, to, 0.5f, ccc4f(0.2f, 0.9f, 1.f, 0.8f));
+                node->drawDot(to, 2.f, ccc4f(0.2f, 0.9f, 1.f, 0.9f));
+                at[obj] = to;
+                segments++;
+            }
+        }
     }
     void onPlaytest() {
+        if (m_fields->preview) m_fields->preview->clear();
         this->clearTraces();
         LevelEditorLayer::onPlaytest();
         g_editorTest = true;
@@ -3038,7 +3104,7 @@ class $modify(TraceEditor, LevelEditorLayer) {
     void onStopPlaytest() {
         g_editorTest = false;
         LevelEditorLayer::onStopPlaytest();
-        this->clearTraces(); // objects jump back, so the old lines would be wrong
+        this->clearTraces(true); // keep the recorded paths until the next playtest
     }
     void postUpdate(float dt) {
         LevelEditorLayer::postUpdate(dt);
@@ -3076,4 +3142,4 @@ class $modify(TraceEditor, LevelEditorLayer) {
         for (auto const& t : f.boxes) drawBox(f.trail.data(), t.r, color);
     }
 };
- 
+  
