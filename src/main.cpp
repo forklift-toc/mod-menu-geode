@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1472,10 +1473,7 @@ static bool ghosted(PlayerObject* p, GameObject* obj) {
     auto type = obj->m_objectType;
     if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
         type != GameObjectType::AnimatedHazard) return false;
-    for (auto const& m : bot::movers()) {
-        if (m.obj == obj) return true;
-    }
-    return false;
+    return bot::isMover(obj);
 }
 
 static bool g_nativeCall = false; // lets our own bumpPlayer call through the hook
