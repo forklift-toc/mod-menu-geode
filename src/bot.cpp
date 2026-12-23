@@ -540,11 +540,13 @@ namespace {
             return false;
         }
         if (q.at >= q.list.size()) { // phase finished
-            if (q.phase == QUIET) { startSingle(); return false; }
+            // flying: a dozen rhythms are far cheaper than every single-click timing
+            if (q.phase == QUIET) { if (flying(pl->m_player1)) startRhythm(); else startSingle(); return false; }
+            if (q.phase == RHYTHM) { startSingle(); return false; }
             if (q.phase == SINGLE) {
                 if (takeWindow()) return true;
                 if (++q.hold < 2) { startSingle(); return false; }
-                if (flying(pl->m_player1)) startRhythm(); else startTree();
+                startTree();
                 return false;
             }
             startTree();
