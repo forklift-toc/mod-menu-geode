@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -321,6 +322,50 @@ namespace macro {
         say(ok ? "Deleted " + name : "No macro called " + name);
     }
 }
+
+// ---------- TPS control ----------
+// Above 240, one frame's update is run as many small updates. With the delta
+// passed through untouched, each of them is a single physics step of 1/TPS.
+namespace tpsctl {
+    int target = 0; // 0 until loaded
+    bool splitting = false;
+    int get() {
+        if (!target) target = geode::Mod::get()->getSavedValue<int>("tps", 240);
+        return target;
+    }
+    void change(int by) {
+        target = std::clamp(get() + by, 240, 1920);
+        geode::Mod::get()->setSavedValue<int>("tps", target);
+    }
+}
+
+class $modify(TpsLayer, GJBaseGameLayer) {
+    struct Fields { double left = 0.0; };
+
+    double getModifiedDelta(float dt) {
+        if (tpsctl::splitting) return static_cast<double>(dt) * std::min(1.f, m_gameState.m_timeWarp);
+        return GJBaseGameLayer::getModifiedDelta(dt);
+    }
+
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        int const tps = tpsctl::get();
+        if (tps <= 240 || dt <= 0.f || !pl || static_cast<GJBaseGameLayer*>(pl) != this
+            || pl->m_isPaused || m_resumeTimer > 0) {
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+        double const step = 1.0 / tps;
+        double& left = m_fields->left;
+        left = std::min(left + dt, 0.05); // after a lag spike, slow down rather than spiral
+        tpsctl::splitting = true;
+        while (left >= step && PlayLayer::get() == pl && !pl->m_isPaused) {
+            left -= step;
+            GJBaseGameLayer::update(static_cast<float>(step));
+        }
+        tpsctl::splitting = false;
+    }
+};
 
 class $modify(MacroInput, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
@@ -885,6 +930,14 @@ protected:
 
     // ---------- the "Macro" tab ----------
     TextInput* m_macroName = nullptr;
+    CCLabelBMFont* m_tpsLabel = nullptr;
+
+    void setTps(int by) {
+        tpsctl::change(by);
+        m_tpsLabel->setString(fmt::format("TPS: {}", tpsctl::get()).c_str());
+    }
+    void onTpsDown(CCObject*) { this->setTps(-240); }
+    void onTpsUp(CCObject*) { this->setTps(240); }
     bool m_confirmDelete = false;
 
     static char const* recordText() { return macro::recording ? "Stop and Save" : "Record"; }
@@ -893,23 +946,30 @@ protected:
     void buildMacroTab() {
         int t = this->addTab("Macro");
         float cx = 51.f;
+        auto tpsLabel = CCLabelBMFont::create(fmt::format("TPS: {}", tpsctl::get()).c_str(), "bigFont.fnt");
+        tpsLabel->setScale(0.45f);
+        m_tpsLabel = tpsLabel;
+        m_mainLayer->addChildAtPosition(tpsLabel, Anchor::Center, {cx, 64.f});
+        m_tabs[t].nodes.push_back(tpsLabel);
         m_macroName = TextInput::create(170.f, "name");
         m_macroName->setCommonFilter(CommonFilter::Name);
         m_macroName->setMaxCharCount(20);
         m_macroName->setString(macro::name);
         m_macroName->setCallback([](std::string const& s) { if (!s.empty()) macro::name = s; });
-        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 62.f});
+        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 32.f});
         m_tabs[t].nodes.push_back(m_macroName);
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.6f);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
             m_tabs[t].nodes.push_back(btn);
         };
-        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 62.f);
-        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 62.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 28.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -2.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx, -32.f);
+        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 32.f);
+        add("-", menu_selector(ModMenuWindow::onTpsDown), cx - 85.f, 64.f);
+        add("+", menu_selector(ModMenuWindow::onTpsUp), cx + 85.f, 64.f);
+        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 0.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -30.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx, -60.f);
     }
 
     void stepMacro(int by) {
