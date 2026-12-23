@@ -2207,6 +2207,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             for (auto t : bot::triggers()) {
                 auto e = static_cast<EffectGameObject*>(t);
                 if (e->m_isTouchTriggered || e->m_isSpawnTriggered) continue;
+                // only gravity, time warp and teleport change the player itself. Past
+                // any other trigger keep looking, or hazards behind it stay hidden
+                int const id = t->m_objectID;
+                if (id != 2066 && id != 1935 && id != 3022) continue;
                 if ((t->getPositionX() - startX) * dir > 0.f &&
                     (fake->getPositionX() - t->getPositionX()) * dir >= 0.f) {
                     g_stopWhy = "trigger";
