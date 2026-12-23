@@ -1000,7 +1000,7 @@ protected:
     void buildMacroTab() {
         int t = this->addTab("Macro");
         float cx = 51.f;
-        m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create("TPS", "bigFont.fnt"), tpsctl::get(),
+        m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 240, [this](int v) {
                 tpsctl::set(v);
                 if (v > 240) this->checkTps();
@@ -2861,3 +2861,4 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     return life;
 }
   
+ 
