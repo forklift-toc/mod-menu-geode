@@ -242,7 +242,7 @@ class $modify(DriftPlayLayer, PlayLayer) {
             auto all = g_head + g_body;
             (void)utils::file::writeString(path("recon-log.txt"), all);
             (void)utils::file::writeString(path("recon-live.txt"), "");
-            utils::clipboard::write(all);
+            copyOnQuit(all);
             Notification::create("Recon log copied", NotificationIcon::Success, 2.f)->show();
             g_session = false;
         }
