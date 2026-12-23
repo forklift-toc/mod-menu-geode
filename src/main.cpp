@@ -147,6 +147,8 @@ static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
+static bool g_previewBusy = false; // a preview line is half built
+bool predictBusy() { return g_previewBusy; }
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
@@ -1760,6 +1762,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     void clearLines() {
+        g_previewBusy = false;
         for (auto& line : m_fields->lines) {
             if (line) line->clear();
         }
@@ -2331,12 +2334,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_fields->job = job;
             m_fields->dirty &= ~(1 << job);
             this->trajStart(job < 2 ? m_player1 : m_player2, job % 2 == 0);
+            g_previewBusy = true;
         }
         bool died = false;
         if (!this->trajStep(died)) return; // old line stays on screen meanwhile
         char const* why = died ? "death" : g_fakeStop ? g_stopWhy
             : m_fields->left > 0 ? "screen edge" : "full length";
         m_fields->left = 0;
+        g_previewBusy = false;
 
         int job = m_fields->job;
         bool hold = job % 2 == 0;
