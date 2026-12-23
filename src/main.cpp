@@ -253,7 +253,7 @@ static std::string learnedText(); // defined with the boost table below
 #include <filesystem>
 
 namespace macro {
-    struct Click { double t; bool down; };
+    struct Click { double t; bool down; bool p2; }; // p2: only used in 2-player levels
     std::vector<Click> run, playing; // run = this attempt so far (respawns cut off)
     size_t next = 0;
     bool recording = false, replaying = false;
@@ -279,7 +279,7 @@ namespace macro {
     void save() {
         if (run.empty()) return say("No clicks to save");
         std::string out = fmt::format("tps {}\n", tps);
-        for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, c.down ? 1 : 0);
+        for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
         (void)geode::utils::file::createDirectoryAll(folder().string());
         bool ok = geode::utils::file::writeString((folder() / (name + ".txt")).string(), out).isOk();
         say(ok ? "Saved " + name : std::string("Save failed"));
@@ -297,6 +297,7 @@ namespace macro {
         if (replaying) {
             replaying = false;
             if (pl) jumpinput::setHold(pl, false);
+            if (pl && pl->m_levelSettings->m_twoPlayerMode) pl->handleButton(false, jumpinput::jump(), false);
             return say("Playback stopped");
         }
         if (!pl) return say("Open a level first");
@@ -311,7 +312,7 @@ namespace macro {
         }
         double t;
         int down;
-        while (in >> t >> down) playing.push_back({t, down != 0});
+        while (in >> t >> down) playing.push_back({t, (down & 1) != 0, (down & 2) != 0});
         if (bot::isOn()) bot::toggle();
         recording = false;
         pl->resetLevelFromStart();
@@ -423,8 +424,8 @@ class $modify(MacroInput, GJBaseGameLayer) {
         // while a macro plays, nothing else may press or release jump
         if (ours && macro::replaying && macro::next < macro::playing.size() && !macro::sending &&
             button == jumpinput::jump()) return;
-        if (ours && isPlayer1 && button == jumpinput::jump())
-            macro::run.push_back({m_gameState.m_levelTime, down});
+        if (ours && button == jumpinput::jump() && (isPlayer1 || m_levelSettings->m_twoPlayerMode))
+            macro::run.push_back({m_gameState.m_levelTime, down, !isPlayer1});
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 };
@@ -452,7 +453,10 @@ class $modify(MacroPlayer, PlayerObject) {
                 while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
                 {
                     macro::sending = true;
-                    jumpinput::setHold(pl, macro::playing[macro::next++].down);
+                    auto const c = macro::playing[macro::next++];
+                    // 2-player levels: each side gets only its own presses
+                    if (pl->m_levelSettings->m_twoPlayerMode) pl->handleButton(c.down, jumpinput::jump(), !c.p2);
+                    else jumpinput::setHold(pl, c.down);
                     macro::sending = false;
                 }
             }
@@ -467,7 +471,10 @@ class $modify(MacroLevel, PlayLayer) {
         double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
         auto& run = macro::run;
         while (!run.empty() && run.back().t >= cut) run.pop_back();
-        if (!run.empty() && run.back().down) run.push_back({cut, false}); // respawn lets go
+        for (bool p2 : {false, true}) { // respawn lets go, for each player
+            auto last = std::find_if(run.rbegin(), run.rend(), [p2](auto const& c) { return c.p2 == p2; });
+            if (last != run.rend() && last->down) run.push_back({cut, false, p2});
+        }
         macro::next = 0;
         while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
     }
