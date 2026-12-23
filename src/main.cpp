@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1952,8 +1951,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto start = std::chrono::steady_clock::now();
         for (int i = 0; m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
             if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(1000)) break;
+            // same order as the game's own physics step
+            fake->resetTouchedRings(false);
+            fake->resetCollisionLog(false);
+            fake->updateInternalActions(step);
             fake->update(step);
-            fake->updateRotation(step);
             // never let the hidden player touch a dual portal
             auto box = fake->getObjectRect();
             box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f, box.size.width + 16.f, box.size.height + 16.f);
@@ -1964,6 +1966,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (g_fakeStop) break;
             collideFake(this, fake, step);
+            fake->updateSpecial(step);
+            fake->updateRotation(step);
             keepInCorridor(fake);
             m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
@@ -2215,12 +2219,17 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_ys.push_back(fake->getPositionY());
             g_vys.push_back(static_cast<float>(fake->m_yVelocity));
             g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
+            // same order as the game's own physics step
+            fake->resetTouchedRings(false);
+            fake->resetCollisionLog(false);
+            fake->updateInternalActions(g_realDt);
             fake->update(g_realDt);
             // spider: if the press did not teleport the hidden player, do it here
             if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
                 fake->spiderTestJump(false);
-            fake->updateRotation(g_realDt);
             collideFake(this, fake, g_realDt);
+            fake->updateSpecial(g_realDt);
+            fake->updateRotation(g_realDt);
             keepInCorridor(fake);
             // a passed-by-position trigger changes the level: unknown from here
             for (auto t : bot::triggers()) {
