@@ -579,6 +579,9 @@ namespace {
         return out;
     }
 
+    // what the search behind the current plan saw, and the one behind the last jump
+    std::string searchText, takeoffText;
+
     std::string recon(PlayLayer* pl, PlayerObject* p, GameObject* killer) {
         std::string out = fmt::format(
             "\n=== DEATH x {:.2f} y {:.2f} | {} | speed {} size {} gravity {} | yvel {:.3f}\n"
@@ -621,6 +624,7 @@ namespace {
                 br.flight ? "F" : "C", br.safe, br.y, br.vy, br.why, clickText(br.flips));
         }
 
+        out += "search behind the last jump: " + (takeoffText.empty() ? std::string("none\n") : takeoffText);
         out += "nearby objects (id type dx dy width height):\n";
         int listed = 0;
         for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
@@ -635,6 +639,18 @@ namespace {
         return out;
     }
     int logged = 0;
+    std::string summary() {
+        std::vector<Branch const*> tried;
+        for (auto const& br : branches) tried.push_back(&br);
+        std::stable_sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->safe > b->safe; });
+        std::string out = fmt::format("chosen safe {}/{} | branches {} | clicks{}\n",
+            q.life, horizon(), tried.size(), clickText(q.best));
+        for (size_t i = 0; i < std::min<size_t>(tried.size(), 10); i++) {
+            auto const& br = *tried[i];
+            out += fmt::format("  safe {} '{}' clicks{}\n", br.safe, br.why, clickText(br.flips));
+        }
+        return out;
+    }
 
     void finish() {
         prevLife = planLife; // for the death log
@@ -644,6 +660,7 @@ namespace {
         // ones get another try at the next check
         if (q.missed && q.skipped && q.missTick < 60 * stepsPer240()) predictIgnore(q.skipped);
         if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
+        searchText = summary();
         s.plan = q.best;
         s.life = q.life;
         s.blind = q.blind;
@@ -824,6 +841,8 @@ namespace {
         while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
             s.held = !s.held;
             clicksMade.push_back({planStart + s.off * tickSec(), s.held});
+            if (s.held && pl->m_player1->m_isOnGround)
+                takeoffText = fmt::format("x {:.2f} tick {} | ", pl->m_player1->getPositionX(), s.off) + searchText;
             jumpinput::setHold(pl, s.held);
             s.pos++;
         }
@@ -962,12 +981,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         fails.push_back({clicksMade, died});
         if (died > spot + 0.1) { spot = died; same = 0; }
         // stuck: the mistake is probably before the last checkpoint
-        // only remove the newest checkpoint if the bot placed it
+        // back up even if the newest checkpoint isn't one the bot placed
         auto points = m_checkpointArray;
-        if (++same >= 6 && !mine.empty() && points && points->count() > 0 &&
-            points->lastObject() == static_cast<cocos2d::CCObject*>(mine.back())) {
+        if (++same >= 3 && points && points->count() > 0) {
+            if (!mine.empty() && points->lastObject() == static_cast<cocos2d::CCObject*>(mine.back())) mine.pop_back();
             this->removeCheckpoint(false);
-            mine.pop_back();
+            spot = 0.0; // count progress afresh from the older checkpoint
             same = 0;
             lastSave = 0.f;
         }
@@ -1009,6 +1028,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         realY2.clear();
         planFlips.clear();
         hist.clear();
+        takeoffText.clear();
         if (swarm) swarm->clear();
         if (!s.on) return;
         jumpinput::setHold(this, false);
