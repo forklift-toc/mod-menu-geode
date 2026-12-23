@@ -147,8 +147,6 @@ static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
-static bool g_previewBusy = false; // a preview line is half built
-bool predictBusy() { return g_previewBusy; }
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
@@ -1689,9 +1687,38 @@ static bool touches(CCRect const& r, GameObject* obj) {
     return true;
 }
 
+// The preview builds a line over several frames and the bot can simulate in
+// between, so the preview keeps its own copy of the run state
+struct SimRun {
+    PlayerObject *player = nullptr, *src = nullptr;
+    bool dead = false, stop = false, hold = false;
+    std::set<GameObject*> used;
+    int ringClickTick = -1, srcMode = 0;
+    char const* why = "";
+    float corrFloor = 0.f, corrHeight = 0.f;
+    void save() {
+        player = g_fakePlayer; src = g_src;
+        dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
+        used = g_used;
+        ringClickTick = g_ringClickTick; srcMode = g_srcMode;
+        why = g_stopWhy;
+        corrFloor = g_corrFloor; corrHeight = g_corrHeight;
+    }
+    void load() const {
+        g_fakePlayer = player; g_src = src;
+        g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
+        g_used = used;
+        g_ringClickTick = ringClickTick; g_srcMode = srcMode;
+        g_stopWhy = why;
+        g_corrFloor = corrFloor; g_corrHeight = corrHeight;
+    }
+};
+
 class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
-        Ref<PlayerObject> fake;
+        Ref<PlayerObject> fake;    // preview lines
+        Ref<PlayerObject> botFake; // bot and logger predictions
+        SimRun run;                // the preview's state between frames
         Ref<PlayerCheckpoint> cp;
         Ref<CCDrawNode> lines[4]; // hold/release for each player
         int turn = 0;
@@ -1722,7 +1749,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int nearbyAge = 0;
         bool linesClear = false;
         ~Fields() {
-            if (g_fakePlayer == fake.data()) g_fakePlayer = nullptr;
+            if (g_fakePlayer == fake.data() || g_fakePlayer == botFake.data()) g_fakePlayer = nullptr;
         }
     };
 
@@ -1762,7 +1789,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     void clearLines() {
-        g_previewBusy = false;
         for (auto& line : m_fields->lines) {
             if (line) line->clear();
         }
@@ -1795,20 +1821,20 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_objectLayer->addChild(d, 1000);
             line = d;
         }
-        if (!m_fields->fake) {
+        for (auto ref : {&m_fields->fake, &m_fields->botFake}) {
+            if (*ref) continue;
             auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
             if (!p) return false;
             p->setVisible(false);
             m_objectLayer->addChild(p);
-            m_fields->fake = p;
-            g_fakePlayer = p;
+            *ref = p;
         }
         if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
-        return m_fields->fake && m_fields->cp;
+        return m_fields->fake && m_fields->botFake && m_fields->cp;
     }
 
-    void trajStart(PlayerObject* src, bool hold) {
-        auto fake = m_fields->fake.data();
+    void trajStart(PlayerObject* fake, PlayerObject* src, bool hold) {
+        g_fakePlayer = fake;
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
         g_fakeStop = false;
@@ -1892,11 +1918,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // (the search passes the real input state, so this does not run for it)
         if (hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
 
-        // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
-        m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
-        m_fields->startX = fake->getPositionX();
-        m_fields->pts.clear();
-        m_fields->pts.push_back(fake->getPosition());
         g_simulating = false;
     }
 
@@ -2111,12 +2132,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 float* y, float* vy, int* flags, bool* stopped) {
         if (stopped) *stopped = false;
         if (!this->trajReady()) return 0;
-        auto fake = m_fields->fake.data();
+        auto fake = m_fields->botFake.data();
         auto path = draw ? bot::trace() : nullptr;
         bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
         float const dir = src->m_isGoingLeft ? -1.f : 1.f;
-        this->trajStart(src, held);
+        this->trajStart(fake, src, held);
         g_simulating = true;
         size_t pos = 0;
         g_ringsMet.clear();
@@ -2285,8 +2306,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // only count the ticks that were really checked
         int life = g_fakeDead || g_fakeStop ? i : ticks;
         if (stopped) *stopped = g_fakeStop && !g_fakeDead;
-        m_fields->left = 0;
-        m_fields->dirty = 15;
         return life;
     }
 
@@ -2333,15 +2352,23 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (job < 0) return; // everything cached: costs almost nothing
             m_fields->job = job;
             m_fields->dirty &= ~(1 << job);
-            this->trajStart(job < 2 ? m_player1 : m_player2, job % 2 == 0);
-            g_previewBusy = true;
+            auto fake = m_fields->fake.data();
+            this->trajStart(fake, job < 2 ? m_player1 : m_player2, job % 2 == 0);
+            // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
+            m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
+            m_fields->startX = fake->getPositionX();
+            m_fields->pts.clear();
+            m_fields->pts.push_back(fake->getPosition());
+            m_fields->run.save();
         }
+        m_fields->run.load();
         bool died = false;
-        if (!this->trajStep(died)) return; // old line stays on screen meanwhile
+        bool const done = this->trajStep(died);
+        m_fields->run.save();
+        if (!done) return; // old line stays on screen meanwhile
         char const* why = died ? "death" : g_fakeStop ? g_stopWhy
             : m_fields->left > 0 ? "screen edge" : "full length";
         m_fields->left = 0;
-        g_previewBusy = false;
 
         int job = m_fields->job;
         bool hold = job % 2 == 0;
