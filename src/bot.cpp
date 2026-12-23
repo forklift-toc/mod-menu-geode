@@ -1,6 +1,4 @@
 #include "bot.hpp"
-#include "brute.hpp"
-#include "input.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -701,7 +699,12 @@ namespace {
         s.pos = 0;
         // run the chosen plan once more and keep its positions
         if (auto pl = PlayLayer::get()) {
-            planLife = predictPlan(pl, horizon(), s.plan);
+            bool stopped = false;
+            planLife = predictPlan(pl, horizon(), s.plan, nullptr, nullptr, nullptr, &stopped);
+            // takeWindow() can pick a timing that was only safe up to something
+            // unknown, so don't call it fully safe (or checkpoint on it)
+            s.life = std::min(s.life, planLife);
+            s.blind = s.blind || stopped;
             planX = predictXs();
             planY = predictYs();
             planVy = predictVys();
@@ -1040,3 +1043,115 @@ class $modify(BotScheduler, CCScheduler) {
         }
     }
 };
+
+
+#ifdef GEODE_IS_ANDROID
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/ui/Notification.hpp>
+#include <link.h>
+#include <cstring>
+
+using namespace geode::prelude;
+
+// Recon: saves the machine code of the game's physics and collision functions.
+// Functions the mod (or any mod) hooks have their first few bytes replaced.
+namespace {
+struct Image { uintptr_t base = 0; ElfW(Phdr) const* ph = nullptr; int n = 0; char const* want; };
+
+int findImage(dl_phdr_info* info, size_t, void* data) {
+    auto img = static_cast<Image*>(data);
+    if (!info->dlpi_name || !std::strstr(info->dlpi_name, img->want)) return 0;
+    img->base = info->dlpi_addr;
+    img->ph = info->dlpi_phdr;
+    img->n = info->dlpi_phnum;
+    return 1;
+}
+
+// calls f(mangled name, address, size) for every exported function
+template <class F>
+bool forEachFunction(char const* lib, F&& f) {
+    Image img;
+    img.want = lib;
+    if (!dl_iterate_phdr(findImage, &img)) return false;
+    ElfW(Dyn) const* dyn = nullptr;
+    for (int i = 0; i < img.n; i++)
+        if (img.ph[i].p_type == PT_DYNAMIC)
+            dyn = reinterpret_cast<ElfW(Dyn) const*>(img.base + img.ph[i].p_vaddr);
+    if (!dyn) return false;
+    // Android leaves these as offsets, desktop Linux makes them addresses
+    auto at = [&](uintptr_t p) { return p < img.base ? img.base + p : p; };
+    ElfW(Sym) const* syms = nullptr;
+    char const* strs = nullptr;
+    uint32_t const* gnu = nullptr;
+    uint32_t const* sysv = nullptr;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        if (dyn->d_tag == DT_SYMTAB) syms = reinterpret_cast<ElfW(Sym) const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_STRTAB) strs = reinterpret_cast<char const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_GNU_HASH) gnu = reinterpret_cast<uint32_t const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_HASH) sysv = reinterpret_cast<uint32_t const*>(at(dyn->d_un.d_ptr));
+    }
+    if (!syms || !strs) return false;
+    uint32_t count = 0;
+    if (sysv) count = sysv[1];
+    else if (gnu) {
+        uint32_t const buckets = gnu[0], first = gnu[1], bloom = gnu[2];
+        auto bucket = reinterpret_cast<uint32_t const*>(reinterpret_cast<ElfW(Addr) const*>(gnu + 4) + bloom);
+        auto chain = bucket + buckets;
+        uint32_t last = 0;
+        for (uint32_t i = 0; i < buckets; i++) if (bucket[i] > last) last = bucket[i];
+        if (last >= first) {
+            while (!(chain[last - first] & 1)) last++;
+            count = last + 1;
+        }
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        auto const& s = syms[i];
+        if ((s.st_info & 0xf) != STT_FUNC || !s.st_value || !s.st_size) continue;
+        f(strs + s.st_name, img.base + s.st_value, static_cast<size_t>(s.st_size));
+    }
+    return count > 0;
+}
+
+    bool wanted(char const* name) {
+        for (auto key : {"12PlayerObject", "15GJBaseGameLayer", "9PlayLayer", "10GameObject",
+                         "18EnhancedGameObject", "10RingObject", "16PlayerCheckpoint"}) {
+            if (std::strstr(name, key)) return true;
+        }
+        return false;
+    }
+
+    void dumpGame() {
+        std::string out = fmt::format("gd {} {}\n", Loader::get()->getGameVersion(), GEODE_PLATFORM_NAME);
+        int found = 0;
+        bool ok = forEachFunction("libcocos2dcpp.so", [&](char const* name, uintptr_t addr, size_t size) {
+            if (!wanted(name) || size > 0x20000) return;
+            out += fmt::format("F {} {:x} {}\n", name, addr, size);
+            auto bytes = reinterpret_cast<unsigned char const*>(addr);
+            static char const hex[] = "0123456789abcdef";
+            for (size_t i = 0; i < size; i++) {
+                out += hex[bytes[i] >> 4];
+                out += hex[bytes[i] & 15];
+            }
+            out += '\n';
+            found++;
+        });
+        auto file = Mod::get()->getSaveDir() / "game-dump.txt";
+        bool saved = ok && found && utils::file::writeString(file, out).isOk();
+        Notification::create(saved ? fmt::format("Dumped {} functions", found) : std::string("Game dump failed"),
+            saved ? NotificationIcon::Success : NotificationIcon::Error, 3.f)->show();
+        log::info("game dump: {} functions, {}", found, file);
+    }
+}
+
+class $modify(DumpMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        static bool done = false;
+        if (!done && Mod::get()->getSettingValue<bool>("drift-logger")) {
+            done = true;
+            dumpGame();
+        }
+        return true;
+    }
+};
+#endif
