@@ -1,3 +1,4 @@
+
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -13,6 +14,7 @@ using namespace geode::prelude;
 
 std::vector<int> const& predictRings();
 char const* predictWhy();
+bool predictBusy();
 
 namespace {
     constexpr int WINDOW = 24;
@@ -218,6 +220,8 @@ class $modify(DriftPlayLayer, PlayLayer) {
             else if (pr.tick <= WINDOW + 1 && std::abs(m_player1->getPositionY() - pr.simY) > LIMIT)
                 compare(this, "DRIFT", "main.cpp trajStart() state copy, then usePortal()/applyBoost()");
         }
+        // a new prediction would throw away a half built preview line
+        if (predictBusy()) { pr.active = false; return; }
         pr.held = holdingJump(m_player1);
         pr.startX = m_player1->getPositionX();
         pr.startY = m_player1->getPositionY();
