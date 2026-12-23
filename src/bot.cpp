@@ -242,7 +242,7 @@ namespace {
             if (w.hot > 0 || known) {
                 if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
                 moving.push_back({obj, w.vel});
-                movingSet.insert(obj);
+                if (std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) movingSet.insert(obj);
                 if (w.hot > 0) anyHot = true;
             }
         }
