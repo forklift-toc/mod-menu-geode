@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -12,6 +11,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include "bot.hpp"
 #include <cstring>
 #include <array>
@@ -219,6 +219,13 @@ static std::string lenText() {
     return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
 }
 
+// speedhack and frame stepper
+static float g_speed = 1.f;
+static bool g_stepper = false;    // toggle in the Macro tab
+static bool g_frozen = false;     // stepper is holding the level still
+static int g_stepsLeft = 0;       // ticks still to run after "Step"
+static int g_stepCount = 1;       // ticks per tap
+
 // pathfinder tab: tracking only for now, no searching yet
 struct ClickInfo {
     double down;          // level time of the press
@@ -236,6 +243,9 @@ static char const* speedName(float s) {
 }
 
 $on_mod(Loaded) {
+    g_stepCount = std::max(1, Mod::get()->getSavedValue<int>("step-count", 1));
+    g_speed = static_cast<float>(Mod::get()->getSavedValue<double>("speedhack", 1.0));
+    if (!(g_speed > 0.f)) g_speed = 1.f;
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
     g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
 }
@@ -441,7 +451,7 @@ class $modify(TpsLayer, GJBaseGameLayer) {
         }
         double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
         double& left = m_fields->left;
-        left = std::min(left + dt, std::max(1.0 / 30, step * 2)); // step can be long at low TPS // after a lag spike, slow down rather than spiral
+        left = std::min(left + dt, std::max(std::max(1.f, g_speed) / 30.0, step * 2)); // step can be long at low TPS // after a lag spike, slow down rather than spiral
         auto const count = std::round(left / step);
         left -= count * step;
         if (count < 1) return; // below the frame rate, some frames have no physics step
@@ -1072,10 +1082,55 @@ protected:
         };
         add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 32.f);
         add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 0.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -30.f);
-        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -60.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -60.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 4.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 4.f);
+        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -22.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -22.f);
+
+        auto speedLbl = CCLabelBMFont::create("Speedhack", "bigFont.fnt");
+        speedLbl->setScale(0.35f);
+        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -48.f});
+        m_tabs[t].nodes.push_back(speedLbl);
+        auto speedIn = TextInput::create(80.f, "1.0");
+        speedIn->setScale(0.65f);
+        speedIn->setFilter("0123456789.");
+        speedIn->setMaxCharCount(20);
+        speedIn->setString(fmt::format("{}", g_speed));
+        speedIn->setCallback([](std::string const& s) {
+            float const v = std::strtof(s.c_str(), nullptr);
+            if (v <= 0.f) return; // still typing, e.g. "0."
+            g_speed = v;
+            Mod::get()->setSavedValue<double>("speedhack", g_speed);
+        });
+        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -48.f});
+        m_tabs[t].nodes.push_back(speedIn);
+        add(stepperText(), menu_selector(ModMenuWindow::onStepper), cx, -74.f);
+
+        auto stepsLbl = CCLabelBMFont::create("Steps per click", "bigFont.fnt");
+        stepsLbl->setScale(0.35f);
+        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -100.f});
+        m_tabs[t].nodes.push_back(stepsLbl);
+        auto stepsIn = TextInput::create(80.f, "1");
+        stepsIn->setScale(0.65f);
+        stepsIn->setCommonFilter(CommonFilter::Uint);
+        stepsIn->setMaxCharCount(9);
+        stepsIn->setString(std::to_string(g_stepCount));
+        stepsIn->setCallback([](std::string const& s) {
+            int const v = std::atoi(s.c_str());
+            if (v <= 0) return;
+            g_stepCount = v;
+            Mod::get()->setSavedValue<int>("step-count", v);
+        });
+        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -100.f});
+        m_tabs[t].nodes.push_back(stepsIn);
+    }
+
+    static char const* stepperText() { return g_stepper ? "Frame Stepper: ON" : "Frame Stepper: OFF"; }
+    void onStepper(CCObject* sender) {
+        g_stepper = !g_stepper;
+        g_frozen = g_stepper;
+        g_stepsLeft = 0;
+        relabel(sender, stepperText());
     }
 
     void stepMacro(int by) {
@@ -2782,6 +2837,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         this->scanLevel(1500);
         this->drawHitboxes();
+        this->updateTrajectory();
+    }
+
+    void updateTrajectory() {
         // no preview while the bot runs: they share the hidden player
         if (!g_trajOn || bot::isOn() || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
@@ -3204,4 +3263,98 @@ class $modify(TraceEditor, LevelEditorLayer) {
         for (auto const& t : f.boxes) drawBox(f.trail.data(), t.r, color);
     }
 };
-   
+
+// ---------- speedhack and frame stepper ----------
+class StepButtons : public CCMenu {
+public:
+    ButtonSprite* m_toggle = nullptr;
+
+    static StepButtons* create() {
+        auto ret = new StepButtons();
+        if (!ret->init()) { delete ret; return nullptr; }
+        ret->autorelease();
+        ret->setPosition({0.f, 0.f});
+        ret->setTouchPriority(-500); // taps here must not count as jumps
+        auto add = [ret](ButtonSprite* spr, float x, SEL_MenuHandler cb) {
+            spr->setScale(0.7f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, ret, cb);
+            btn->setPosition({x, 25.f});
+            ret->addChild(btn);
+        };
+        add(ButtonSprite::create("Step"), 35.f, menu_selector(StepButtons::onStep));
+        ret->m_toggle = ButtonSprite::create("Resume");
+        add(ret->m_toggle, 105.f, menu_selector(StepButtons::onResume));
+        return ret;
+    }
+
+    void onStep(CCObject*) {
+        if (g_frozen) g_stepsLeft = g_stepCount;
+        g_frozen = true; // while running, the first tap only freezes
+    }
+    void onResume(CCObject*) {
+        g_frozen = !g_frozen;
+        g_stepsLeft = 0;
+    }
+};
+
+class $modify(StepLayer, GJBaseGameLayer) {
+    // must run before the TPS hook, so one step is exactly one physics tick
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("GJBaseGameLayer::update", Priority::First);
+    }
+
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (!g_stepper || !g_frozen || !pl || static_cast<GJBaseGameLayer*>(pl) != this)
+            return GJBaseGameLayer::update(dt);
+        if (g_stepsLeft <= 0) {
+            static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
+            return;
+        }
+        // one tick per call; a big count carries on next frame so the game never hangs
+        auto const start = std::chrono::steady_clock::now();
+        do {
+            --g_stepsLeft;
+            int const tps = tpsctl::active ? tpsctl::get() : 240;
+            GJBaseGameLayer::update(std::min(1.f, m_gameState.m_timeWarp) / static_cast<float>(tps));
+        } while (g_stepsLeft > 0 && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(8));
+    }
+};
+
+class $modify(SpeedScheduler, CCScheduler) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        bool const playing = pl && !pl->m_isPaused;
+
+        if (pl && pl->m_uiLayer) {
+            auto menu = static_cast<StepButtons*>(pl->m_uiLayer->getChildByID("step-buttons"_spr));
+            if (!menu && g_stepper) {
+                menu = StepButtons::create();
+                menu->setID("step-buttons"_spr);
+                pl->m_uiLayer->addChild(menu, 1000);
+            }
+            if (menu) {
+                menu->setVisible(g_stepper);
+                menu->m_toggle->setString(g_frozen ? "Resume" : "Freeze");
+            }
+        }
+
+        // music follows the speed and stops while frozen
+        float const pitch = playing ? g_speed : 1.f;
+        bool const mute = playing && g_stepper && g_frozen;
+        static float lastPitch = 1.f;
+        static bool lastMute = false;
+        if (pitch != lastPitch || mute != lastMute) {
+            FMOD::ChannelGroup* master = nullptr;
+            auto audio = FMODAudioEngine::sharedEngine();
+            if (audio && audio->m_system && audio->m_system->getMasterChannelGroup(&master) == FMOD_OK && master) {
+                master->setPitch(pitch);
+                master->setPaused(mute);
+                lastPitch = pitch;
+                lastMute = mute;
+            }
+        }
+
+        CCScheduler::update(dt * pitch);
+    }
+};
