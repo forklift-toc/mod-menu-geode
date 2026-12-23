@@ -332,9 +332,27 @@ namespace {
         int missTick = 0;
         int quietDeath = 0; // where doing nothing dies
         double spent = 0.0, budget = 500.0;
+        std::deque<std::vector<int>> orbs; // clicks on orbs a plan passed through
+        std::set<std::vector<int>> orbSeen;
     } q;
 
     bool flying(PlayerObject* p) { return p->m_isShip || p->m_isBird || p->m_isDart || p->m_isSwing; }
+
+    // queue a click on each orb the last plan touched, to be tried first
+    void queueOrbs(std::vector<int> const& flips) {
+        for (int ring : predictRings()) {
+            for (int late : {0, 4, 8, -2, 12, 16, 20}) { // across the time spent on the orb
+                int const t = ring + late;
+                if (t < 0 || q.orbSeen.size() >= 400) continue;
+                std::vector<int> f;
+                for (int x : flips) if (x < t - 1) f.push_back(x);
+                if (s.held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
+                f.push_back(t);
+                f.push_back(t + 4);
+                if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
+            }
+        }
+    }
 
     // run one plan up to "end" ticks and remember it if it got furthest
     Eval eval(PlayLayer* pl, std::vector<int> const& flips, int end) {
@@ -350,6 +368,7 @@ namespace {
             branches.push_back({flips, e.got, e.y, e.vy, predictWhy(), q.phase == TREE});
         q.sims++;
         showBranch(e.got < end && !e.stopped);
+        if (e.got < horizon()) queueOrbs(flips);
         if (e.got > q.life) {
             q.life = e.got;
             q.best = flips;
@@ -498,6 +517,15 @@ namespace {
 
     // one simulation; true when the search is over
     bool advance(PlayLayer* pl) {
+        // orbs first, once we know that doing nothing is not enough
+        if (q.phase != QUIET && !q.orbs.empty()) {
+            auto const flips = q.orbs.front();
+            q.orbs.pop_front();
+            Eval e = eval(pl, flips, horizon());
+            if (e.got < horizon()) return false;
+            take(flips);
+            return true;
+        }
         if (q.phase == TREE) {
             if (q.at >= q.beam.size()) return layerDone();
             Cand c{q.beam[q.at].flips};
