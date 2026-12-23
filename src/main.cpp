@@ -1,5 +1,4 @@
 
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1056,7 +1055,8 @@ protected:
             });
         m_tpsIn->setMaxCharCount(7);
         m_macroName = TextInput::create(170.f, "name");
-        m_macroName->setCommonFilter(CommonFilter::Name);
+        // the "Name" preset drops typed numbers, so list what is allowed
+        m_macroName->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
         m_macroName->setMaxCharCount(20);
         m_macroName->setString(macro::name);
         m_macroName->setCallback([](std::string const& s) { if (!s.empty()) macro::name = s; });
@@ -3076,3 +3076,4 @@ class $modify(TraceEditor, LevelEditorLayer) {
         for (auto const& t : f.boxes) drawBox(f.trail.data(), t.r, color);
     }
 };
+ 
