@@ -13,6 +13,10 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include "bot.hpp"
+#include <cstring>
+#ifdef GEODE_IS_ANDROID64
+#include <dlfcn.h>
+#endif
 #include <algorithm>
 #include <sstream>
 #include <algorithm>
@@ -324,46 +328,88 @@ namespace macro {
 }
 
 // ---------- TPS control ----------
-// Above 240, one frame's update is run as many small updates. With the delta
-// passed through untouched, each of them is a single physics step of 1/TPS.
+// GD works out the number of physics steps per frame with a fixed 240 inside
+// GJBaseGameLayer::update, so that calculation has to be patched (same spot as
+// Eclipse Menu's TPS bypass). If the code isn't found, the game stays at 240.
 namespace tpsctl {
-    int target = 0; // 0 until loaded
-    bool splitting = false;
+    int target = 0;      // 0 until loaded
+    uint32_t ticks = 0;  // read by the patched game code
+    geode::Patch* patch = nullptr;
+    bool searched = false, active = false;
+
+    // switches the patch on or off, false if this game version isn't supported
+    bool apply(bool on) {
+#ifdef GEODE_IS_ANDROID64
+        if (on && !searched) {
+            searched = true;
+            auto func = static_cast<uint8_t*>(dlsym(RTLD_DEFAULT, "_ZN15GJBaseGameLayer6updateEf"));
+            uint8_t const sig[] = {0xAB, 0x19, 0x60, 0x1E, 0x0A, 0x10, 0x62, 0x1E, 0x6A, 0x09, 0x6A, 0x1E};
+            for (size_t i = 0; func && i < 0x500; i += 4) {
+                if (std::memcmp(func + i, sig, sizeof(sig))) continue;
+                auto ptr = reinterpret_cast<uint64_t>(&ticks);
+                std::vector<uint32_t> code;
+                for (uint32_t hw = 0; hw < 4; ++hw) // mov x9, &ticks
+                    code.push_back((hw ? 0xF2800000u : 0xD2800000u) | (hw << 21)
+                        | (static_cast<uint32_t>((ptr >> (16 * hw)) & 0xFFFF) << 5) | 9);
+                code.push_back(0xB9400120); // ldr w0, [x9]
+                code.push_back(0x14000005); // b to sig + 0x28
+                auto raw = reinterpret_cast<uint8_t const*>(code.data());
+                auto res = geode::Mod::get()->patch(func + i, geode::ByteVector(raw, raw + code.size() * 4));
+                if (res) patch = res.unwrap();
+                break;
+            }
+        }
+#endif
+        if (!patch) return false;
+        if (on != patch->isEnabled() && !patch->toggle(on)) return false;
+        active = on;
+        return true;
+    }
     int get() {
-        if (!target) target = geode::Mod::get()->getSavedValue<int>("tps", 240);
+        if (!target) target = std::clamp(geode::Mod::get()->getSavedValue<int>("tps", 240), 240, 1920);
         return target;
     }
-    void change(int by) {
-        target = std::clamp(get() + by, 240, 1920);
+    void set(int value) {
+        target = std::clamp(value, 240, 1920);
         geode::Mod::get()->setSavedValue<int>("tps", target);
     }
 }
 
 class $modify(TpsLayer, GJBaseGameLayer) {
-    struct Fields { double left = 0.0; };
+    struct Fields { double left = 0.0; double extra = 0.0; };
+
+    int wantedTps() {
+        auto pl = PlayLayer::get();
+        return pl && static_cast<GJBaseGameLayer*>(pl) == this ? tpsctl::get() : 240;
+    }
 
     double getModifiedDelta(float dt) {
-        if (tpsctl::splitting) return static_cast<double>(dt) * std::min(1.f, m_gameState.m_timeWarp);
-        return GJBaseGameLayer::getModifiedDelta(dt);
+        if (!tpsctl::active) return GJBaseGameLayer::getModifiedDelta(dt);
+        if (m_resumeTimer > 0) {
+            --m_resumeTimer;
+            dt = 0.f;
+        }
+        double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
+        double const total = dt + m_fields->extra;
+        double const used = std::round(total / step) * step;
+        m_fields->extra = total - used;
+        return used;
     }
 
     void update(float dt) {
-        auto pl = PlayLayer::get();
-        int const tps = tpsctl::get();
-        if (tps <= 240 || dt <= 0.f || !pl || static_cast<GJBaseGameLayer*>(pl) != this
-            || pl->m_isPaused || m_resumeTimer > 0) {
+        if (tpsctl::get() > 240) tpsctl::apply(true);
+        else if (tpsctl::active) tpsctl::apply(false);
+        if (!tpsctl::active) {
             GJBaseGameLayer::update(dt);
             return;
         }
-        double const step = 1.0 / tps;
+        double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
         double& left = m_fields->left;
-        left = std::min(left + dt, 0.05); // after a lag spike, slow down rather than spiral
-        tpsctl::splitting = true;
-        while (left >= step && PlayLayer::get() == pl && !pl->m_isPaused) {
-            left -= step;
-            GJBaseGameLayer::update(static_cast<float>(step));
-        }
-        tpsctl::splitting = false;
+        left = std::min(left + dt, 0.1); // after a lag spike, slow down rather than spiral
+        auto const count = std::round(left / step);
+        left -= count * step;
+        tpsctl::ticks = static_cast<uint32_t>(count);
+        GJBaseGameLayer::update(static_cast<float>(count * step));
     }
 };
 
@@ -930,14 +976,20 @@ protected:
 
     // ---------- the "Macro" tab ----------
     TextInput* m_macroName = nullptr;
-    CCLabelBMFont* m_tpsLabel = nullptr;
+    TextInput* m_tpsIn = nullptr;
 
-    void setTps(int by) {
-        tpsctl::change(by);
-        m_tpsLabel->setString(fmt::format("TPS: {}", tpsctl::get()).c_str());
+    void checkTps() {
+        if (tpsctl::get() > 240 && !tpsctl::apply(true)) {
+            tpsctl::set(240);
+            m_tpsIn->setString("240");
+            macro::say("TPS bypass not supported on this game version");
+        }
     }
-    void onTpsDown(CCObject*) { this->setTps(-240); }
-    void onTpsUp(CCObject*) { this->setTps(240); }
+    void onTps(CCObject* sender) {
+        tpsctl::set(tpsctl::get() + sender->getTag());
+        m_tpsIn->setString(std::to_string(tpsctl::get()));
+        this->checkTps();
+    }
     bool m_confirmDelete = false;
 
     static char const* recordText() { return macro::recording ? "Stop and Save" : "Record"; }
@@ -946,11 +998,11 @@ protected:
     void buildMacroTab() {
         int t = this->addTab("Macro");
         float cx = 51.f;
-        auto tpsLabel = CCLabelBMFont::create(fmt::format("TPS: {}", tpsctl::get()).c_str(), "bigFont.fnt");
-        tpsLabel->setScale(0.45f);
-        m_tpsLabel = tpsLabel;
-        m_mainLayer->addChildAtPosition(tpsLabel, Anchor::Center, {cx, 64.f});
-        m_tabs[t].nodes.push_back(tpsLabel);
+        m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create("TPS", "bigFont.fnt"), tpsctl::get(),
+            menu_selector(ModMenuWindow::onTps), 240, [this](int v) {
+                tpsctl::set(v);
+                if (v > 240) this->checkTps();
+            });
         m_macroName = TextInput::create(170.f, "name");
         m_macroName->setCommonFilter(CommonFilter::Name);
         m_macroName->setMaxCharCount(20);
@@ -964,8 +1016,6 @@ protected:
             m_tabs[t].nodes.push_back(btn);
         };
         add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 32.f);
-        add("-", menu_selector(ModMenuWindow::onTpsDown), cx - 85.f, 64.f);
-        add("+", menu_selector(ModMenuWindow::onTpsUp), cx + 85.f, 64.f);
         add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
         add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 0.f);
         add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -30.f);
