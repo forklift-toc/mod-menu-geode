@@ -14,6 +14,7 @@
 #include <Geode/modify/CCDirector.hpp>
 #include "bot.hpp"
 #include <cstring>
+#include <array>
 #ifdef GEODE_IS_ANDROID64
 #include <dlfcn.h>
 #endif
@@ -188,9 +189,9 @@ static float g_realDt = 0.25f; // step the game last used for the real player
 static bool hbGet(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
 static int hbTrailLen() { return std::clamp(Mod::get()->getSavedValue<int>("hb-len", 120), 30, 480); }
 // the first four keep their old order, the two new ones are added at the end
-static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects", "hb-inf", "hb-opt"};
-static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes", "Infinite Trail", "Optimize"};
-static constexpr int HB_COUNT = 6;
+static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects", "hb-inf", "hb-opt", "hb-paths"};
+static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes", "Infinite Trail", "Optimize", "Object Paths"};
+static constexpr int HB_COUNT = 7;
 
 // how many extra boxes may overlap each other when Optimize is on (0 = none)
 static int hbOverlap() { return std::clamp(Mod::get()->getSavedValue<int>("hb-overlap", 0), 0, 20); }
@@ -431,12 +432,15 @@ class $modify(MacroInput, GJBaseGameLayer) {
 };
 
 static std::vector<TrailBox> g_steps; // one box per physics step, drawn each frame
+static bool g_editorTest = false;     // an editor playtest is running
 
 class $modify(MacroPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (pl && dt > 0.f && !m_isDead && g_steps.size() < 4000 && (pl->m_player1 == this || pl->m_player2 == this))
-            g_steps.push_back({this->getObjectRect(), pl->m_player2 == this ? 1 : 0});
+        GJBaseGameLayer* game = pl;
+        if (!game && g_editorTest) game = LevelEditorLayer::get();
+        if (game && dt > 0.f && !m_isDead && g_steps.size() < 4000 && (game->m_player1 == this || game->m_player2 == this))
+            g_steps.push_back({this->getObjectRect(), game->m_player2 == this ? 1 : 0});
         if (pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             // level time advances once per physics step, whatever mod sets the TPS
             double const time = pl->m_gameState.m_levelTime;
@@ -935,7 +939,7 @@ protected:
         for (int i = 0; i < HB_COUNT; i++) {
             auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
             btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 78.f - i * 24.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 82.f - i * 20.f});
             reg(btn);
         }
         m_hbLenLbl = CCLabelBMFont::create(hbLenText().c_str(), "chatFont.fnt");
@@ -2003,7 +2007,9 @@ static float roundRadius(GameObject* obj) {
 
 static OBB2D* tiltedBox(GameObject* obj) {
     float turn = std::fmod(std::abs(obj->getRotation()), 90.f);
-    return turn > 0.1f && turn < 89.9f ? obj->getOrientedBox() : nullptr;
+    if (turn <= 0.1f || turn >= 89.9f) return nullptr;
+    obj->updateOrientedBox(); // it can be stale until the game collides with the object
+    return obj->getOrientedBox();
 }
 
 // does this upright box touch the object's real shape (circle, tilted or flat)?
@@ -2459,7 +2465,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     static_cast<int>(rect.size.width), static_cast<int>(rect.size.height),
                     static_cast<int>(obj->m_objectType)
                 );
-                if (!seen.insert(key).second) continue;
+                // slopes with the same box can face different ways, so keep them all
+                if (obj->m_objectType != GameObjectType::Slope && !seen.insert(key).second) continue;
             }
             auto type = obj->m_objectType;
             bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
@@ -2478,8 +2485,25 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             OBB2D* obb = tiltedBox(obj);
             if (obb) {
-                for (int k = 0; k < 4; k++)
-                    d->drawSegment(obb->m_corners[k], obb->m_corners[(k + 1) % 4], 0.4f, color);
+                // join the corners in order around the middle, so edges never cross
+                std::array<CCPoint, 4> c = {obb->m_corners[0], obb->m_corners[1], obb->m_corners[2], obb->m_corners[3]};
+                CCPoint mid = (c[0] + c[1] + c[2] + c[3]) / 4.f;
+                std::sort(c.begin(), c.end(), [mid](CCPoint const& a, CCPoint const& b) {
+                    return std::atan2(a.y - mid.y, a.x - mid.x) < std::atan2(b.y - mid.y, b.x - mid.x);
+                });
+                for (int k = 0; k < 4; k++) d->drawSegment(c[k], c[(k + 1) % 4], 0.4f, color);
+            } else if (type == GameObjectType::Slope) {
+                // a plain slope is solid below the line from bottom left to top right;
+                // flip and turn those three corners the same way as the object
+                float const sx = obj->m_isFlipX ? -1.f : 1.f, sy = obj->m_isFlipY ? -1.f : 1.f;
+                float const a = obj->getRotation() * 0.0174532925f;
+                auto corner = [&](float x, float y) {
+                    x *= sx; y *= sy;
+                    float rx = x * std::cos(a) + y * std::sin(a), ry = y * std::cos(a) - x * std::sin(a);
+                    return CCPoint{rect.getMidX() + rx * rect.size.width / 2.f, rect.getMidY() + ry * rect.size.height / 2.f};
+                };
+                CCPoint const p[3] = {corner(-1.f, -1.f), corner(1.f, -1.f), corner(1.f, 1.f)};
+                for (int k = 0; k < 3; k++) d->drawSegment(p[k], p[(k + 1) % 3], 0.4f, color);
             } else {
                 drawBox(d, rect, color);
             }
@@ -2878,4 +2902,128 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     return life;
 }
   
- 
+
+// ---------- object paths (playing and editor) and the editor hitbox trail ----------
+#include <Geode/modify/LevelEditorLayer.hpp>
+#include <unordered_map>
+
+// Draws where objects in groups have moved. Only those can be moved by triggers.
+struct PathTracer {
+    Ref<CCDrawNode> node;
+    std::vector<std::pair<GameObject*, CCPoint>> objects; // last seen position
+    bool scanned = false;
+    int segments = 0;
+
+    void clear() {
+        if (node) node->clear();
+        objects.clear();
+        scanned = false;
+        segments = 0;
+    }
+    void update(GJBaseGameLayer* game) {
+        if (!hbGet("hb-paths")) return this->clear();
+        if (!game->m_objectLayer || !game->m_objects) return;
+        if (!node) {
+            node = CCDrawNode::create();
+            game->m_objectLayer->addChild(node, 1000);
+        }
+        if (!scanned) {
+            scanned = true;
+            for (auto obj : CCArrayExt<GameObject*>(game->m_objects))
+                if (obj && !obj->m_isTrigger && obj->m_groupCount > 0)
+                    objects.push_back({obj, obj->getRealPosition()});
+            return;
+        }
+        for (auto& [obj, last] : objects) {
+            CCPoint const now = obj->getRealPosition();
+            if (ccpDistanceSQ(now, last) < 1.f) continue;
+            if (segments >= 12000) { node->clear(); segments = 0; } // keep the lag bounded
+            node->drawSegment(last, now, 0.5f, ccc4f(1.f, 0.9f, 0.1f, 0.8f));
+            segments++;
+            last = now;
+        }
+    }
+};
+
+class $modify(PathTracePlayLayer, PlayLayer) {
+    struct Fields { PathTracer paths; };
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        m_fields->paths.clear();
+        g_steps.clear();
+    }
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        m_fields->paths.update(this);
+    }
+};
+
+class $modify(TraceEditor, LevelEditorLayer) {
+    struct Fields {
+        PathTracer paths;
+        Ref<CCDrawNode> trail;
+        std::deque<TrailBox> boxes;
+        CCRect last[2];
+        bool hasLast[2] = {false, false};
+        int drawn = 0;
+    };
+
+    void clearTraces() {
+        m_fields->paths.clear();
+        if (m_fields->trail) m_fields->trail->clear();
+        m_fields->boxes.clear();
+        m_fields->hasLast[0] = m_fields->hasLast[1] = false;
+        m_fields->drawn = 0;
+        g_steps.clear();
+    }
+    bool init(GJGameLevel* level, bool noUI) {
+        g_editorTest = false;
+        g_steps.clear();
+        return LevelEditorLayer::init(level, noUI);
+    }
+    void onPlaytest() {
+        this->clearTraces();
+        LevelEditorLayer::onPlaytest();
+        g_editorTest = true;
+    }
+    void onStopPlaytest() {
+        g_editorTest = false;
+        LevelEditorLayer::onStopPlaytest();
+        this->clearTraces(); // objects jump back, so the old lines would be wrong
+    }
+    void postUpdate(float dt) {
+        LevelEditorLayer::postUpdate(dt);
+        if (!g_editorTest) return;
+        m_fields->paths.update(this);
+        this->drawTrail();
+    }
+    void drawTrail() {
+        std::vector<TrailBox> steps;
+        steps.swap(g_steps);
+        auto& f = *m_fields.self();
+        if (!hbGet("hb-trail")) {
+            if (f.trail) f.trail->clear();
+            f.boxes.clear();
+            return;
+        }
+        if (!m_objectLayer) return;
+        if (!f.trail) {
+            f.trail = CCDrawNode::create();
+            m_objectLayer->addChild(f.trail, 1001);
+        }
+        bool const inf = hbGet("hb-inf"), opt = hbGet("hb-opt");
+        auto const color = ccc4f(1.f, 0.6f, 0.f, 0.5f);
+        for (auto const& t : steps) {
+            if (opt && f.hasLast[t.who] && !movedEnough(t.r, f.last[t.who])) continue;
+            f.last[t.who] = t.r;
+            f.hasLast[t.who] = true;
+            if (!inf) f.boxes.push_back(t);
+            else if (f.drawn < 20000) { drawBox(f.trail.data(), t.r, color); f.drawn++; }
+        }
+        if (inf) return;
+        size_t const cap = static_cast<size_t>(hbTrailLen()) * 4 * (m_gameState.m_isDualMode ? 2 : 1);
+        while (f.boxes.size() > cap) f.boxes.pop_front();
+        f.trail->clear();
+        for (auto const& t : f.boxes) drawBox(f.trail.data(), t.r, color);
+    }
+};
