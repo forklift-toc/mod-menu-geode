@@ -145,6 +145,7 @@ static EditorUI* currentEditorUI() {
 static bool g_trajOn = false;
 static int g_trajLen = 90;
 static PlayerObject* g_fakePlayer = nullptr;
+static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
@@ -520,6 +521,8 @@ class $modify(MacroLevel, PlayLayer) {
         PlayLayer::onQuit();
     }
 };
+
+std::string driftTest(PlayLayer* pl); // defined near predictPlan
 
 class ModMenuWindow : public Popup {
 public:
@@ -1141,6 +1144,21 @@ protected:
         add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), -76.f);
 
         add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), -100.f);
+        auto drift = this->makeBtn("Drift Test", menu_selector(ModMenuWindow::onDriftTest), 0.6f);
+        m_buttonMenu->addChildAtPosition(drift, Anchor::Center, {cx + 130.f, 72.f});
+        m_tabs[t].nodes.push_back(drift);
+    }
+
+    void onDriftTest(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl || !pl->m_player1 || pl->m_player1->m_isDead || bot::isOn() ||
+            pl->m_gameState.m_isDualMode) {
+            Notification::create("Play a level, bot off, not in dual", NotificationIcon::Info, 2.f)->show();
+            return;
+        }
+        auto text = driftTest(pl);
+        utils::clipboard::write(text);
+        FLAlertLayer::create("Drift Test", text, "OK")->show();
     }
 
     void onCopyLearned(CCObject*) {
@@ -2113,6 +2131,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;    // preview lines
         Ref<PlayerObject> botFake; // bot and logger predictions
+        Ref<PlayerObject> snapFake; // drift test: resumes from a saved state
         SimRun run;                // the preview's state between frames
         Ref<PlayerCheckpoint> cp;
         Ref<CCDrawNode> lines[4]; // hold/release for each player
@@ -2144,7 +2163,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int nearbyAge = 0;
         bool linesClear = false;
         ~Fields() {
-            if (g_fakePlayer == fake.data() || g_fakePlayer == botFake.data()) g_fakePlayer = nullptr;
+            if (g_fakePlayer == fake.data() || g_fakePlayer == botFake.data()
+                || g_fakePlayer == snapFake.data()) g_fakePlayer = nullptr;
         }
     };
 
@@ -2216,7 +2236,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_objectLayer->addChild(d, 1000);
             line = d;
         }
-        for (auto ref : {&m_fields->fake, &m_fields->botFake}) {
+        for (auto ref : {&m_fields->fake, &m_fields->botFake, &m_fields->snapFake}) {
             if (*ref) continue;
             auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
             if (!p) return false;
@@ -2225,7 +2245,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             *ref = p;
         }
         if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
-        return m_fields->fake && m_fields->botFake && m_fields->cp;
+        return m_fields->fake && m_fields->botFake && m_fields->snapFake && m_fields->cp;
     }
 
     void trajStart(PlayerObject* fake, PlayerObject* src, bool hold) {
@@ -2604,6 +2624,17 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         size_t nextEdge = 0;
         int i = 0;
         for (; i < ticks; i++) {
+            if (i == g_splitAt) {
+                // copy the state into a different player and carry on with that one,
+                // so anything the copy misses shows up as drift
+                SimRun keep;
+                keep.save();
+                auto next = m_fields->snapFake.data();
+                this->trajStart(next, fake, held);
+                keep.load();
+                fake = g_fakePlayer = next;
+                g_simulating = true;
+            }
             bool pressed = false;
             bool const wasGround = fake->m_isOnGround, wasFlipped = fake->m_isUpsideDown;
             while (pos < flips.size() && flips[pos] <= i) {
@@ -2950,7 +2981,35 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
-  
+
+// run each plan straight through, then again moving to a saved copy halfway,
+// and compare every tick
+std::string driftTest(PlayLayer* pl) {
+    constexpr int TICKS = 480, SPLIT = 240;
+    std::string out;
+    for (int gap : {0, 60, 25}) { // no clicks, slow taps, fast taps
+        std::vector<int> flips;
+        for (int t = 10; gap && t < TICKS; t += gap) flips.push_back(t);
+        g_splitAt = -1;
+        int const lifeA = predictPlan(pl, TICKS, flips);
+        auto const xs = g_xs, ys = g_ys, vys = g_vys;
+        g_splitAt = SPLIT;
+        int const lifeB = predictPlan(pl, TICKS, flips);
+        g_splitAt = -1;
+        std::string result = "match";
+        for (size_t i = 0; i < std::min(xs.size(), g_xs.size()); i++) {
+            float const dx = g_xs[i] - xs[i], dy = g_ys[i] - ys[i], dv = g_vys[i] - vys[i];
+            if (dx != 0.f || dy != 0.f || dv != 0.f) {
+                result = fmt::format("DRIFT at tick {} dx {:.4f} dy {:.4f} dv {:.4f}", i, dx, dy, dv);
+                break;
+            }
+        }
+        if (result == "match" && lifeA != lifeB) result = "DIFFERENT END";
+        if (static_cast<int>(xs.size()) <= SPLIT) result = "not tested (ended before the split)";
+        out += fmt::format("gap {}: {} (lived {} / {})\n", gap, result, lifeA, lifeB);
+    }
+    return out;
+}
 
 // ---------- object paths (playing and editor) and the editor hitbox trail ----------
 #include <Geode/modify/LevelEditorLayer.hpp>
@@ -3145,4 +3204,4 @@ class $modify(TraceEditor, LevelEditorLayer) {
         for (auto const& t : f.boxes) drawBox(f.trail.data(), t.r, color);
     }
 };
-  
+   
