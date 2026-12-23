@@ -1,2809 +1,1160 @@
-#include <Geode/Geode.hpp>
-#include <Geode/ui/Popup.hpp>
-#include <Geode/ui/TextInput.hpp>
-#include <Geode/ui/Notification.hpp>
-#include <Geode/modify/EditorUI.hpp>
-#include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/GameObject.hpp>
-#include <Geode/modify/RingObject.hpp>
-#include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/EnhancedGameObject.hpp>
-#include <Geode/modify/PlayLayer.hpp>
-#include <Geode/modify/MenuLayer.hpp>
-#include <Geode/modify/CCDirector.hpp>
+
 #include "bot.hpp"
-#include <algorithm>
-#include <sstream>
+#include <Geode/ui/Notification.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
-#include <functional>
 #include <deque>
 #include <map>
+// needed for best-first search
+#include <queue>
 #include <set>
+#include <unordered_set>
 #include <tuple>
-
-#include <sstream>
 
 using namespace geode::prelude;
 
-static std::string triggerName(int id) {
-    switch (id) {
-        case 901: return "Move";
-        case 1346: return "Rotate";
-        case 2067: return "Scale";
-        case 1007: return "Alpha";
-        case 1006: return "Pulse";
-        case 1049: return "Toggle";
-        case 1268: return "Spawn";
-        case 1347: return "Follow";
-        case 1585: return "Animate";
-        case 1616: return "Stop";
-        default: return fmt::format("Trigger {}", id);
-    }
-}
+// defined in main.cpp: orb touches of the last prediction
+std::vector<int> const& predictRings();
+char const* predictWhy();
+std::vector<float> const& predictVys();
+std::vector<int> const& predictStates();
+cocos2d::CCPoint predictOther(); // dual: player 2 height and speed, else 0
+int predictMissed();
+GameObject* predictMissedPortal();
+void predictIgnore(GameObject* portal);
+std::vector<float> const& predictXs();
+std::vector<char> const& predictLive();
+std::vector<float> const& predictYs();
+std::vector<float> const& predictYs2();
 
-// things that can target a group but aren't real triggers
-static bool isNotTrigger(int id) {
-    switch (id) {
-        // jump pads
-        case 35: case 67: case 140: case 1332:
-        // jump orbs
-        case 36: case 84: case 141: case 1022: case 1330: case 1333:
-        case 1594: case 1704: case 1751:
-        // portals
-        case 10: case 11: case 12: case 13: case 45: case 46: case 47:
-        case 99: case 101: case 111: case 286: case 287: case 660:
-        case 745: case 747: case 749: case 1331: case 1933:
-        // coins and collision blocks
-        case 142: case 1329: case 1816:
+// Path bot. Follows one path and only tries a new click when that path dies.
+
+namespace {
+    constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
+    constexpr int REPLAN = 48;    // ticks between checks
+    constexpr int BLIND_SIMS = 64; // when the best path ends in something unknown, more searching rarely helps
+
+    constexpr int FINE = 20;      // try every tick this close to a death
+    constexpr int COMMIT = 120;   // flight: safe this long is enough to move
+    constexpr int STALL = 80;     // sims without progress before moving on
+
+    float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
+    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
+    int horizon() { return HORIZON * stepsPer240(); } // always 1 second
+
+    // How good a path is. Safe the whole way beats "safe until something unknown",
+    // which beats a known death; inside each group later is better.
+    int pathScore(int got, bool stopped) {
+        if (got >= horizon()) return 3 * horizon();
+        return got * 2 + (stopped ? 1 : 0); // survival first
+    }
+    // safe, or unknown no sooner than half a second ahead
+    bool goodEnough(int score) { return score >= 3 * horizon() || (score >= horizon() && score % 2); }
+
+    struct State {
+        bool on = false;
+        std::vector<int> plan;    // flip ticks, counted from the last check
+        int off = REPLAN;
+        size_t pos = 0;
+        bool held = false;
+        int sims = 0, life = 0;
+        bool blind = false;       // last search ran into something unknown
+    } s;
+
+    // ---- swarm view -------------------------------------------------------
+
+    constexpr int MAX_PATHS = 24;
+    Ref<CCDrawNode> swarm;
+    std::vector<CCPoint> path, bestPath;
+    int drawn = 0;
+
+    bool trialOn() { return Mod::get()->getSavedValue<bool>("bot-trial", false); }
+    bool swarmOn() { return Mod::get()->getSavedValue<bool>("bot-swarm", false); }
+
+    void drawPath(std::vector<CCPoint> const& pts, ccColor4F col, float width) {
+        for (size_t i = 1; i < pts.size(); i++) swarm->drawSegment(pts[i - 1], pts[i], width, col);
+    }
+
+    void clearSwarm(PlayLayer* pl) {
+        if (swarm) swarm->removeFromParent();
+        swarm = nullptr;
+        drawn = 0;
+        bestPath.clear();
+        if (!pl || !swarmOn() || !pl->m_objectLayer) return;
+        swarm = CCDrawNode::create();
+        pl->m_objectLayer->addChild(swarm, 999);
+    }
+
+    // green survived, red with an X died
+    void showBranch(bool died) {
+        if (!swarm || path.empty() || drawn >= MAX_PATHS) return;
+        drawn++;
+        auto col = died ? ccc4f(1.f, 0.2f, 0.2f, 0.2f) : ccc4f(0.2f, 1.f, 0.3f, 0.2f);
+        drawPath(path, col, 0.25f);
+        if (!died) return;
+        auto p = path.back();
+        swarm->drawSegment({p.x - 3.f, p.y - 3.f}, {p.x + 3.f, p.y + 3.f}, 0.6f, col);
+        swarm->drawSegment({p.x - 3.f, p.y + 3.f}, {p.x + 3.f, p.y - 3.f}, 0.6f, col);
+    }
+
+    // ---- moving objects ---------------------------------------------------
+
+    struct Seen { CCPoint pos; double t = 0.0; CCPoint vel{0.f, 0.f}; int hot = 0; };
+    std::vector<GameObject*> close, trig;
+    std::vector<bot::Mover> moving;
+    std::unordered_set<GameObject*> movingSet; // fast lookup for the predictor
+    std::map<GameObject*, Seen> watch;
+    int rescan = 0;
+    bool anyHot = false; // something nearby is moving right now
+    // where each mover was when the player was at each x. Kept between attempts,
+    // so after one death a movement is known ahead of time
+    std::map<GameObject*, std::map<int, CCPoint>> tracks;
+    int nowKey = 0; // level time in 1/240 s
+    constexpr size_t MAX_TRACK = 250000; // recorded positions, so memory can't grow forever
+    size_t trackCount = 0;
+
+    bool recorded(GameObject* obj, int x, CCPoint& out) {
+        auto t = tracks.find(obj);
+        if (t == tracks.end()) return false;
+        auto hi = t->second.lower_bound(x);
+        if (hi == t->second.end()) {
+            // past the record: if it had come to rest, it stays there
+            if (t->second.size() < 2) return false;
+            auto last = std::prev(hi), before = std::prev(last);
+            if (std::abs(last->second.x - before->second.x) > 0.05f ||
+                std::abs(last->second.y - before->second.y) > 0.05f) return false;
+            out = last->second;
             return true;
-        default:
-            return false;
-    }
-}
-
-// calls fn(groupID) for each group the object is really in
-template <class F>
-static void forEachGroup(GameObject* obj, F&& fn) {
-    if (!obj || !obj->m_groups) return;
-    int n = std::min<int>(obj->m_groupCount, 10);
-    for (int i = 0; i < n; i++) {
-        int g = (*obj->m_groups)[i];
-        if (g > 0) fn(g);
-    }
-}
-
-static bool inGroup(GameObject* obj, int id) {
-    bool found = false;
-    forEachGroup(obj, [&](int g) { found = found || g == id; });
-    return found;
-}
-
-// group a trigger targets (a Pulse on a color channel is not a group)
-static int targetOf(EffectGameObject* e) {
-    if (e->m_objectID == 1006 && e->m_pulseTargetType != 1) return 0;
-    return e->m_targetGroupID;
-}
-
-// second group some triggers use (move-to target, follow, rotate center)
-static int secondOf(EffectGameObject* e) {
-    return e->m_centerGroupID;
-}
-
-struct GroupInfo {
-    int objs = 0;
-    std::map<int, int> triggers; // trigger object id -> how many
-};
-
-static bool isRealTrigger(GameObject* obj) {
-    if (!obj || !obj->m_isTrigger) return false;
-    if (isNotTrigger(obj->m_objectID)) return false;
-    return typeinfo_cast<EffectGameObject*>(obj) != nullptr;
-}
-
-static bool targetsGroup(GameObject* obj, int id) {
-    if (id <= 0 || !isRealTrigger(obj)) return false;
-    auto eff = static_cast<EffectGameObject*>(obj);
-    return targetOf(eff) == id || secondOf(eff) == id;
-}
-
-// same group id = same colour, like a colour channel swatch
-static ccColor3B groupColor(int id) {
-    float h = std::fmod(id * 47.f, 360.f) / 60.f;
-    float x = 1.f - std::fabs(std::fmod(h, 2.f) - 1.f);
-    float r = 0.f, g = 0.f, b = 0.f;
-    switch (static_cast<int>(h)) {
-        case 0: r = 1.f; g = x; break;
-        case 1: r = x; g = 1.f; break;
-        case 2: g = 1.f; b = x; break;
-        case 3: g = x; b = 1.f; break;
-        case 4: r = x; b = 1.f; break;
-        default: r = 1.f; b = x; break;
-    }
-    return ccc3(
-        static_cast<GLubyte>(70 + r * 160),
-        static_cast<GLubyte>(70 + g * 160),
-        static_cast<GLubyte>(70 + b * 160)
-    );
-}
-
-// the editor only exists sometimes, so always look it up fresh
-static EditorUI* currentEditorUI() {
-    auto lel = LevelEditorLayer::get();
-    return lel ? lel->m_editorUI : nullptr;
-}
-
-// trajectory settings, shared by the menu and the PlayLayer hook
-static bool g_trajOn = false;
-static int g_trajLen = 90;
-static PlayerObject* g_fakePlayer = nullptr;
-static bool g_fakeDead = false;
-static bool g_fakeStop = false;  // prediction ends at things we must not activate
-static bool g_simulating = false;
-static bool g_fakeHold = false;          // is this path holding jump?
-static std::set<GameObject*> g_used;     // pads/orbs already used by this path
-static char const* g_stopWhy = "";
-static PlayerObject* g_src = nullptr; // real player the hidden one is copying
-char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
-// ticks at which the simulated player first touched each orb
-static int g_simTick = 0;
-static bool g_predicting = false; // the bot is predicting, not the preview line
-static std::set<GameObject*> g_ringsMet;
-static std::vector<int> g_ringTicks;
-// first tick at which the path flew past a portal it should take (-1 = none)
-static int g_missTick = -1;
-int predictMissed() { return g_missTick; }
-// per tick: where the player was, and whether a press could do anything there
-static std::vector<float> g_xs;
-static std::vector<float> g_ys;
-static std::vector<float> g_vys;
-static std::vector<int> g_states; // 1 = on ground, 2 = flipped
-std::vector<float> const& predictVys() { return g_vys; }
-std::vector<int> const& predictStates() { return g_states; }
-std::vector<float> const& predictYs() { return g_ys; }
-static std::vector<float> g_ys2; // player 2 heights of the last prediction
-std::vector<float> const& predictYs2() { return g_ys2; }
-static std::vector<char> g_live;
-static bool g_onRing = false;
-static int g_ringClickTick = -1; // tick on which a click last fired an orb
-std::vector<float> const& predictXs() { return g_xs; }
-std::vector<char> const& predictLive() { return g_live; }
-static GameObject* g_missObj = nullptr;
-static std::set<GameObject*> g_ignored; // portals the bot gave up on this attempt
-GameObject* predictMissedPortal() { return g_missTick < 0 ? nullptr : g_missObj; }
-void predictIgnore(GameObject* portal) { g_ignored.insert(portal); }
-static CCPoint g_other{0.f, 0.f}; // dual: player 2 end height and speed
-CCPoint predictOther() { return g_other; }
-std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
-static float g_realDt = 0.25f; // step the game last used for the real player
-
-// hitbox tab settings
-static bool hbGet(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
-static int hbTrailLen() { return std::clamp(Mod::get()->getSavedValue<int>("hb-len", 120), 30, 480); }
-// the first four keep their old order, the two new ones are added at the end
-static char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects", "hb-inf", "hb-opt"};
-static char const* HB_NAMES[] = {"Player Box", "Inner Box", "Trail", "Blocks/Spikes", "Infinite Trail", "Optimize"};
-static constexpr int HB_COUNT = 6;
-
-// how many extra boxes may overlap each other when Optimize is on (0 = none)
-static int hbOverlap() { return std::clamp(Mod::get()->getSavedValue<int>("hb-overlap", 0), 0, 20); }
-
-// "Infinite Trail" on = the trail is never trimmed, the length setting is ignored
-static std::string hbLenText() {
-    return std::string(hbGet("hb-inf") ? "Trail: infinite" : "Trail frames");
-}
-
-// one saved trail box and which player it belongs to (0 = player 1, 1 = player 2)
-struct TrailBox { CCRect r; int who; };
-
-// "Optimize": a box is only kept when it has moved far enough from the last
-// kept one. With overlap 0 that is a full box (nothing overlaps); with overlap
-// N it is 1/(N+1) of a box, so up to N+1 boxes can cover the same spot
-static bool movedEnough(CCRect const& a, CCRect const& b) {
-    float dx = std::abs(a.getMidX() - b.getMidX());
-    float dy = std::abs(a.getMidY() - b.getMidY());
-    float k = static_cast<float>(hbOverlap() + 1);
-    return dx >= a.size.width / k || dy >= a.size.height / k;
-}
-
-static std::string lenText() {
-    return fmt::format("Max: {} ({:.1f}s)", g_trajLen, g_trajLen / 240.f);
-}
-
-// pathfinder tab: tracking only for now, no searching yet
-struct ClickInfo {
-    double down;          // level time of the press
-    double held = -1.0;   // seconds held, -1 while still held
-    float x, y, speed;
-};
-static std::deque<ClickInfo> g_clicks; // last few player 1 clicks
-static int g_swifts = 0;
-
-// swift = pressed and released on the same frame (240 TPS tick), so 0 ticks held
-static constexpr int SWIFT_TICKS = 0;
-
-static char const* speedName(float s) {
-    return s < 0.8f ? "0.5x" : s < 1.0f ? "1x" : s < 1.2f ? "2x" : s < 1.45f ? "3x" : "4x";
-}
-
-$on_mod(Loaded) {
-    g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
-    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
-}
-
-static std::string learnedText(); // defined with the boost table below
-
-// ---------------------------------------------------------------
-// The mod menu window: tabs on the left, content on the right.
-// Drag it by the title bar. It does NOT block anything behind it.
-// m_ui is only set when the menu is opened inside the editor;
-// the Groups / Channels tabs need it, Trajectory does not.
-// ---------------------------------------------------------------
-// ---------- macros: save and replay the clicks of a run ----------
-#include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/PlayLayer.hpp>
-#include <filesystem>
-
-namespace macro {
-    struct Click { double t; bool down; };
-    std::vector<Click> run, playing; // run = this attempt so far (respawns cut off)
-    size_t next = 0;
-    bool recording = false, replaying = false;
-    bool sending = false; // true while playback itself is clicking
-    std::string name = "macro1";
-    double lastTime = 0.0;
-    int tps = 240, wantedTps = 0; // measured now, and the TPS the macro was saved at
-
-    void say(std::string const& text) {
-        geode::Notification::create(text, geode::NotificationIcon::Info, 1.5f)->show();
-    }
-        std::filesystem::path folder() { return std::filesystem::path(geode::Mod::get()->getSaveDir().string()) / "macros"; } 
-
-    std::vector<std::string> list() {
-        std::vector<std::string> out;
-        std::error_code ec;
-        for (auto const& f : std::filesystem::directory_iterator(folder(), ec))
-            if (f.path().extension() == ".txt") out.push_back(f.path().stem().string());
-        std::sort(out.begin(), out.end());
-        return out;
-    }
-
-    void save() {
-        if (run.empty()) return say("No clicks to save");
-        std::string out = fmt::format("tps {}\n", tps);
-        for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, c.down ? 1 : 0);
-        (void)geode::utils::file::createDirectoryAll(folder().string());
-        bool ok = geode::utils::file::writeString((folder() / (name + ".txt")).string(), out).isOk();
-        say(ok ? "Saved " + name : std::string("Save failed"));
-    }
-
-    void record() {
-        recording = !recording;
-        if (!recording) return save();
-        replaying = false;
-        say("Recording. Tap again to save");
-    }
-
-    void play() {
-        auto pl = PlayLayer::get();
-        if (replaying) {
-            replaying = false;
-            if (pl) jumpinput::setHold(pl, false);
-            return say("Playback stopped");
         }
-        if (!pl) return say("Open a level first");
-        auto data = geode::utils::file::readString((folder() / (name + ".txt")).string());
-        if (!data) return say("No macro called " + name);
-        std::istringstream in(data.unwrap());
-        playing.clear();
-        wantedTps = 0;
-        if (in.peek() == 't') {
-            std::string word;
-            in >> word >> wantedTps;
-        }
-        double t;
-        int down;
-        while (in >> t >> down) playing.push_back({t, down != 0});
-        if (bot::isOn()) bot::toggle();
-        recording = false;
-        pl->resetLevelFromStart();
-        next = 0;
-        replaying = true;
-        say("Playing " + name + ". Close the menu");
-    }
-
-    void remove() {
-        std::error_code ec;
-        bool ok = std::filesystem::remove(folder() / (name + ".txt"), ec);
-        say(ok ? "Deleted " + name : "No macro called " + name);
-    }
-}
-
-// ---------- TPS control ----------
-// Above 240, one frame's update is run as many small updates. With the delta
-// passed through untouched, each of them is a single physics step of 1/TPS.
-namespace tpsctl {
-    int target = 0; // 0 until loaded
-    bool splitting = false;
-    int get() {
-        if (!target) target = geode::Mod::get()->getSavedValue<int>("tps", 240);
-        return target;
-    }
-    void change(int by) {
-        target = std::clamp(get() + by, 240, 1920);
-        geode::Mod::get()->setSavedValue<int>("tps", target);
-    }
-}
-
-class $modify(TpsLayer, GJBaseGameLayer) {
-    struct Fields { double left = 0.0; };
-
-    double getModifiedDelta(float dt) {
-        if (tpsctl::splitting) return static_cast<double>(dt) * std::min(1.f, m_gameState.m_timeWarp);
-        return GJBaseGameLayer::getModifiedDelta(dt);
-    }
-
-    void update(float dt) {
-        auto pl = PlayLayer::get();
-        int const tps = tpsctl::get();
-        if (tps <= 240 || dt <= 0.f || !pl || static_cast<GJBaseGameLayer*>(pl) != this
-            || pl->m_isPaused || m_resumeTimer > 0) {
-            GJBaseGameLayer::update(dt);
-            return;
-        }
-        double const step = 1.0 / tps;
-        double& left = m_fields->left;
-        left = std::min(left + dt, 0.05); // after a lag spike, slow down rather than spiral
-        tpsctl::splitting = true;
-        while (left >= step && PlayLayer::get() == pl && !pl->m_isPaused) {
-            left -= step;
-            GJBaseGameLayer::update(static_cast<float>(step));
-        }
-        tpsctl::splitting = false;
-    }
-};
-
-class $modify(MacroInput, GJBaseGameLayer) {
-    void handleButton(bool down, int button, bool isPlayer1) {
-        auto pl = PlayLayer::get();
-        bool const ours = pl && static_cast<GJBaseGameLayer*>(pl) == this;
-        // while a macro plays, nothing else may press or release jump
-        if (ours && macro::replaying && macro::next < macro::playing.size() && !macro::sending &&
-            button == jumpinput::jump()) return;
-        if (ours && isPlayer1 && button == jumpinput::jump())
-            macro::run.push_back({m_gameState.m_levelTime, down});
-        GJBaseGameLayer::handleButton(down, button, isPlayer1);
-    }
-};
-
-class $modify(MacroPlayer, PlayerObject) {
-    void update(float dt) {
-        auto pl = PlayLayer::get();
-        if (pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
-            // level time advances once per physics step, whatever mod sets the TPS
-            double const time = pl->m_gameState.m_levelTime;
-            double const step = time - macro::lastTime;
-            macro::lastTime = time;
-            if (step > 0.0 && step < 0.05) macro::tps = static_cast<int>(1.0 / step + 0.5);
-            if (macro::replaying) {
-                if (macro::wantedTps && step > 0.0 && step < 0.05 &&
-                    std::abs(macro::tps - macro::wantedTps) > macro::wantedTps / 50) {
-                    macro::say(fmt::format("Macro needs {} TPS, you're at {}", macro::wantedTps, macro::tps));
-                    macro::wantedTps = 0; // warn once
-                }
-                double const now = time + 0.25 / macro::tps;
-                while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
-                {
-                    macro::sending = true;
-                    jumpinput::setHold(pl, macro::playing[macro::next++].down);
-                    macro::sending = false;
-                }
-            }
-        }
-        PlayerObject::update(dt);
-    }
-};
-
-class $modify(MacroLevel, PlayLayer) {
-    void resetLevel() {
-        PlayLayer::resetLevel();
-        double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
-        auto& run = macro::run;
-        while (!run.empty() && run.back().t >= cut) run.pop_back();
-        if (!run.empty() && run.back().down) run.push_back({cut, false}); // respawn lets go
-        macro::next = 0;
-        while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
-    }
-    void onQuit() {
-        if (macro::recording) macro::save();
-        macro::recording = macro::replaying = false;
-        macro::run.clear();
-        PlayLayer::onQuit();
-    }
-};
-
-class ModMenuWindow : public Popup {
-public:
-    static inline ModMenuWindow* s_instance = nullptr;
-
-protected:
-    static constexpr float W = 440.f;
-    static constexpr float H = 260.f;
-    static constexpr float TAB_W = 96.f;
-
-    struct Tab {
-        std::string name;
-        std::vector<CCNode*> nodes;
-        ButtonSprite* btn;
-    };
-
-    struct Scan {
-        std::vector<GameObject*> members;
-        std::vector<GameObject*> triggers;
-        std::map<int, int> triggerTypes;
-    };
-
-    EditorUI* m_ui = nullptr;
-    TextInput* m_input = nullptr;
-    TextInput* m_trajIn = nullptr;
-    TextInput* m_hbLenIn = nullptr;
-    TextInput* m_hbOvIn = nullptr;
-    CCLabelBMFont* m_info = nullptr;
-    std::vector<Tab> m_tabs;
-    std::vector<CCNode*> m_rows;
-    std::vector<std::pair<int, GroupInfo>> m_groupList;
-    CCLabelBMFont* m_pageLabel = nullptr;
-    int m_listTab = -1;
-    int m_page = 0;
-    ButtonSprite* m_trajSpr = nullptr;
-    CCLabelBMFont* m_trajLenLbl = nullptr;
-    bool m_dragging = false;
-    CCPoint m_last = {0.f, 0.f};
-
-    bool init(EditorUI* ui) {
-        if (!Popup::init(W, H)) return false;
-        m_ui = ui;
-        s_instance = this;
-        this->setTitle("Mod Menu v6");
-
-        // no dark overlay behind the window
-        this->setOpacity(0);
-        this->scheduleUpdate();
-
-        float panelH = H - 48.f;
-        float panelY = -H / 2 + 10.f + panelH / 2;
-        float left = -W / 2 + 8.f;
-        float contentW = W - 16.f - TAB_W - 6.f;
-        this->addPanel({left + TAB_W / 2, panelY}, {TAB_W, panelH});
-        this->addPanel({left + TAB_W + 6.f + contentW / 2, panelY}, {contentW, panelH});
-
-        this->buildGroupsTab();
-        this->buildListTab();
-        this->buildTrajTab();
-        this->buildHitboxTab();
-        this->buildPathTab();
-        this->buildMacroTab();
-        this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
+        if (hi->first == x) { out = hi->second; return true; }
+        if (hi == t->second.begin()) return false;
+        auto lo = std::prev(hi);
+        if (hi->first - lo->first > 48) return false; // gap: don't guess across it
+        float k = static_cast<float>(x - lo->first) / (hi->first - lo->first);
+        out = CCPoint(lo->second.x + (hi->second.x - lo->second.x) * k,
+               lo->second.y + (hi->second.y - lo->second.y) * k);
         return true;
     }
 
-    // a closed window can outlive the tap (the popup holds a Ref), so forget it now
-    void onClose(CCObject* sender) override {
-        if (s_instance == this) s_instance = nullptr;
-        Popup::onClose(sender);
+    void forgetMovers() {
+        close.clear();
+        trig.clear();
+        moving.clear();
+        movingSet.clear();
+        watch.clear();
+        rescan = 0;
+        anyHot = false;
     }
 
-    void update(float) override {
-        this->setOpacity(0);
-    }
-
-    ~ModMenuWindow() {
-        if (s_instance == this) s_instance = nullptr;
-    }
-
-    // ---------- layout helpers ----------
-    void addPanel(CCPoint center, CCSize size) {
-        auto p = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-        p->setContentSize(size);
-        p->setColor({0, 0, 0});
-        p->setOpacity(90);
-        m_buttonMenu->addChildAtPosition(p, Anchor::Center, center);
-        p->setZOrder(-5);
-    }
-
-    CCMenuItemSpriteExtra* addBtn(char const* text, CCPoint off, SEL_MenuHandler cb, float scale = 0.65f) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(scale);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
-        m_buttonMenu->addChildAtPosition(btn, Anchor::Center, off);
-        return btn;
-    }
-
-    int addTab(char const* name) {
-        int i = static_cast<int>(m_tabs.size());
-        auto spr = ButtonSprite::create(name);
-        spr->setScale(0.65f);
-        spr->setCascadeColorEnabled(true);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ModMenuWindow::onTab));
-        btn->setTag(i);
-        m_buttonMenu->addChildAtPosition(
-            btn, Anchor::Center, {-W / 2 + 8.f + TAB_W / 2, 70.f - i * 34.f}
-        );
-        m_tabs.push_back({name, {}, spr});
-        return i;
-    }
-
-    void selectTab(int index) {
-        Mod::get()->setSavedValue<int>("last-tab", index);
-        for (int t = 0; t < static_cast<int>(m_tabs.size()); t++) {
-            bool on = (t == index);
-            for (auto n : m_tabs[t].nodes) n->setVisible(on);
-            m_tabs[t].btn->setColor(on ? ccc3(255, 255, 255) : ccc3(120, 120, 120));
+    // triggers that move, rotate, toggle or otherwise change the level. The
+    // simulation can't follow those, so a path goes blind when it reaches one.
+    // (add more ids here if a death turns out to come from a trigger not listed)
+    bool worldTrigger(int id) {
+        switch (id) {
+            case 901:  // move
+            case 1346: // rotate
+            case 1049: // toggle
+            case 1268: // spawn
+            case 1347: // follow
+            case 2067: // scale
+            case 1616: // stop
+            case 2066: // gravity
+            case 1912: // random
+            case 2068: // advanced random
+            case 1935: // time warp
+            case 1611: // count
+            case 1811: // instant count
+            case 1814: // follow player y
+            case 1815: // collision
+            case 3006: // area move
+            case 3007: // area rotate
+            case 3008: // area scale
+            case 3022: // teleport trigger
+            case 3033: // keyframe animation
+                return true;
+            default:
+                return false;
         }
-        for (auto r : m_rows) r->setVisible(false);
-        if (index == m_listTab) this->rebuildList(true);
     }
 
-    void onTab(CCObject* sender) {
-        this->selectTab(static_cast<CCNode*>(sender)->getTag());
+    // an object counts as moving for 60 frames after it last changed place,
+    // and we keep how fast it was going so the search can look ahead
+    void findMovers(PlayLayer* pl) {
+        float x = pl->m_player1->getPositionX();
+        double now = pl->m_gameState.m_levelTime;
+        if (rescan-- <= 0 && pl->m_objects) {
+            rescan = 9;
+            close.clear();
+            trig.clear();
+            for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+                if (!obj) continue;
+                float dx = (obj->getPositionX() - x) * (pl->m_player1->m_isGoingLeft ? -1.f : 1.f);
+                if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
+                    if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
+                    continue;
+                }
+                if (obj->m_objectType == GameObjectType::Decoration) continue;
+                if (dx > -100.f && dx < 600.f) close.push_back(obj);
+            }
+        }
+        moving.clear();
+        movingSet.clear();
+        anyHot = false;
+        nowKey = static_cast<int>(std::lround(now * 240.0));
+        for (auto obj : close) {
+            auto pos = obj->getPosition();
+            CCPoint was;
+            // moved differently this time: that record is wrong
+            if (recorded(obj, nowKey, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
+            {
+                trackCount -= tracks[obj].size();
+                tracks.erase(obj);
+            }
+            auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
+            double dt = now - w.t;
+            if (dt > 1e-5) {
+                bool moved = std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f;
+                if (moved) {
+                    w.vel.x = static_cast<float>((pos.x - w.pos.x) / dt);
+                    w.vel.y = static_cast<float>((pos.y - w.pos.y) / dt);
+                    w.hot = 60;
+                } else {
+                    w.vel.x = 0.f;
+                    w.vel.y = 0.f;
+                    if (w.hot > 0) w.hot--;
+                }
+                w.pos = pos;
+                w.t = now;
+            } else if (dt < -1e-5) { // time went backwards (checkpoint, reset)
+                w.pos = pos;
+                w.t = now;
+                w.vel.x = 0.f;
+                w.vel.y = 0.f;
+                w.hot = 0;
+            }
+            bool known = tracks.count(obj) > 0;
+            if (w.hot > 0 || known) {
+                if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
+                moving.push_back({obj, w.vel});
+                if (std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) movingSet.insert(obj);
+                if (w.hot > 0) anyHot = true;
+            }
+        }
     }
 
-    // true when the editor is open, otherwise tells the user why not
-    bool needEditor() {
-        if (m_ui) return true;
-        m_info->setString("Open the level editor\nto use group tools.");
+    // ---- jump input -------------------------------------------------------
+
+    bool deepOn() { return Mod::get()->getSavedValue<bool>("bot-boost", false); }
+    bool spreadOn() { return Mod::get()->getSavedValue<bool>("bot-spread", true); }
+
+    // Follow one path. Only when it dies, try a new click just before the death.
+    // Best first, and it can stop after any path and carry on next frame.
+    // best-first queue and result cache
+    // ---- memory of real deaths ------------------------------------
+    struct Click { double t; bool down; }; // t = level time
+    struct Fail { std::vector<Click> clicks; double t; };
+    double planStart = 0.0; // level time of tick 0 of the current plan
+    double tickSec() { return stepDt / 60.0; }
+    std::vector<Click> clicksMade;  // clicks really made in this attempt
+    std::vector<Fail> fails;  // click histories that really killed the player
+
+    // would these clicks repeat a death? Compares everything before the death spot
+    bool repeats(std::vector<Click> const& plan, Fail const& f) {
+        size_t n = 0;
+        for (auto const& c : plan) {
+            if (c.t >= f.t) continue;
+            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.t - f.clicks[n].t) > tickSec() * 0.6) return false;
+            n++;
+        }
+        return n == f.clicks.size();
+    }
+
+    // tick where a predicted path would walk into a remembered death (-1 = none)
+    int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
+        if (xs.empty()) return -1;
+        int hit = -1;
+        if (fails.empty()) return hit;
+        // the clicks are the same for every remembered death: build them once
+        auto plan = clicksMade;
+        bool down = held;
+        for (int t : flips) {
+            down = !down;
+            if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({planStart + t * tickSec(), down});
+        }
+        for (auto const& f : fails) {
+            int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
+            if (i <= 0 || i >= static_cast<int>(xs.size())) continue;
+            if (!repeats(plan, f)) continue;
+            if (hit < 0 || i < hit) hit = i;
+        }
+        return hit;
+    }
+
+    // can a press at tick t (released after len, 0 = kept) change the path?
+    bool useful(std::vector<char> const& live, int t, int len, int gap) {
+        int end = t + (len ? len + 2 : gap + 1);
+        for (int i = std::max(0, t); i <= end; i++) {
+            if (i >= static_cast<int>(live.size()) || live[i]) return true;
+        }
         return false;
     }
 
-    // label, "-", typeable value, "+" on one row
-    TextInput* numberRow(int tab, float y, CCLabelBMFont* label, int value,
-                         SEL_MenuHandler cb, int step, std::function<void(int)> onType) {
-        float cx = 51.f;
-        auto minus = this->makeBtn("-", cb, 0.6f);
-        auto plus = this->makeBtn("+", cb, 0.6f);
-        minus->setTag(-step);
-        plus->setTag(step);
+    // ---- search, all on the hidden player ---------------------------------
+    // 1) do nothing  2) one click, in the middle of the safe window
+    // 3) steady rhythms when flying  4) tree search with adaptive timing
+    struct Branch { std::vector<int> flips; int safe; float y, vy; char const* why; bool flight; };
+    std::vector<Branch> branches;
+    constexpr size_t MAX_BRANCHES = 3000;
 
-        auto in = TextInput::create(70.f, "0");
-        in->setScale(0.65f);
-        in->setCommonFilter(CommonFilter::Uint);
-        in->setMaxCharCount(4);
-        in->setString(std::to_string(value));
-        in->setCallback([onType](std::string const& s) {
-            if (!s.empty()) onType(std::atoi(s.c_str()));
-        });
+    struct Eval { int got = 0, flags = 0; float y = 0.f, vy = 0.f, two = 0.f; bool stopped = false; };
+    struct Cand { std::vector<int> flips; float y = 0.f, vy = 0.f; };
+    enum Phase { QUIET, SINGLE, RHYTHM, TREE };
 
-        label->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(label, Anchor::Center, {cx - 90.f, y});
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 10.f, y});
-        m_mainLayer->addChildAtPosition(in, Anchor::Center, {cx + 40.f, y});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 90.f, y});
-        for (CCNode* n : {static_cast<CCNode*>(label), static_cast<CCNode*>(minus),
-                          static_cast<CCNode*>(in), static_cast<CCNode*>(plus)})
-            m_tabs[tab].nodes.push_back(n);
-        return in;
+    struct Search {
+        bool active = false;
+        Phase phase = QUIET;
+        std::vector<std::vector<int>> list; // ready-made plans for the current phase
+        size_t at = 0;
+        std::vector<std::pair<std::vector<int>, bool>> window; // safe single clicks in a row
+        int hold = 0; // single click pass: 0 = tap, 1 = keep holding
+        std::vector<Cand> beam, next;
+        std::vector<std::pair<int, std::vector<Cand>>> past; // earlier layers
+        int choice = 0, tick = 0, seg = 12, fineUntil = 0;
+        // result, read by finish()
+        std::vector<int> best;
+        int life = -1, sims = 0, flySims = 0;
+        bool blind = false, missed = false;
+        GameObject* skipped = nullptr;
+        int missTick = 0;
+        int quietDeath = 0; // where doing nothing dies
+        double spent = 0.0, budget = 500.0;
+        std::deque<std::vector<int>> orbs; // clicks on orbs a plan passed through
+        std::set<std::vector<int>> orbSeen;
+    } q;
+
+    bool flying(PlayerObject* p) { return p->m_isShip || p->m_isBird || p->m_isDart || p->m_isSwing; }
+
+    // queue a click on each orb the last plan touched, to be tried first
+    void queueOrbs(std::vector<int> const& flips) {
+        for (int ring : predictRings()) {
+            for (int late : {0, 4, 8, -2, 12, 16, 20}) { // across the time spent on the orb
+                int const t = ring + late;
+                if (t < 0 || q.orbSeen.size() >= 400) continue;
+                std::vector<int> f;
+                for (int x : flips) if (x < t - 1) f.push_back(x);
+                if (s.held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
+                f.push_back(t);
+                f.push_back(t + 4);
+                if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
+            }
+        }
     }
 
-    // ---------- the "Groups" tab ----------
-    // x centres for a row of items, gap apart, centred on cx
-    static std::vector<float> rowX(std::vector<float> const& w, float gap, float cx) {
-        float total = gap * (w.size() - 1);
-        for (auto x : w) total += x;
-        std::vector<float> out;
-        float cur = cx - total / 2;
-        for (auto x : w) { out.push_back(cur + x / 2); cur += x + gap; }
+    // run one plan up to "end" ticks and remember it if it got furthest
+    Eval eval(PlayLayer* pl, std::vector<int> const& flips, int end) {
+        Eval e;
+        path.clear();
+        e.got = predictPlan(pl, end, flips, &e.y, &e.vy, &e.flags, &e.stopped);
+        e.two = predictOther().x;
+        int const miss = predictMissed();
+        if (miss >= 0 && miss < e.got) e.got = miss;
+        int const known = knownDeath(flips, predictXs(), s.held);
+        if (known >= 0 && known < e.got) { e.got = known; e.stopped = false; }
+        if (branches.size() < MAX_BRANCHES)
+            branches.push_back({flips, e.got, e.y, e.vy, predictWhy(), q.phase == TREE});
+        q.sims++;
+        showBranch(e.got < end && !e.stopped);
+        if (e.got < horizon()) queueOrbs(flips);
+        if (e.got > q.life) {
+            q.life = e.got;
+            q.best = flips;
+            q.blind = e.stopped;
+            q.missed = miss >= 0;
+            q.skipped = predictMissedPortal();
+            q.missTick = miss;
+            bestPath = path;
+        }
+        return e;
+    }
+
+    void take(std::vector<int> const& flips) {
+        q.best = flips;
+        q.life = horizon();
+        q.blind = q.missed = false;
+    }
+
+    void begin(PlayLayer* pl) {
+        q = Search();
+        branches.clear();
+        planStart = pl->m_gameState.m_levelTime;
+        q.active = true;
+        q.budget = deepOn() ? 4000.0 : 1200.0;
+        clearSwarm(pl);
+        // no new input first, then letting go, then the rest of the old plan
+        q.list.push_back({});
+        if (s.held) q.list.push_back({0});
+        std::vector<int> old;
+        for (size_t i = s.pos; i < s.plan.size(); i++) old.push_back(std::max(0, s.plan[i] - s.off));
+        if (!old.empty()) q.list.push_back(old);
+    }
+
+    // single clicks, latest first, so we act as late as is comfortable
+    void startSingle() {
+        q.phase = SINGLE;
+        q.list.clear();
+        q.at = 0;
+        q.window.clear();
+        int const k = stepsPer240();
+        int const last = std::min(q.quietDeath, horizon() - 1);
+        for (int t = last; t >= std::max(0, last - 96 * k); t -= k) {
+            std::vector<int> f;
+            if (s.held) { // let go, then press again
+                if (t < 2 * k) continue;
+                f = {t - 2 * k};
+            }
+            f.push_back(t);
+            if (q.hold == 0) f.push_back(t + 4 * k);
+            q.list.push_back(f);
+        }
+    }
+
+    // the middle of a run of safe timings leaves the most room for error
+    bool takeWindow() {
+        if (q.window.empty()) return false;
+        std::vector<std::vector<int>> grounded;
+        for (auto const& [f, ground] : q.window) if (ground) grounded.push_back(f);
+        take(grounded.empty() ? q.window[q.window.size() / 2].first : grounded[grounded.size() / 2]);
+        return true;
+    }
+
+    void startTree() {
+        q.phase = TREE;
+        q.beam = {Cand{}};
+        q.next.clear();
+        q.past.clear();
+        q.at = 0;
+        q.choice = q.tick = q.fineUntil = 0;
+        q.seg = 12 * stepsPer240();
+    }
+
+    // steady tapping: how ship and wave fly level or climb a slope
+    void startRhythm() {
+        q.phase = RHYTHM;
+        q.list.clear();
+        q.at = 0;
+        int const k = stepsPer240();
+        for (int up : {6, 10, 16, 24}) {
+            for (int down : {up, up / 2, up * 2}) {
+                std::vector<int> f;
+                bool held = s.held;
+                for (int t = 0; t < horizon(); t += (held ? up : down) * k) {
+                    f.push_back(t);
+                    held = !held;
+                }
+                q.list.push_back(f);
+            }
+        }
+    }
+
+    // pick the calmest survivor: fewest clicks, then closest to the middle
+    void endTree() {
+        std::vector<float> ys;
+        for (auto const& c : q.beam) ys.push_back(c.y);
+        std::sort(ys.begin(), ys.end());
+        float const mid = ys[ys.size() / 2];
+        auto cost = [mid](Cand const& c) { return c.flips.size() * 4.f + std::abs(c.y - mid) * 0.5f + std::abs(c.vy); };
+        take(std::min_element(q.beam.begin(), q.beam.end(),
+            [&](Cand const& a, Cand const& b) { return cost(a) < cost(b); })->flips);
+    }
+
+    bool layerDone() {
+        int const k = stepsPer240();
+        if (q.next.empty()) { // every branch died
+            if (q.seg > 1) { // go back a little and decide every tick
+                q.fineUntil = q.tick + 48 * k;
+                int const target = q.tick - 48 * k;
+                while (q.past.size() > 1 && q.past.back().first > target) q.past.pop_back();
+                q.seg = 1;
+            }
+            if (q.past.empty()) {
+                if (q.tick > 0) return true; // nothing left to try
+                q.at = 0;
+                return false;
+            }
+            q.tick = q.past.back().first;
+            q.beam = std::move(q.past.back().second);
+            q.past.pop_back();
+            q.at = 0;
+            return false;
+        }
+        // same height and speed: keep the one with fewer clicks
+        std::map<std::tuple<long, long, bool>, size_t> cells;
+        std::vector<Cand> uniq;
+        float const cell = q.seg == 1 ? 1.f : 4.f;
+        for (auto& c : q.next) {
+            bool const down = s.held != (c.flips.size() % 2 == 1);
+            auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f), down}, uniq.size());
+            if (fresh) uniq.push_back(std::move(c));
+            else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
+        }
+        std::sort(uniq.begin(), uniq.end(), [](Cand const& a, Cand const& b) { return a.y < b.y; });
+        size_t const n = uniq.size(), w = deepOn() ? 40 : 20;
+        q.past.emplace_back(q.tick, std::move(q.beam));
+        q.beam.clear();
+        for (size_t i = 0; i < std::min(n, w); i++)
+            q.beam.push_back(std::move(uniq[n <= w ? i : i * (n - 1) / (w - 1)]));
+        q.next.clear();
+        q.at = 0;
+        q.tick = std::min(q.tick + q.seg, horizon());
+        if (q.tick >= horizon()) { endTree(); return true; }
+        if (q.tick >= q.fineUntil) q.seg = 12 * k;
+        return false;
+    }
+
+    // one simulation; true when the search is over
+    bool advance(PlayLayer* pl) {
+        // orbs first, once we know that doing nothing is not enough
+        if (q.phase != QUIET && !q.orbs.empty()) {
+            auto const flips = q.orbs.front();
+            q.orbs.pop_front();
+            Eval e = eval(pl, flips, horizon());
+            if (e.got < horizon()) return false;
+            take(flips);
+            return true;
+        }
+        if (q.phase == TREE) {
+            if (q.at >= q.beam.size()) return layerDone();
+            Cand c{q.beam[q.at].flips};
+            if (q.choice == 1) c.flips.push_back(q.tick); // choice 0 = leave the button alone
+            int const end = std::min(q.tick + q.seg, horizon());
+            Eval e = eval(pl, c.flips, end);
+            c.y = e.y;
+            c.vy = e.vy;
+            if (e.stopped && e.got >= q.life) { q.best = c.flips; q.blind = true; return true; }
+            if (e.got >= end) q.next.push_back(std::move(c));
+            if (++q.choice > 1) { q.choice = 0; q.at++; }
+            return false;
+        }
+        if (q.at >= q.list.size()) { // phase finished
+            // flying: a dozen rhythms are far cheaper than every single-click timing
+            if (q.phase == QUIET) { if (flying(pl->m_player1)) startRhythm(); else startSingle(); return false; }
+            if (q.phase == RHYTHM) { startSingle(); return false; }
+            if (q.phase == SINGLE) {
+                if (takeWindow()) return true;
+                if (++q.hold < 2) { startSingle(); return false; }
+                startTree();
+                return false;
+            }
+            startTree();
+            return false;
+        }
+        auto const flips = q.list[q.at++];
+        Eval e = eval(pl, flips, horizon());
+        // cube in mid-air that dies before landing or touching an orb: no click
+        // can change that, so don't burn thousands of simulations on it
+        if (q.phase == QUIET && q.at == 1 && !e.stopped && e.got < horizon() && !pl->m_player1->m_isOnGround) {
+            auto const& live = predictLive();
+            int const n = std::min<int>(e.got + 1, live.size());
+            if (std::none_of(live.begin(), live.begin() + n, [](char c) { return c != 0; })) return true;
+        }
+        bool const safe = e.got >= horizon() || (e.stopped && e.got >= horizon() / 2);
+        if (q.phase == SINGLE) {
+            if (safe) q.window.push_back({flips, (e.flags & 2) != 0});
+            else if (takeWindow()) return true; // reached the edge of the window
+            return false;
+        }
+        if (q.phase == QUIET && q.at == 1) q.quietDeath = e.got;
+        if (!safe) return false;
+        q.best = flips;
+        q.life = std::min(e.got, horizon());
+        q.blind = e.stopped;
+        q.missed = false;
+        return true;
+    }
+
+    // what the simulation expected from the chosen plan
+    std::vector<float> planX, planY, planY2;
+    std::vector<float> realY, realY2; // heights really reached since this plan started
+    std::string planFlips;
+    int planLife = 0, prevLife = 0, prevAfter = 0;
+    std::string deathLog;
+    // recon: the real player's last physics steps
+    struct Tick { float x, y; double vy; bool ground, flip, hold; int k; float px, py, pvy; int pstate; };
+    std::vector<float> planVy;
+    std::vector<int> planState;
+    std::deque<Tick> hist;
+    float lastLoggedX = -1e9f;
+    constexpr int MAX_LOGGED = 6; // different death spots, so the log stays pasteable
+
+    char const* modeOf(PlayerObject* p) {
+        return p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
+            : p->m_isRobot ? "robot" : p->m_isSpider ? "spider" : p->m_isSwing ? "swing" : "cube";
+    }
+
+    std::string clickText(std::vector<int> const& flips) {
+        if (flips.empty()) return " none";
+        std::string out;
+        for (int f : flips) out += fmt::format(" {}", f);
         return out;
     }
 
-    CCMenuItemSpriteExtra* makeBtn(char const* text, SEL_MenuHandler cb, float scale) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(scale);
-        return CCMenuItemSpriteExtra::create(spr, this, cb);
-    }
+    // what the search behind the current plan saw, and the one behind the last jump
+    std::string searchText, takeoffText;
 
-    void buildGroupsTab() {
-        int g = this->addTab("Groups");
-        auto reg = [&](CCNode* n) { m_tabs[g].nodes.push_back(n); };
-        float cx = 51.f; // centre of the content panel
+    std::string recon(PlayLayer* pl, PlayerObject* p, GameObject* killer) {
+        std::string out = fmt::format(
+            "\n=== DEATH x {:.2f} y {:.2f} | {} | speed {} size {} gravity {} | yvel {:.3f}\n"
+            "state: ground {} flipped {} holding {} buffered {} ringJump {} slope {} dashing {} left {} dual {}\n",
+            p->getPositionX(), p->getPositionY(), modeOf(p), p->m_playerSpeed, p->m_vehicleSize, p->m_gravityMod,
+            static_cast<double>(p->m_yVelocity), p->m_isOnGround, p->m_isUpsideDown, jumpinput::holding(p),
+            p->m_jumpBuffered, p->m_stateRingJump, p->m_isOnSlope, p->m_isDashing, p->m_isGoingLeft,
+            pl->m_gameState.m_isDualMode);
+        if (killer) out += fmt::format("killer: id {} dx {:.1f} dy {:.1f}\n", killer->m_objectID,
+            killer->getPositionX() - p->getPositionX(), killer->getPositionY() - p->getPositionY());
+        out += fmt::format("plan: clicks{} | predicted safe {}/{} | branches {} | known deaths {}\n",
+            clickText(s.plan), planLife, horizon(), s.sims, fails.size());
 
-        // row 1: input + View + Selected
-        m_input = TextInput::create(90.f, "Group ID");
-        m_input->setCommonFilter(CommonFilter::Uint);
-        m_input->setMaxCharCount(5);
-        if (int last = Mod::get()->getSavedValue<int>("last-group", 0); last > 0)
-            m_input->setString(std::to_string(last));
-        auto view = this->makeBtn("View", menu_selector(ModMenuWindow::onView), 0.5f);
-        auto used = this->makeBtn("Selected", menu_selector(ModMenuWindow::onUseSelected), 0.5f);
-        auto xs = rowX({90.f, view->getScaledContentSize().width, used->getScaledContentSize().width}, 8.f, cx);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {xs[0], 62.f});
-        m_buttonMenu->addChildAtPosition(view, Anchor::Center, {xs[1], 62.f});
-        m_buttonMenu->addChildAtPosition(used, Anchor::Center, {xs[2], 62.f});
-        reg(m_input); reg(view); reg(used);
-
-        m_info = CCLabelBMFont::create(
-            m_ui ? "Type a group ID and tap View.\nLeave it empty for the whole level."
-                 : "Open the level editor\nto use group tools.",
-            "chatFont.fnt"
-        );
-        m_info->setScale(0.75f);
-        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, 0.f});
-        reg(m_info);
-
-        // bottom row: Select Objects / Select Triggers / Go To
-        auto bo = this->makeBtn("Select Objects", menu_selector(ModMenuWindow::onSelectObjects), 0.5f);
-        auto bt = this->makeBtn("Select Triggers", menu_selector(ModMenuWindow::onSelectTriggers), 0.5f);
-        auto bg = this->makeBtn("Go To", menu_selector(ModMenuWindow::onGoTo), 0.5f);
-        auto bx = rowX({
-            bo->getScaledContentSize().width,
-            bt->getScaledContentSize().width,
-            bg->getScaledContentSize().width
-        }, 10.f, cx);
-        m_buttonMenu->addChildAtPosition(bo, Anchor::Center, {bx[0], -75.f});
-        m_buttonMenu->addChildAtPosition(bt, Anchor::Center, {bx[1], -75.f});
-        m_buttonMenu->addChildAtPosition(bg, Anchor::Center, {bx[2], -75.f});
-        reg(bo); reg(bt); reg(bg);
-    }
-
-    int getId() {
-        std::string s(m_input->getString());
-        int id = s.empty() ? 0 : std::atoi(s.c_str());
-        Mod::get()->setSavedValue<int>("last-group", id);
-        return id;
-    }
-
-    // id > 0: that group only. id <= 0 (empty box): the whole level.
-    Scan scan(int id) {
-        Scan s;
-        if (!m_ui) return s;
-        bool all = id <= 0;
-        for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
-            if (!obj) continue;
-            if (all || inGroup(obj, id)) s.members.push_back(obj);
-            if (all ? isRealTrigger(obj) : targetsGroup(obj, id)) {
-                s.triggers.push_back(obj);
-                s.triggerTypes[obj->m_objectID]++;
+        out += "ticks, oldest first. k = tick of the plan in use | REAL x y yvel ground flip hold | SIM x y yvel ground flip\n";
+        bool marked = false;
+        for (auto const& h : hist) {
+            out += fmt::format("{} | {:.2f} {:.2f} {:.3f} {}{}{}", h.k, h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
+            if (h.pstate < 0) { out += " | -\n"; continue; }
+            out += fmt::format(" | {:.2f} {:.2f} {:.3f} {}{}", h.px, h.py, h.pvy, h.pstate & 1, (h.pstate >> 1) & 1);
+            if (!marked && (std::abs(h.py - h.y) > 1.f || std::abs(h.px - h.x) > 1.f)) {
+                out += "  <-- FIRST MISMATCH";
+                marked = true;
             }
+            out += "\n";
         }
-        return s;
-    }
 
-    void refresh() {
-        if (!this->needEditor()) return;
-        int id = this->getId();
-        auto s = this->scan(id);
-        std::string t = (id > 0)
-            ? fmt::format("Group {}\nObjects in group: {}\nTriggers targeting it: {}",
-                id, s.members.size(), s.triggers.size())
-            : fmt::format("Whole level\nObjects: {}\nTriggers: {}",
-                s.members.size(), s.triggers.size());
-        int k = 0;
-        for (auto& [oid, count] : s.triggerTypes) {
-            t += (k == 0 ? "\n" : (k % 3 == 0 ? ",\n" : ", "));
-            t += fmt::format("{} x{}", triggerName(oid), count);
-            k++;
+        std::map<std::string, int> stops;
+        std::vector<Branch const*> tried;
+        for (auto const& br : branches) {
+            tried.push_back(&br);
+            stops[br.safe >= horizon() ? "survived" : br.why[0] ? br.why : "died"]++;
         }
-        m_info->setString(t.c_str());
-    }
+        std::stable_sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->safe > b->safe; });
+        out += fmt::format("branches in last search: {} |", tried.size());
+        for (auto const& [why, n] : stops) out += fmt::format(" {}={}", why, n);
+        out += "\n";
+        for (size_t i = 0; i < std::min<size_t>(tried.size(), 30); i++) {
+            auto const& br = *tried[i];
+            out += fmt::format("  {} safe {} endY {:.1f} yvel {:.2f} '{}' clicks{}\n",
+                br.flight ? "F" : "C", br.safe, br.y, br.vy, br.why, clickText(br.flips));
+        }
 
-    // ---------- the "Channels" tab: every group in the level ----------
-    static constexpr int ROWS = 5;
-
-    void buildListTab() {
-        m_listTab = this->addTab("Channels");
-        int t = m_listTab;
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
-
-        auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
-        auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
-        m_pageLabel = CCLabelBMFont::create("", "bigFont.fnt");
-        m_pageLabel->setScale(0.4f);
-        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, -92.f});
-        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
-        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
-        reg(prev); reg(next); reg(m_pageLabel);
-
-        auto free = this->makeBtn("Next Free Group", menu_selector(ModMenuWindow::onNextFree), 0.45f);
-        m_buttonMenu->addChildAtPosition(free, Anchor::Center, {cx, -73.f});
-        reg(free);
-    }
-
-    void dropRows() {
-        for (auto r : m_rows) r->removeFromParent();
-        m_rows.clear();
-    }
-
-    void collectGroups() {
-        m_groupList.clear();
-        if (!m_ui) return;
-        std::map<int, GroupInfo> all;
-        for (auto obj : CCArrayExt<GameObject*>(m_ui->m_editorLayer->m_objects)) {
-            if (!obj) continue;
-            forEachGroup(obj, [&](int g) { all[g].objs++; });
-            if (isRealTrigger(obj)) {
-                auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = targetOf(eff);
-                int c = secondOf(eff);
-                if (g > 0) all[g].triggers[obj->m_objectID]++;
-                if (c > 0 && c != g) all[c].triggers[obj->m_objectID]++;
+        out += "search behind the last jump: " + (takeoffText.empty() ? std::string("none\n") : takeoffText);
+        out += "nearby objects (id type dx dy width height):\n";
+        int listed = 0;
+        std::vector<std::pair<float, GameObject*>> around;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj || obj->m_objectType == GameObjectType::Decoration) continue;
+            around.emplace_back(std::hypot(obj->getPositionX() - p->getPositionX(), obj->getPositionY() - p->getPositionY()), obj);
+        }
+        std::sort(around.begin(), around.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        for (auto const& [dist, obj] : around) {
+            float dx = obj->getPositionX() - p->getPositionX(), dy = obj->getPositionY() - p->getPositionY();
+            if (std::abs(dx) > 150.f || std::abs(dy) > 200.f) continue;
+            auto r = obj->getObjectRect();
+            std::string speed;
+            for (auto const& m : moving) {
+                if (m.obj == obj) speed = fmt::format(" moving {:.1f} {:.1f}", m.vel.x, m.vel.y);
             }
+            out += fmt::format("  {} {} {:.0f} {:.0f} {:.0f} {:.0f}{}\n", obj->m_objectID,
+                static_cast<int>(obj->m_objectType), dx, dy, r.size.width, r.size.height, speed);
+            if (++listed >= 40) break;
         }
-        m_groupList.assign(all.begin(), all.end());
+        return out;
+    }
+    int logged = 0;
+    std::string summary() {
+        std::vector<Branch const*> tried;
+        for (auto const& br : branches) tried.push_back(&br);
+        std::stable_sort(tried.begin(), tried.end(), [](auto a, auto b) { return a->safe > b->safe; });
+        std::string out = fmt::format("chosen safe {}/{} | branches {} | clicks{}\n",
+            q.life, horizon(), tried.size(), clickText(q.best));
+        for (size_t i = 0; i < std::min<size_t>(tried.size(), 10); i++) {
+            auto const& br = *tried[i];
+            out += fmt::format("  safe {} '{}' clicks{}\n", br.safe, br.why, clickText(br.flips));
+        }
+        return out;
     }
 
-    void rebuildList(bool reload) {
-        this->dropRows();
-        if (reload) { this->collectGroups(); }
-        int total = static_cast<int>(m_groupList.size());
-        int pages = std::max(1, (total + ROWS - 1) / ROWS);
-        m_page = std::clamp(m_page, 0, pages - 1);
-        std::string label = !m_ui
-            ? std::string("Open the level editor")
-            : (total == 0
-                ? std::string("No groups used")
-                : fmt::format("Page {}/{}  ({} groups)", m_page + 1, pages, total));
-        m_pageLabel->setString(label.c_str());
-
-        float cx = 51.f, rowW = 300.f, rowH = 24.f;
-        for (int i = 0; i < ROWS; i++) {
-            int idx = m_page * ROWS + i;
-            if (idx >= total) break;
-            int gid = m_groupList[idx].first;
-            auto const& info = m_groupList[idx].second;
-
-            auto node = CCNode::create();
-            node->setContentSize({rowW, rowH});
-            node->setAnchorPoint({0.5f, 0.5f});
-
-            auto bg = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-            bg->setContentSize({rowW, rowH});
-            bg->setColor({0, 0, 0});
-            bg->setOpacity(110);
-            bg->setPosition({rowW / 2, rowH / 2});
-            node->addChild(bg);
-
-            // colour swatch with the group number, like a colour channel
-            auto sw = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-            sw->setContentSize({46.f, rowH - 4.f});
-            sw->setColor(groupColor(gid));
-            sw->setPosition({27.f, rowH / 2});
-            node->addChild(sw);
-
-            auto num = CCLabelBMFont::create(std::to_string(gid).c_str(), "bigFont.fnt");
-            num->limitLabelWidth(40.f, 0.45f, 0.2f);
-            num->setPosition({27.f, rowH / 2});
-            node->addChild(num);
-
-            auto cnt = CCLabelBMFont::create(fmt::format("{} obj", info.objs).c_str(), "chatFont.fnt");
-            cnt->setAnchorPoint({0.f, 0.5f});
-            cnt->limitLabelWidth(40.f, 0.6f, 0.3f);
-            cnt->setPosition({56.f, rowH / 2});
-            node->addChild(cnt);
-
-            std::string tr;
-            int k = 0;
-            for (auto const& [oid, count] : info.triggers) {
-                if (k++) tr += ", ";
-                tr += fmt::format("{} x{}", triggerName(oid), count);
-            }
-            if (tr.empty()) tr = "no triggers";
-            auto trl = CCLabelBMFont::create(tr.c_str(), "chatFont.fnt");
-            trl->setAnchorPoint({0.f, 0.5f});
-            trl->limitLabelWidth(190.f, 0.6f, 0.3f);
-            trl->setPosition({102.f, rowH / 2});
-            node->addChild(trl);
-
-            auto btn = CCMenuItemSpriteExtra::create(node, this, menu_selector(ModMenuWindow::onRow));
-            btn->setTag(gid);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 62.f - i * 28.f});
-            m_rows.push_back(btn);
+    void finish() {
+        prevLife = planLife; // for the death log
+        prevAfter = s.off;
+        q.active = false;
+        // only give up on a portal once it is too close to reach. Farther
+        // ones get another try at the next check
+        if (q.missed && q.skipped && q.missTick < 60 * stepsPer240()) predictIgnore(q.skipped);
+        if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
+        searchText = summary();
+        s.plan = q.best;
+        s.life = q.life;
+        s.blind = q.blind;
+        s.sims = q.sims + q.flySims;
+        s.off = 0;
+        s.pos = 0;
+        // run the chosen plan once more and keep its positions
+        if (auto pl = PlayLayer::get()) {
+            bool stopped = false;
+            planLife = predictPlan(pl, horizon(), s.plan, nullptr, nullptr, nullptr, &stopped);
+            // takeWindow() can pick a timing that was only safe up to something
+            // unknown, so don't call it fully safe (or checkpoint on it)
+            s.life = std::min(s.life, planLife);
+            s.blind = s.blind || stopped;
+            planX = predictXs();
+            planY = predictYs();
+            planVy = predictVys();
+            planState = predictStates();
+            planY2 = predictYs2();
+            planFlips.clear();
+            for (int t : s.plan) planFlips += fmt::format(" {}", t);
+            realY.clear();
+            realY2.clear();
         }
     }
 
-    // lowest group ID that no object uses or targets
-    void onNextFree(CCObject*) {
-        if (!this->needEditor()) return;
-        this->collectGroups();
-        int id = 1;
-        for (auto const& entry : m_groupList) { // sorted by ID
-            if (entry.first > id) break;
-            if (entry.first == id) id++;
+    // works for about `slice` milliseconds, then returns
+    void step(PlayLayer* pl, double slice) {
+        using clock = std::chrono::steady_clock;
+        auto t0 = clock::now();
+        auto used = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
+        bool done = false;
+        while (!done && used() < slice) {
+            done = advance(pl) || q.spent + used() >= q.budget;
+            // don't freeze for seconds chasing a perfect path: after 150 ms,
+            // one that is safe for 3/4 of the look-ahead is good enough
+            if (q.life >= horizon() * 3 / 4 && q.spent + used() >= 150.0) done = true;
         }
-        m_input->setString(std::to_string(id));
-        this->selectTab(0);
-        m_info->setString(fmt::format("Group {} is free.", id).c_str());
+        q.spent += used();
+        if (done) finish(); // out of time: the plan that got furthest is used
     }
 
-    void onPrevPage(CCObject*) { m_page--; this->rebuildList(false); }
-    void onNextPage(CCObject*) { m_page++; this->rebuildList(false); }
-
-    // tap a row: jump to the Groups tab with that group loaded
-    void onRow(CCObject* sender) {
-        int gid = static_cast<CCNode*>(sender)->getTag();
-        m_input->setString(std::to_string(gid));
-        this->selectTab(0);
-        this->refresh();
-    }
-
-    // ---------- the "Trajectory" tab ----------
-    void buildTrajTab() {
-        int t = this->addTab("Trajectory");
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
-
-        m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
-        m_trajSpr->setScale(0.6f);
-        auto tog = CCMenuItemSpriteExtra::create(m_trajSpr, this, menu_selector(ModMenuWindow::onTrajToggle));
-        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
-        reg(tog);
-
-
-        auto note = CCLabelBMFont::create(
-            "Green: keep holding  Red: let go\nLine stops at the screen edge.\nFollows the game's step size.", "chatFont.fnt"
-        );
-        note->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
-        reg(note);
-
-        m_trajLenLbl = CCLabelBMFont::create(lenText().c_str(), "chatFont.fnt");
-        m_trajIn = this->numberRow(t, -38.f, m_trajLenLbl, g_trajLen,
-            menu_selector(ModMenuWindow::onTrajLen), 30, [this](int v) {
-                g_trajLen = std::clamp(v, 30, 1200);
-                Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
-                m_trajLenLbl->setString(lenText().c_str());
-            });
-
-    }
-
-    // ---------- the "Hitbox" tab ----------
-    CCLabelBMFont* m_hbLenLbl = nullptr;
-    CCLabelBMFont* m_hbOvLbl = nullptr;
-
-    static std::string hbText(int i) {
-        return fmt::format("{}: {}", HB_NAMES[i], hbGet(HB_KEYS[i]) ? "ON" : "OFF");
-    }
-
-    void buildHitboxTab() {
-        int t = this->addTab("Hitbox");
-        auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
-        // 6 toggles: Player, Inner, Trail, Blocks, Infinite Trail, Optimize
-        for (int i = 0; i < HB_COUNT; i++) {
-            auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
-            btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 78.f - i * 24.f});
-            reg(btn);
+    // runs inside the player 1 update, before the physics step
+    void tick(PlayLayer* pl) {
+        while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
+            s.held = !s.held;
+            clicksMade.push_back({planStart + s.off * tickSec(), s.held});
+            if (s.held && pl->m_player1->m_isOnGround)
+                takeoffText = fmt::format("x {:.2f} tick {} | ", pl->m_player1->getPositionX(), s.off) + searchText;
+            jumpinput::setHold(pl, s.held);
+            s.pos++;
         }
-        m_hbLenLbl = CCLabelBMFont::create(hbLenText().c_str(), "chatFont.fnt");
-        m_hbLenIn = this->numberRow(t, -68.f, m_hbLenLbl, hbTrailLen(),
-            menu_selector(ModMenuWindow::onHbLen), 30, [](int v) {
-                Mod::get()->setSavedValue<int>("hb-len", std::clamp(v, 30, 480));
-            });
-
-        // how many boxes may overlap (used by Optimize)
-        m_hbOvLbl = CCLabelBMFont::create("Overlap (0-20)", "chatFont.fnt");
-        m_hbOvIn = this->numberRow(t, -92.f, m_hbOvLbl, hbOverlap(),
-            menu_selector(ModMenuWindow::onHbOverlap), 1, [](int v) {
-                Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(v, 0, 20));
-            });
+        s.off++;
     }
 
-    void onHbOverlap(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(hbOverlap() + d, 0, 20));
-        m_hbOvIn->setString(std::to_string(hbOverlap()));
+    // auto checkpoints
+    double spot = 0.0; // latest death (level time) since progress
+    float lastSave = 0.f; // last checkpoint x
+    int same = 0;                     // deaths without progress
+    void* startAt = nullptr; // start position the memory below belongs to
+    std::vector<CheckpointObject*> mine; // checkpoints the bot placed
+
+    int updatesPerFrame() {
+        auto pl = PlayLayer::get();
+        if (!pl || !pl->m_isPracticeMode || pl->m_isPaused || !bot::isOn()) return 1;
+        return bot::speed();
     }
+}
 
-    void onHbToggle(CCObject* sender) {
-        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
-        int i = btn->getTag();
-        Mod::get()->setSavedValue<bool>(HB_KEYS[i], !hbGet(HB_KEYS[i]));
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(hbText(i).c_str());
-        // Infinite Trail changes what the length label says
-        m_hbLenLbl->setString(hbLenText().c_str());
+namespace bot {
+    std::vector<Mover> const& movers() { return moving; }
+    bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
+    CCPoint shift(Mover const& m, float, int ticks) {
+        CCPoint then;
+        if (recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), then)) {
+            auto at = m.obj->getPosition();
+            return {then.x - at.x, then.y - at.y};
+        }
+        float sec = std::min(ticks * stepDt / 60.f, 0.4f); // unknown: assume it keeps its speed for a bit
+        return {m.vel.x * sec, m.vel.y * sec};
     }
-
-    void onHbLen(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        Mod::get()->setSavedValue<int>("hb-len", std::clamp(hbTrailLen() + d, 30, 480));
-        m_hbLenLbl->setString(hbLenText().c_str());
-        m_hbLenIn->setString(std::to_string(hbTrailLen()));
+    bool known(Mover const& m, int ticks) {
+        CCPoint p;
+        return ticks * stepDt / 60.f <= 0.4f ||
+            recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), p);
     }
-
-    void onTrajToggle(CCObject*) {
-        g_trajOn = !g_trajOn;
-        Mod::get()->setSavedValue<bool>("traj-on", g_trajOn);
-        m_trajSpr->setString(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
+    std::vector<GameObject*> const& triggers() { return trig; }
+    std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
+    char const* methodText() { return trialOn() ? "Method: Trial & Error" : "Method: Simulate"; }
+    void toggleMethod() {
+        if (s.on || brute::isOn()) toggle(); // switch the running bot off first
+        Mod::get()->setSavedValue<bool>("bot-trial", !trialOn());
     }
-
-    void onTrajLen(CCObject* sender) {
-        int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajLen = std::clamp(g_trajLen + d, 30, 1200);
-        Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
-        m_trajLenLbl->setString(lenText().c_str());
-        m_trajIn->setString(std::to_string(g_trajLen));
+    char const* swarmText() { return swarmOn() ? "Swarm View: ON" : "Swarm View: OFF"; }
+    void toggleSwarm() {
+        Mod::get()->setSavedValue<bool>("bot-swarm", !swarmOn());
+        clearSwarm(PlayLayer::get());
     }
-
-    // ---------- the "Macro" tab ----------
-    TextInput* m_macroName = nullptr;
-    CCLabelBMFont* m_tpsLabel = nullptr;
-
-    void setTps(int by) {
-        tpsctl::change(by);
-        m_tpsLabel->setString(fmt::format("TPS: {}", tpsctl::get()).c_str());
+    bool isOn() { return s.on || brute::isOn(); }
+    char const* text() { return s.on || brute::isOn() ? "Live Bot: ON" : "Live Bot: OFF"; }
+    char const* boostText() {
+        return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Deep Search: ON" : "Deep Search: OFF";
     }
-    void onTpsDown(CCObject*) { this->setTps(-240); }
-    void onTpsUp(CCObject*) { this->setTps(240); }
-    bool m_confirmDelete = false;
-
-    static char const* recordText() { return macro::recording ? "Stop and Save" : "Record"; }
-    static char const* playText() { return macro::replaying ? "Stop Playing" : "Play"; }
-
-    void buildMacroTab() {
-        int t = this->addTab("Macro");
-        float cx = 51.f;
-        auto tpsLabel = CCLabelBMFont::create(fmt::format("TPS: {}", tpsctl::get()).c_str(), "bigFont.fnt");
-        tpsLabel->setScale(0.45f);
-        m_tpsLabel = tpsLabel;
-        m_mainLayer->addChildAtPosition(tpsLabel, Anchor::Center, {cx, 64.f});
-        m_tabs[t].nodes.push_back(tpsLabel);
-        m_macroName = TextInput::create(170.f, "name");
-        m_macroName->setCommonFilter(CommonFilter::Name);
-        m_macroName->setMaxCharCount(20);
-        m_macroName->setString(macro::name);
-        m_macroName->setCallback([](std::string const& s) { if (!s.empty()) macro::name = s; });
-        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 32.f});
-        m_tabs[t].nodes.push_back(m_macroName);
-        auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
-            auto btn = this->makeBtn(text, cb, 0.6f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
-            m_tabs[t].nodes.push_back(btn);
-        };
-        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 32.f);
-        add("-", menu_selector(ModMenuWindow::onTpsDown), cx - 85.f, 64.f);
-        add("+", menu_selector(ModMenuWindow::onTpsUp), cx + 85.f, 64.f);
-        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx, 0.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx, -30.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx, -60.f);
+    void toggleBoost() {
+        Mod::get()->setSavedValue<bool>("bot-boost", !Mod::get()->getSavedValue<bool>("bot-boost", false));
     }
+    int speed() { return std::clamp(Mod::get()->getSavedValue<int>("speed", 1), 1, 20); }
+    void setSpeed(int v) { Mod::get()->setSavedValue<int>("speed", std::clamp(v, 1, 20)); }
 
-    void stepMacro(int by) {
-        auto all = macro::list();
-        if (all.empty()) return macro::say("No saved macros");
-        int const n = static_cast<int>(all.size());
-        auto it = std::find(all.begin(), all.end(), macro::name);
-        int i = it == all.end() ? 0 : (static_cast<int>(it - all.begin()) + by + n) % n;
-        macro::name = all[i];
-        m_macroName->setString(macro::name);
-        m_confirmDelete = false;
-    }
-    void onMacroPrev(CCObject*) { this->stepMacro(-1); }
-    void onMacroNext(CCObject*) { this->stepMacro(1); }
-    void onMacroRecord(CCObject* sender) {
-        macro::record();
-        relabel(sender, recordText());
-    }
-    void onMacroPlay(CCObject* sender) {
-        macro::play();
-        relabel(sender, playText());
-    }
-    void onMacroDelete(CCObject*) {
-        m_confirmDelete = !m_confirmDelete;
-        if (m_confirmDelete) return macro::say("Tap Delete again to delete " + macro::name);
-        macro::remove();
-    }
+    char const* spreadText() { return spreadOn() ? "Spread Search: ON" : "Spread Search: OFF"; }
+    void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
 
-    // ---------- the "Pathfinder" tab ----------
-    TextInput* m_speedIn = nullptr;
-
-    static char const* trackText() {
-        return hbGet("pf-on") ? "Tracker: ON" : "Tracker: OFF";
-    }
-
-    static void relabel(CCObject* sender, char const* text) {
-        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text);
-    }
-
-    void buildPathTab() {
-        int t = this->addTab("Pathfinder");
-        float cx = 51.f;
-        auto add = [&](char const* text, SEL_MenuHandler cb, float y) {
-            auto btn = this->makeBtn(text, cb, 0.6f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, y});
-            m_tabs[t].nodes.push_back(btn);
-        };
-        add(trackText(), menu_selector(ModMenuWindow::onTracker), 72.f);
-        add(bot::text(), menu_selector(ModMenuWindow::onBot), 48.f);
-        auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, 22.f, label, bot::speed(),
-            menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
-                bot::setSpeed(v);
-            });
-        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -4.f);
-        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), -28.f);
-        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), -52.f);
-        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), -76.f);
-
-        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), -100.f);
-    }
-
-    void onCopyLearned(CCObject*) {
-        auto text = learnedText();
-        if (text.empty()) {
-            Notification::create("Nothing learned yet", NotificationIcon::Info, 1.5f)->show();
+    void toggle() {
+        // noclip is on while recording, so no bot may start then
+        if (!isOn() && recorder::busy()) {
+            Notification::create("Stop recording first", NotificationIcon::Info, 1.5f)->show();
             return;
         }
-        utils::clipboard::write(text);
-        Notification::create("Learned values copied", NotificationIcon::Success, 1.5f)->show();
-    }
-
-    void onTracker(CCObject* sender) {
-        Mod::get()->setSavedValue<bool>("pf-on", !hbGet("pf-on"));
-        relabel(sender, trackText());
-    }
-
-    void onBot(CCObject* sender) {
-        bot::toggle();
-        relabel(sender, bot::text());
-    }
-
-    void onSpeed(CCObject* sender) {
-        bot::setSpeed(bot::speed() + static_cast<CCNode*>(sender)->getTag());
-        m_speedIn->setString(std::to_string(bot::speed()));
-    }
-
-    void onMethod(CCObject* sender) {
-        bot::toggleMethod();
-        relabel(sender, bot::methodText());
-    }
-
-    void onSwarm(CCObject* sender) {
-        bot::toggleSwarm();
-        relabel(sender, bot::swarmText());
-    }
-
-    void onSpread(CCObject* sender) {
-        bot::toggleSpread();
-        relabel(sender, bot::spreadText());
-    }
-
-    void onBoost(CCObject* sender) {
-        bot::toggleBoost();
-        relabel(sender, bot::boostText());
-    }
-
-    void selectList(std::vector<GameObject*> const& list, char const* what) {
-        if (list.empty()) {
-            m_info->setString("Nothing to select.");
+        if (trialOn() || brute::isOn()) return brute::toggle();
+        q.active = false;
+        forgetMovers();
+        auto pl = PlayLayer::get();
+        if (s.on) {
+            s.on = false;
+            if (pl) jumpinput::setHold(pl, false);
             return;
         }
-        auto arr = CCArray::create();
-        for (auto o : list) arr->addObject(o);
-        m_ui->deselectAll();
-        m_ui->selectObjects(arr, true);
-        int got = 0;
-        if (auto sel = m_ui->getSelectedObjects()) got = sel->count();
-        m_info->setString(fmt::format("Found {} {}\nSelected {}", list.size(), what, got).c_str());
-    }
-
-    // View = select the group, jump to it and close the menu
-    void onView(CCObject*) {
-        if (!this->needEditor()) return;
-        int id = this->getId();
-        if (id > 0) {
-            this->viewGroup(id);
+        if (!pl || !pl->m_isPracticeMode) {
+            Notification::create("Start practice mode first", NotificationIcon::Info, 1.5f)->show();
             return;
         }
-        // empty box: ask before selecting everything
-        Ref<ModMenuWindow> self = this;
-        geode::createQuickPopup(
-            "Select All?", "No group ID entered.\nSelect the <cy>whole level</c>?",
-            "Cancel", "Select All",
-            [self](auto, bool yes) {
-                // skip if the menu was closed in the meantime
-                if (yes && s_instance == self.data()) self->viewGroup(0);
-            }
-        );
-    }
-
-    void viewGroup(int id) {
-        auto s = this->scan(id);
-        auto& list = s.members.empty() ? s.triggers : s.members;
-        if (list.empty()) {
-            m_info->setString("Nothing in that group.");
+        if (pl->m_level && pl->m_level->isPlatformer()) {
+            Notification::create("Platformer levels are not supported", NotificationIcon::Info, 1.5f)->show();
             return;
         }
-        auto arr = CCArray::create();
-        for (auto o : list) arr->addObject(o);
-        m_ui->deselectAll();
-        m_ui->selectObjects(arr, true);
-        this->focusOn(list);
-        std::string msg = (id > 0)
-            ? fmt::format("Group {}: {} objects, {} triggers", id, s.members.size(), s.triggers.size())
-            : fmt::format("Whole level: {} objects, {} triggers", s.members.size(), s.triggers.size());
-        Notification::create(msg, NotificationIcon::Success, 1.5f)->show();
-        this->closeWindow();
-    }
-
-    void onSelectObjects(CCObject*) {
-        if (!this->needEditor()) return;
-        int id = this->getId();
-        this->selectList(this->scan(id).members, "objects");
-    }
-
-    void onSelectTriggers(CCObject*) {
-        if (!this->needEditor()) return;
-        int id = this->getId();
-        this->selectList(this->scan(id).triggers, "triggers");
-    }
-
-    // fills the box with the lowest group id of whatever is selected
-    void onUseSelected(CCObject*) {
-        if (!this->needEditor()) return;
-        std::vector<GameObject*> picked;
-        if (auto sel = m_ui->getSelectedObjects()) {
-            for (auto obj : CCArrayExt<GameObject*>(sel)) picked.push_back(obj);
-        }
-        if (picked.empty() && m_ui->m_selectedObject) picked.push_back(m_ui->m_selectedObject);
-
-        // a selected trigger gives the group it targets (lowest one),
-        // anything else gives the lowest group it is in
-        int trigId = 0, groupId = 0;
-        for (auto obj : picked) {
-            if (!obj) continue;
-            if (isRealTrigger(obj)) {
-                auto eff = typeinfo_cast<EffectGameObject*>(obj);
-                int g = targetOf(eff);
-                if (g > 0 && (trigId == 0 || g < trigId)) trigId = g;
-            }
-            forEachGroup(obj, [&](int g) {
-                if (groupId == 0 || g < groupId) groupId = g;
-            });
-        }
-        int startId = trigId > 0 ? trigId : groupId;
-        if (startId <= 0) {
-            m_info->setString("Select an object or trigger\nthat has a group first.");
-            return;
-        }
-        m_input->setString(std::to_string(startId));
-        this->refresh();
-    }
-
-    // zoom + scroll the editor so everything in the list is on screen
-    void focusOn(std::vector<GameObject*> const& list) {
-        if (!m_ui) return;
-        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-        for (auto o : list) {
-            auto p = o->getPosition();
-            minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
-            minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
-        }
-        auto win = CCDirector::get()->getWinSize();
-        float w = (maxX - minX) + 120.f;
-        float h = (maxY - minY) + 120.f;
-        float zoom = std::clamp(std::min(win.width / w, win.height / h), 0.2f, 1.5f);
-        auto layer = m_ui->m_editorLayer->m_objectLayer;
-        layer->setScale(zoom);
-        layer->setPosition({
-            win.width / 2 - (minX + maxX) / 2 * zoom,
-            win.height / 2 - (minY + maxY) / 2 * zoom
-        });
-    }
-
-    void onGoTo(CCObject*) {
-        if (!this->needEditor()) return;
-        auto s = this->scan(this->getId());
-        auto& list = s.members.empty() ? s.triggers : s.members;
-        if (list.empty()) {
-            m_info->setString("Nothing in that group.");
-            return;
-        }
-        this->focusOn(list);
-    }
-
-    // ---------- dragging the window ----------
-    CCRect windowRect() {
-        CCNode* bg = m_bgSprite;
-        auto size = bg->getContentSize();
-        auto a = bg->convertToWorldSpace({0.f, 0.f});
-        auto b = bg->convertToWorldSpace({size.width, size.height});
-        return CCRect(a.x, a.y, b.x - a.x, b.y - a.y);
-    }
-
-    void clampToScreen() {
-        auto win = CCDirector::get()->getWinSize();
-        auto r = this->windowRect();
-        float minX = r.origin.x, maxX = r.origin.x + r.size.width;
-        float minY = r.origin.y, maxY = r.origin.y + r.size.height;
-        float dx = 0.f, dy = 0.f;
-        if (minX < 0.f) dx = -minX;
-        if (maxX > win.width) dx = win.width - maxX;
-        if (minY < 0.f) dy = -minY;
-        if (maxY > win.height) dy = win.height - maxY;
-        auto pos = m_mainLayer->getPosition();
-        m_mainLayer->setPosition({pos.x + dx, pos.y + dy});
-    }
-
-    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
-        auto p = touch->getLocation();
-        auto r = this->windowRect();
-        // touches outside the window go through
-        if (!r.containsPoint(p)) return false;
-        float top = r.origin.y + r.size.height;
-        m_dragging = p.y > top - 36.f;
-        m_last = p;
-        return true;
-    }
-
-    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
-        if (!m_dragging) return;
-        auto p = touch->getLocation();
-        auto pos = m_mainLayer->getPosition();
-        m_mainLayer->setPosition({pos.x + (p.x - m_last.x), pos.y + (p.y - m_last.y)});
-        m_last = p;
-        this->clampToScreen();
-    }
-
-    void ccTouchEnded(CCTouch*, CCEvent*) override { m_dragging = false; }
-    void ccTouchCancelled(CCTouch*, CCEvent*) override { m_dragging = false; }
-
-public:
-    void closeWindow() { this->onClose(nullptr); }
-
-    static ModMenuWindow* create(EditorUI* ui) {
-        auto ret = new ModMenuWindow();
-        if (ret->init(ui)) {
-            ret->autorelease();
-            return ret;
-        }
-        delete ret;
-        return nullptr;
-    }
-};
-
-static void toggleMenu() {
-    if (ModMenuWindow::s_instance) {
-        ModMenuWindow::s_instance->closeWindow();
-        return;
-    }
-    if (auto w = ModMenuWindow::create(currentEditorUI())) w->show();
-}
-
-// ---------------------------------------------------------------
-// The floating icon: drag it anywhere, tap it to open/close the menu.
-// Its position is remembered.
-// ---------------------------------------------------------------
-class FloatingIcon : public CCLayer {
-protected:
-    CCPoint m_start = {0.f, 0.f};
-    CCPoint m_last = {0.f, 0.f};
-    bool m_down = false;
-    bool m_dragged = false;
-    std::function<void()> m_onTap;
-
-    bool init(std::function<void()> onTap) {
-        if (!CCLayer::init()) return false;
-        m_onTap = std::move(onTap);
-
-        auto spr = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-        spr->setContentSize({40.f, 28.f});
-        spr->setColor({60, 200, 60});
-        auto size = spr->getContentSize();
-        this->setContentSize(size);
-        this->ignoreAnchorPointForPosition(false);
-        this->setAnchorPoint({0.5f, 0.5f});
-        spr->setPosition({size.width / 2, size.height / 2});
-        this->addChild(spr);
-
-        auto lbl = CCLabelBMFont::create("Mod", "bigFont.fnt");
-        lbl->setScale(0.45f);
-        lbl->setPosition({size.width / 2, size.height / 2});
-        this->addChild(lbl);
-
-        auto win = CCDirector::get()->getWinSize();
-        float x = Mod::get()->getSavedValue<float>("icon-x", win.width - 30.f);
-        float y = Mod::get()->getSavedValue<float>("icon-y", win.height - 120.f);
-        this->setPosition({x, y});
-        this->clampToScreen();
-
-        this->setTouchEnabled(true);
-        return true;
-    }
-
-    void registerWithTouchDispatcher() override {
-        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -505, true);
-    }
-
-    void clampToScreen() {
-        auto win = CCDirector::get()->getWinSize();
-        auto size = this->getContentSize();
-        float hx = size.width / 2 + 4.f;
-        float hy = size.height / 2 + 4.f;
-        auto pos = this->getPosition();
-        this->setPosition({
-            std::clamp(pos.x, hx, win.width - hx),
-            std::clamp(pos.y, hy, win.height - hy)
-        });
-    }
-
-    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
-        if (!this->isVisible()) return false;
-        auto local = this->convertToNodeSpace(touch->getLocation());
-        auto size = this->getContentSize();
-        CCRect hit(-6.f, -6.f, size.width + 12.f, size.height + 12.f);
-        if (!hit.containsPoint(local)) return false;
-        m_down = true;
-        m_dragged = false;
-        m_start = touch->getLocation();
-        m_last = m_start;
-        return true;
-    }
-
-    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
-        if (!m_down) return;
-        auto p = touch->getLocation();
-        if (!m_dragged) {
-            float dx = p.x - m_start.x;
-            float dy = p.y - m_start.y;
-            if (dx * dx + dy * dy < 64.f) return; // small wiggles still count as a tap
-            m_dragged = true;
-            m_last = p;
-        }
-        auto pos = this->getPosition();
-        this->setPosition({pos.x + (p.x - m_last.x), pos.y + (p.y - m_last.y)});
-        m_last = p;
-        this->clampToScreen();
-    }
-
-    void ccTouchEnded(CCTouch*, CCEvent*) override {
-        if (!m_down) return;
-        m_down = false;
-        if (m_dragged) {
-            auto pos = this->getPosition();
-            Mod::get()->setSavedValue<float>("icon-x", pos.x);
-            Mod::get()->setSavedValue<float>("icon-y", pos.y);
-        } else if (m_onTap) {
-            m_onTap();
-        }
-    }
-
-    void ccTouchCancelled(CCTouch*, CCEvent*) override {
-        m_down = false;
-    }
-
-public:
-    static FloatingIcon* create(std::function<void()> onTap) {
-        auto ret = new FloatingIcon();
-        if (ret->init(std::move(onTap))) {
-            ret->autorelease();
-            return ret;
-        }
-        delete ret;
-        return nullptr;
-    }
-};
-
-// ---------------------------------------------------------------
-// One icon for the whole game. We own it (retain) and move it into
-// every scene that opens: main menu, levels, editor, pause, etc.
-// ---------------------------------------------------------------
-static FloatingIcon* s_icon = nullptr;
-
-// defaults to ON if the setting doesn't exist, so the icon always shows
-static bool iconWanted() {
-    auto mod = Mod::get();
-    return mod->hasSetting("show-group-button")
-        ? mod->getSettingValue<bool>("show-group-button")
-        : true;
-}
-
-static void attachIcon(CCScene* scene) {
-    if (!s_icon || !scene) return;
-    if (s_icon->getParent() == scene) return;
-    s_icon->removeFromParentAndCleanup(false);
-    scene->addChild(s_icon, 10000);
-}
-
-static void ensureIcon(CCScene* scene) {
-    if (!s_icon) {
-        s_icon = FloatingIcon::create([]() { toggleMenu(); });
-        if (!s_icon) return;
-        s_icon->retain();
-        s_icon->setID("floating-icon"_spr);
-
-        if (Mod::get()->hasSetting("show-group-button")) {
-            listenForSettingChanges<bool>("show-group-button", [](bool on) {
-                if (s_icon) s_icon->setVisible(on);
-            });
-        }
-    }
-    s_icon->setVisible(iconWanted());
-    attachIcon(scene);
-}
-
-// every scene change carries the icon along
-class $modify(IconDirector, CCDirector) {
-    void willSwitchToScene(CCScene* scene) {
-        CCDirector::willSwitchToScene(scene);
-        ensureIcon(scene);
-    }
-};
-
-// make sure it exists as soon as the main menu shows
-class $modify(IconMenuLayer, MenuLayer) {
-    bool init() {
-        if (!MenuLayer::init()) return false;
-        ensureIcon(CCDirector::get()->getRunningScene());
-        return true;
-    }
-};
-
-// ---------------------------------------------------------------
-// Trajectory: copy the real player into a hidden "fake" player, run
-// the game's own movement + collision code forward on the copy, and
-// draw where it ends up. Two paths: holding and not holding.
-// ---------------------------------------------------------------
-// what each orb / pad did to the real player, so predictions can copy it
-struct Boost { double yVel; bool flips; };
-static std::map<int, Boost> g_learned;
-// values shipped with the mod: paste lines from "Copy Learned" in here
-static std::map<int, Boost> const BAKED = {
-    {3500, {16, false}},
-    {3501, {12.8, false}},
-    {3506, {9.6, false}},
-    {3507, {7.680000305175781, false}},
-    {3510, {16, false}},
-    {3512, {9.6, false}},
-    {3600, {10.62, false}},
-    {3601, {8.944, false}},
-    {3602, {11.18, false}},
-    {3603, {8.984, false}},
-    {3604, {11.23, false}},
-    {3606, {7.994, false}},
-    {3607, {6.288799892902374, false}},
-    {3610, {10.107, false}},
-    {3611, {8.086, false}},
-    {3612, {7.826, false}},
-    {8400, {-4.248, true}},
-    {8401, {-3.6545, true}},
-    {8406, {-3.197599945545196, true}},
-    {8407, {-2.515449957162142, true}},
-    {8410, {-4.492, true}},
-    {8411, {-3.3985, true}},
-    {8412, {-3.1304, true}},
-    {14000, {10.4, false}},
-    {14001, {8.32, false}},
-    {14002, {5.6, false}},
-    {14004, {6.4, false}},
-    {14006, {6.720000267028809, false}},
-    {14007, {5.376, false}},
-    {14010, {10.4, false}},
-    {14013, {5.376, false}},
-    {14100, {8.05, false}},
-    {14101, {6.44, false}},
-    {14102, {3.929, false}},
-    {14103, {3.324, false}},
-    {14104, {4.717, false}},
-    {14105, {3.568, false}},
-    {14106, {6.155099895179271, false}},
-    {14107, {4.842599917531014, false}},
-    {14110, {8.086, false}},
-    {14111, {6.468, false}},
-    {14112, {5.635, false}},
-    {102200, {11.18, true}},
-    {102201, {8.984, true}},
-    {102202, {7.861, true}},
-    {102203, {6.395, true}},
-    {102204, {11.23, true}},
-    {102205, {8.984, true}},
-    {102206, {7.994, true}},
-    {102207, {6.3952, true}},
-    {102208, {11.23, true}},
-    {102210, {11.23, true}},
-    {102211, {8.944, true}},
-    {102212, {7.826, true}},
-    {133000, {-15, false}},
-    {133001, {-15, false}},
-    {133007, {-15, false}},
-    {133010, {-15, false}},
-    {133012, {-16.5, false}},
-    {133013, {-16.5, false}},
-    {133200, {20, false}},
-    {133201, {16, false}},
-    {133202, {10.08, false}},
-    {133207, {9.6, false}},
-    {133210, {20, false}},
-    {133211, {16, false}},
-    {133212, {12, false}},
-    {133300, {15.497, false}},
-    {133301, {12.343, false}},
-    {133305, {12.218, false}},
-    {133306, {10.4867, false}},
-    {133307, {8.5694, false}},
-    {133310, {13.594, false}},
-    {175100, {3.806, true}},
-    {175103, {0.9675, true}},
-    {175107, {1.806, true}},
-    {175110, {-0, true}},
-    {175111, {2.992, true}},
-    {300410, {-1, false}},
-    {300500, {-1, true}},
-    {300501, {-1, true}},
-    {300510, {-1, false}},
-    {300512, {-1, true}},
-    {300513, {-1, true}},
-};
-
-// spider orb and pad teleport, which a speed change can't copy
-static bool teleports(int id) { return id == 3004 || id == 3005; }
-
-static void loadBoosts();
-static std::string learnedText() {
-    loadBoosts();
-    std::string out;
-    for (auto const& [key, b] : g_learned) out += fmt::format("    {{{}, {{{}, {}}}}},\n", key, b.yVel, b.flips);
-    return out;
-}
-
-static void loadBoosts() {
-    static bool loaded = false;
-    if (loaded) return;
-    loaded = true;
-    g_learned = BAKED; // what the phone has learned itself wins
-    std::istringstream in(utils::file::readString((Mod::get()->getSaveDir() / "boosts.txt").string()).unwrapOr(""));
-    int key; double vel; bool flips;
-    while (in >> key >> vel >> flips) g_learned[key] = {vel, flips};
-}
-
-static void saveBoosts() {
-    std::ostringstream out;
-    for (auto const& [key, b] : g_learned) out << key << ' ' << b.yVel << ' ' << b.flips << '\n';
-    (void)utils::file::writeString((Mod::get()->getSaveDir() / "boosts.txt").string(), out.str());
-}
-
-static int boostKey(PlayerObject* p, GameObject* obj) {
-    int mode = p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4
-        : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
-    return obj->m_objectID * 100 + mode * 2 + (p->m_vehicleSize < 1.f ? 1 : 0);
-}
-
-static void learnBoost(PlayerObject* p, GameObject* obj, double oldY, bool oldFlip) {
-    bool flips = p->m_isUpsideDown != oldFlip;
-    if (!flips && p->m_yVelocity == oldY) return; // nothing happened
-    loadBoosts();
-    // stored as if gravity were normal
-    Boost b{p->m_isUpsideDown ? -p->m_yVelocity : p->m_yVelocity, flips};
-    int key = boostKey(p, obj);
-    auto it = g_learned.find(key);
-    if (it != g_learned.end() && it->second.yVel == b.yVel && it->second.flips == b.flips) return;
-    bool isNew = it == g_learned.end();
-    g_learned[key] = b;
-    saveBoosts();
-    if (isNew) {
-        log::info("learned boost: object {} (key {}) yVel {} flips {}", obj->m_objectID, key, b.yVel, b.flips);
-        Notification::create(fmt::format("Bot learned object {}", obj->m_objectID),
-            NotificationIcon::Success, 0.8f)->show();
+        s = State();
+        tracks.clear();
+        trackCount = 0;
+        clicksMade.clear();
+        fails.clear();
+        spot = 0.0;
+        same = 0;
+        mine.clear();
+        lastSave = 0.f;
+        startAt = pl->m_startPosObject;
+        s.held = jumpinput::holding(pl->m_player1);
+        s.on = true;
+        Notification::create("Bot on", NotificationIcon::Success, 1.f)->show();
     }
 }
 
-// only changes the hidden player's movement, never touches the object
-static bool applyBoost(PlayerObject* p, GameObject* obj) {
-    loadBoosts();
-    auto it = g_learned.find(boostKey(p, obj));
-    if (teleports(obj->m_objectID) || it == g_learned.end()) return false;
-    if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
-    p->m_yVelocity = p->m_isUpsideDown ? -it->second.yVel : it->second.yVel;
-    p->m_isOnGround = false;
-    return true;
-}
-
-// record the real step, so TPS mods and time warp are followed
-class $modify(TrajectoryPlayer, PlayerObject) {
+class $modify(BotPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (pl && pl->m_player1 == this && dt > 0.f) {
-            g_realDt = dt;
-        }
+        if (pl && pl->m_player1 == this && dt > 0.f) stepDt = dt;
+        if (s.on && pl && pl->m_isPracticeMode && pl->m_player1 == this && dt > 0.f && !m_isDead) tick(pl);
         PlayerObject::update(dt);
-    }
-
-    // no effects from the simulated player
-    void playBumpEffect(int type, GameObject* obj) {
-        if (!g_simulating) PlayerObject::playBumpEffect(type, obj);
-    }
-
-    void spawnCircle() {
-        if (!g_simulating) PlayerObject::spawnCircle();
-    }
-
-    void ringJump(RingObject* object, bool skipCheck) {
-        auto pl = PlayLayer::get();
-        bool real = object && pl && (pl->m_player1 == this || pl->m_player2 == this);
-        double oldY = m_yVelocity;
-        bool oldFlip = m_isUpsideDown;
-        PlayerObject::ringJump(object, skipCheck);
-        if (real) learnBoost(this, object, oldY, oldFlip);
-    }
-
-    void incrementJumps() {
-        if (!g_simulating) PlayerObject::incrementJumps();
+        if (s.on && pl && pl->m_player1 == this && dt > 0.f) {
+            size_t const k = static_cast<size_t>(std::max(0, s.off));
+            bool const have = k < planX.size() && k < planY.size() && k < planVy.size() && k < planState.size();
+            hist.push_back({getPositionX(), getPositionY(), static_cast<double>(m_yVelocity),
+                static_cast<bool>(m_isOnGround), static_cast<bool>(m_isUpsideDown), jumpinput::holding(this),
+                s.off, have ? planX[k] : 0.f, have ? planY[k] : 0.f, have ? planVy[k] : 0.f, have ? planState[k] : -1});
+            if (hist.size() > 120) hist.pop_front();
+        }
+        // remember where both players really went, to compare on death
+        if (s.on && pl && dt > 0.f) {
+            if (pl->m_player1 == this && realY.size() < 480) realY.push_back(getPositionY());
+            if (pl->m_player2 == this && pl->m_gameState.m_isDualMode && realY2.size() < 480) realY2.push_back(getPositionY());
+        }
     }
 };
 
-// floor and ceiling a mode portal creates (0 height = none)
-static float g_corrFloor = 0.f, g_corrHeight = 0.f;
-static int g_srcMode = 0; // mode portal id matching the real player
+class $modify(BotPlayLayer, PlayLayer) {
+    struct Fields { CCLabelBMFont* label = nullptr; };
 
-static void keepInCorridor(PlayerObject* p) {
-    if (g_corrHeight <= 0.f) return;
-    float half = p->m_vehicleSize < 1.f ? 9.f : 15.f;
-    float y = p->getPositionY();
-    float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
-    // far outside in one tick means the limits are wrong: drop them
-    if (y > high + 20.f || y < low - 20.f) { g_corrHeight = 0.f; return; }
-    if (y >= low && y <= high) return;
-    bool bottom = y < low;
-    float to = bottom ? low : high;
-    p->setPosition({p->getPositionX(), to});
-    p->m_position.y = to;
-    p->m_yVelocity = 0;
-    p->m_isOnGround = bottom != p->m_isUpsideDown;
-}
-
-// The game's floor and ceiling belong to the real player's mode. After the hidden
-// player goes through a portal, give the collision code that portal's limits instead
-class $modify(TrajectoryLimits, GJBaseGameLayer) {
-    float getMinPortalY() {
-        if (g_simulating && g_corrHeight > 0.f) return g_corrFloor;
-        return GJBaseGameLayer::getMinPortalY();
-    }
-    float getMaxPortalY() {
-        if (g_simulating && g_corrHeight > 0.f) return g_corrFloor + g_corrHeight;
-        return GJBaseGameLayer::getMaxPortalY();
-    }
-};
-
-// collisions for the hidden player. Backup for builds where the hooks above are
-// inlined away: undo a jump from inside the new portal's limits to far outside them
-static void collideFake(GJBaseGameLayer* layer, PlayerObject* p, float dt) {
-    float const before = p->getPositionY();
-    p->m_stateDartSlide = 0; // set again each tick while inside a D block
-    layer->checkCollisions(p, dt, false);
-    if (g_corrHeight <= 0.f) return;
-    float const low = g_corrFloor - 20.f, high = g_corrFloor + g_corrHeight + 20.f;
-    float const after = p->getPositionY();
-    if (before >= low && before <= high && (after < low || after > high)) {
-        p->setPosition({p->getPositionX(), before});
-        p->m_position.y = before;
-    }
-}
-
-// apply a mode portal to the simulated player only
-static void switchFake(PlayerObject* p, GameObject* portal) {
-    if (!portal) return;
-    int id = portal->m_objectID;
-    if (id != 12 && id != 13 && id != 47 && id != 111 && id != 660 &&
-        id != 745 && id != 1331 && id != 1933) return;
-    // already in this mode (still overlapping the portal just used): leave the player alone
-    bool const cube = !(p->m_isShip || p->m_isBall || p->m_isBird || p->m_isDart
-        || p->m_isRobot || p->m_isSpider || p->m_isSwing);
-    if ((id == 12 && cube) || (id == 13 && p->m_isShip) || (id == 47 && p->m_isBall) || (id == 111 && p->m_isBird)
-        || (id == 660 && p->m_isDart) || (id == 745 && p->m_isRobot) || (id == 1331 && p->m_isSpider)
-        || (id == 1933 && p->m_isSwing)) return;
-    p->toggleFlyMode(id == 13, true);
-    p->toggleRollMode(id == 47, true);
-    p->toggleBirdMode(id == 111, true);
-    p->toggleDartMode(id == 660, true);
-    p->toggleRobotMode(id == 745, true);
-    p->toggleSpiderMode(id == 1331, true);
-    p->toggleSwingMode(id == 1933, true);
-    // ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
-    g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
-    // already this mode for real: the game's own limits are right
-    if (id == g_srcMode) g_corrHeight = 0.f;
-    float bottom = portal->getPositionY() - g_corrHeight / 2.f;
-    g_corrFloor = std::max(90.f, std::floor(bottom / 30.f) * 30.f);
-}
-
-static void usePortal(PlayerObject* p, GameObject* portal) {
-    switch (portal->m_objectID) {
-        case 10: p->flipGravity(false, true); break;
-        case 11: p->flipGravity(true, true); break;
-        case 2926: p->flipGravity(!p->m_isUpsideDown, true); break;
-        case 99: p->togglePlayerScale(false, true); break;
-        case 101: p->togglePlayerScale(true, true); break;
-        case 200: p->m_playerSpeed = 0.7f; break;
-        case 201: p->m_playerSpeed = 0.9f; break;
-        case 202: p->m_playerSpeed = 1.1f; break;
-        case 203: p->m_playerSpeed = 1.3f; break;
-        case 1334: p->m_playerSpeed = 1.6f; break;
-        case 45: case 46: break; // mirror: no effect on physics
-        // classic teleport: move to the height of the linked exit
-        case 747:
-            if (auto out = static_cast<TeleportPortalObject*>(portal)->m_orangePortal) {
-                p->setPosition({p->getPositionX(), out->getPositionY()});
-                p->m_position.y = out->getPositionY();
-                p->m_isOnGround = false;
-            } else { g_stopWhy = "teleport"; g_fakeStop = true; }
-            break;
-        case 749: break; // exit portal: does nothing by itself
-        case 2902: g_stopWhy = "teleport"; g_fakeStop = true; break;
-        default: switchFake(p, portal);
-    }
-}
-
-// moving platform contact. All heights are "gravity up" (negate y when flipped).
-// 0 = no contact, 1 = land on it, 2 = crash into its side or underside
-static int platformContact(float foot, float head, float top, float bottom, bool xOverlap, double fall) {
-    if (!xOverlap || foot > top || head < bottom) return 0;
-    if (fall <= 0.0 && top - foot <= 10.f) return 1;
-    float mid = (foot + head) / 2.f; // only the small inner box dies
-    return mid - 4.5f < top && mid + 4.5f > bottom ? 2 : 0;
-}
-
-// solids the simulation handles itself, at their predicted position
-static bool ghosted(PlayerObject* p, GameObject* obj) {
-    if (!g_predicting) return false;
-    auto type = obj->m_objectType;
-    if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
-        type != GameObjectType::AnimatedHazard) return false;
-    return bot::isMover(obj);
-}
-
-static bool g_nativeCall = false; // lets our own bumpPlayer call through the hook
-
-// ask the game's own orb/pad code to move the hidden player.
-// Returns false if nothing changed, so the path stays "unknown" there.
-static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObject* obj, bool ring) {
-    if (!Mod::get()->getSettingValue<bool>("native-orbs") || teleports(obj->m_objectID)) return false;
-    double oldY = p->m_yVelocity;
-    bool oldFlip = p->m_isUpsideDown, oldDash = p->m_isDashing;
-    if (ring) p->ringJump(static_cast<RingObject*>(obj), false);
-    else {
-        g_nativeCall = true;
-        layer->GJBaseGameLayer::bumpPlayer(p, obj);
-        g_nativeCall = false;
-    }
-    return p->m_yVelocity != oldY || p->m_isUpsideDown != oldFlip || p->m_isDashing != oldDash;
-}
-
-// keep the simulated player from changing the level
-class $modify(TrajectoryGuard, GJBaseGameLayer) {
-    void playerTouchedRing(PlayerObject* player, RingObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) {
-            g_onRing = true;
-            // remember where orbs are, clicked or not
-            if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
-            // orbs touched on the same tick share one click
-            bool shared = g_ringClickTick == g_simTick;
-            if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
-            if (g_used.count(object)) return;
-            // the real player already used this one, so it will not fire again
-            if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
-            if (shared) player->m_stateRingJump = true;
-            int id = object->m_objectID;
-            // dash, trigger and teleport orbs can't be predicted safely
-            if (id == 1594 || id == 3027) { // dash orbs are no longer refused
-                g_stopWhy = "special orb"; g_fakeStop = true; return;
-            }
-            if (!g_used.insert(object).second) return;
-            bool dash = id == 1704 || id == 1751; // a speed copy can't dash
-            if (nativeBoost(this, player, object, true) || (!dash && applyBoost(player, object))) {
-                player->m_stateRingJump = false; // click used up
-                g_ringClickTick = g_simTick;
-            }
-            else { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
-            return;
-        }
-        GJBaseGameLayer::playerTouchedRing(player, object);
-    }
-    void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "trigger"; g_fakeStop = true; return; }
-        GJBaseGameLayer::playerTouchedTrigger(player, object);
-    }
-    void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
-        if (g_nativeCall) { GJBaseGameLayer::bumpPlayer(player, object); return; }
-        if (g_fakePlayer && player == g_fakePlayer) {
-            if (!object || !g_used.insert(object).second) return;
-            if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
-            if (!applyBoost(player, object) && !nativeBoost(this, player, object, false)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
-            return;
-        }
-        if (!player || !object) { GJBaseGameLayer::bumpPlayer(player, object); return; }
-        double oldY = player->m_yVelocity;
-        bool oldFlip = player->m_isUpsideDown;
-        GJBaseGameLayer::bumpPlayer(player, object);
-        learnBoost(player, object, oldY, oldFlip);
-    }
-    void playerWillSwitchMode(PlayerObject* player, GameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { switchFake(player, object); return; }
-        GJBaseGameLayer::playerWillSwitchMode(player, object);
-    }
-    void switchToFlyMode(PlayerObject* player, GameObject* object, bool noPortal, int type) {
-        if (g_fakePlayer && player == g_fakePlayer) { switchFake(player, object); return; }
-        GJBaseGameLayer::switchToFlyMode(player, object, noPortal, type);
-    }
-    void flipGravity(PlayerObject* player, bool flip, bool noEffects) {
-        if (g_fakePlayer && player == g_fakePlayer) { player->flipGravity(flip, true); return; }
-        GJBaseGameLayer::flipGravity(player, flip, noEffects);
-    }
-    void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
-        if (g_simulating) {
-            if (dual != m_gameState.m_isDualMode) { g_stopWhy = "dual portal"; g_fakeStop = true; }
-            return;
-        }
-        GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
-    }
-    void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "teleport"; g_fakeStop = true; return; }
-        GJBaseGameLayer::teleportPlayer(object, player);
-    }
-    void pickupItem(EffectGameObject* object) {
-        if (g_simulating) { g_stopWhy = "pickup"; g_fakeStop = true; return; }
-        GJBaseGameLayer::pickupItem(object);
-    }
-    void destroyObject(GameObject* object) {
-        if (g_simulating) { g_stopWhy = "breakable"; g_fakeStop = true; return; }
-        GJBaseGameLayer::destroyObject(object);
-    }
-};
-
-static bool touches(CCRect const& r, GameObject* obj);
-
-class $modify(TrajectoryMirror, GJBaseGameLayer) {
-    // the hidden player never sees coins, collectibles or dual portals
-    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
-        if (!g_fakePlayer || player != g_fakePlayer || !objects) {
-            GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
-            return;
-        }
-        static std::vector<GameObject*> safe; // reused: this runs every simulated tick
-        safe.clear();
-        for (int i = 0; i < count; i++) {
-            auto obj = (*objects)[i];
-            if (!obj) continue;
-            auto type = obj->m_objectType;
-            if (type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin ||
-                type == GameObjectType::Collectible ||
-                obj->m_objectID == 286 || obj->m_objectID == 287) continue;
-            // portals are applied to the hidden player by hand, the game never sees them
-            static std::set<int> const portals = {10, 11, 12, 13, 45, 46, 47, 99, 101, 111,
-                200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
-            int id = obj->m_objectID;
-            if (portals.count(id)) {
-                if (touches(player->getObjectRect(), obj) &&
-                    g_used.insert(obj).second) usePortal(player, obj);
-                continue;
-            }
-            // D block: the wave may slide here instead of dying
-            if (id == 1755 && touches(player->getObjectRect(), obj)) player->m_stateDartSlide = 1;
-            if (ghosted(player, obj)) continue;
-            safe.push_back(obj);
-        }
-        GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
-    }
-
-    // speed portals hit by the hidden player must not change the real game speed
-    void updateTimeMod(float speed, bool players, bool noEffects) {
-        if (g_simulating) {
-            if (g_fakePlayer) g_fakePlayer->m_playerSpeed = speed;
-            return;
-        }
-        GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
-    }
-
-    void toggleFlipped(bool flip, bool noEffects) {
-        if (!g_simulating) GJBaseGameLayer::toggleFlipped(flip, noEffects);
-    }
-};
-
-class $modify(TrajectoryObject, EnhancedGameObject) {
-    void activatedByPlayer(PlayerObject* player) {
-        if (g_fakePlayer && player == g_fakePlayer) return;
-        EnhancedGameObject::activatedByPlayer(player);
-    }
-};
-
-// no portal or pad glow while simulating
-class $modify(TrajectoryShine, GameObject) {
-    void playShineEffect() {
-        if (!g_simulating) GameObject::playShineEffect();
-    }
-};
-
-class $modify(TrajectoryRing, RingObject) {
-    void spawnCircle() {
-        if (!g_simulating) RingObject::spawnCircle();
-    }
-};
-
-static void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col, float width = 0.4f) {
-    CCPoint a = {r.getMinX(), r.getMinY()}, b = {r.getMaxX(), r.getMinY()};
-    CCPoint c = {r.getMaxX(), r.getMaxY()}, e = {r.getMinX(), r.getMaxY()};
-    d->drawSegment(a, b, width, col);
-    d->drawSegment(b, c, width, col);
-    d->drawSegment(c, e, width, col);
-    d->drawSegment(e, a, width, col);
-}
-
-static float roundRadius(GameObject* obj) {
-    return obj->m_objectRadius * std::max(std::abs(obj->getScaleX()), std::abs(obj->getScaleY()));
-}
-
-static OBB2D* tiltedBox(GameObject* obj) {
-    float turn = std::fmod(std::abs(obj->getRotation()), 90.f);
-    return turn > 0.1f && turn < 89.9f ? obj->getOrientedBox() : nullptr;
-}
-
-// does this upright box touch the object's real shape (circle, tilted or flat)?
-static bool touches(CCRect const& r, GameObject* obj) {
-    auto flat = obj->getObjectRect();
-    if (float rad = roundRadius(obj); rad > 0.f) {
-        float cx = flat.getMidX(), cy = flat.getMidY();
-        float dx = cx - std::clamp(cx, r.getMinX(), r.getMaxX());
-        float dy = cy - std::clamp(cy, r.getMinY(), r.getMaxY());
-        return dx * dx + dy * dy <= rad * rad;
-    }
-    auto obb = tiltedBox(obj);
-    if (!obb) return r.intersectsRect(flat);
-    CCPoint mine[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()},
-                       {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
-    // separating axis test: the two box axes of each shape
-    CCPoint axes[4] = {{1.f, 0.f}, {0.f, 1.f},
-        obb->m_corners[1] - obb->m_corners[0], obb->m_corners[3] - obb->m_corners[0]};
-    for (auto const& axis : axes) {
-        float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
-        for (int k = 0; k < 4; k++) {
-            float a = mine[k].x * axis.x + mine[k].y * axis.y;
-            float b = obb->m_corners[k].x * axis.x + obb->m_corners[k].y * axis.y;
-            a0 = std::min(a0, a); a1 = std::max(a1, a);
-            b0 = std::min(b0, b); b1 = std::max(b1, b);
-        }
-        if (a1 < b0 || b1 < a0) return false;
-    }
-    return true;
-}
-
-// The preview builds a line over several frames and the bot can simulate in
-// between, so the preview keeps its own copy of the run state
-struct SimRun {
-    PlayerObject *player = nullptr, *src = nullptr;
-    bool dead = false, stop = false, hold = false;
-    std::set<GameObject*> used;
-    int ringClickTick = -1, srcMode = 0;
-    char const* why = "";
-    float corrFloor = 0.f, corrHeight = 0.f;
-    void save() {
-        player = g_fakePlayer; src = g_src;
-        dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
-        used = g_used;
-        ringClickTick = g_ringClickTick; srcMode = g_srcMode;
-        why = g_stopWhy;
-        corrFloor = g_corrFloor; corrHeight = g_corrHeight;
-    }
-    void load() const {
-        g_fakePlayer = player; g_src = src;
-        g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
-        g_used = used;
-        g_ringClickTick = ringClickTick; g_srcMode = srcMode;
-        g_stopWhy = why;
-        g_corrFloor = corrFloor; g_corrHeight = corrHeight;
-    }
-};
-
-class $modify(TrajectoryPlayLayer, PlayLayer) {
-    struct Fields {
-        Ref<PlayerObject> fake;    // preview lines
-        Ref<PlayerObject> botFake; // bot and logger predictions
-        SimRun run;                // the preview's state between frames
-        Ref<PlayerCheckpoint> cp;
-        Ref<CCDrawNode> lines[4]; // hold/release for each player
-        int turn = 0;
-        // path being built, a few steps per frame
-        std::vector<CCPoint> pts;
-        int job = 0;
-        int left = 0;
-        float startX = 0.f;
-        // cache: finished paths stay on screen until something changes
-        std::vector<CCPoint> drawn[4];
-        int dirty = 15;       // one bit per line that needs recalculating
-        int state[2] = {-1, -1};
-        int age = 0;
-        std::vector<GameObject*> duals; // dual portals in this level
-        std::vector<GameObject*> portals; // mode, gravity and size portals
-        bool dualsFound = false;
-        int scanned = 0; // how far the level read has got
-        Ref<CCDrawNode> boxes;
-        std::deque<TrailBox> trail;   // finite trail: one box per frame
-        // Infinite Trail: boxes are drawn once into their own node and never
-        // redrawn, so the cost per frame stays small however long it gets
-        Ref<CCDrawNode> trailNode;
-        int trailCount = 0;
-        CCRect lastKept[2];
-        bool hasLast[2] = {false, false};
-        CCLabelBMFont* info = nullptr;
-        std::vector<GameObject*> nearby; // hitbox candidates
-        int nearbyAge = 0;
-        bool linesClear = false;
-        ~Fields() {
-            if (g_fakePlayer == fake.data() || g_fakePlayer == botFake.data()) g_fakePlayer = nullptr;
-        }
-    };
-
-    // the fake player must never really die
-    static void onModify(auto& self) {
-        (void)self.setHookPriorityPre("PlayLayer::destroyPlayer", Priority::First);
-    }
-
+    // remember what killed us
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
-        if (g_fakePlayer && player == g_fakePlayer) {
-            // GD's anti-cheat spike at level start is not a real hazard
-            if (obj && obj == m_anticheatSpike) return;
-            g_fakeDead = true;
-            return;
-        }
+        bool alive = m_player1 && !m_player1->m_isDead;
         PlayLayer::destroyPlayer(player, obj);
+        if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
+        float x = player->getPositionX();
+        double const died = planStart + s.off * tickSec();
+        if (logged < MAX_LOGGED && m_objects && std::abs(x - lastLoggedX) > 1.f) {
+            deathLog += recon(this, player, obj);
+            lastLoggedX = x;
+            logged++;
+        }
+        if (fails.size() >= 300) fails.erase(fails.begin());
+        fails.push_back({clicksMade, died});
+        if (died > spot + 0.1) { spot = died; same = 0; }
+        // stuck: the mistake is probably before the last checkpoint
+        // back up even if the newest checkpoint isn't one the bot placed
+        auto points = m_checkpointArray;
+        if (++same >= 3 && points && points->count() > 0) {
+            if (!mine.empty() && points->lastObject() == static_cast<cocos2d::CCObject*>(mine.back())) mine.pop_back();
+            this->removeCheckpoint(false);
+            spot = 0.0; // count progress afresh from the older checkpoint
+            same = 0;
+            lastSave = 0.f;
+        }
     }
 
     void resetLevel() {
+        // crash guard: the game can be left holding a freed pending checkpoint and
+        // crashes removing it here. The bot places its own, so just forget it
+        if (s.on) {
+            for (auto p : {m_player1, m_player2}) {
+                if (p) p->m_pendingCheckpoint = nullptr;
+            }
+        }
         PlayLayer::resetLevel();
-        g_ignored.clear();
-        m_fields->trail.clear();
-        m_fields->nearby.clear();
-        m_fields->nearbyAge = 0;
-        if (m_fields->boxes) m_fields->boxes->clear();
-        this->clearTrailNode();
-        m_fields->left = 0;
-        this->clearLines();
+        // start position switched: recorded times and deaths belong to another run
+        if (s.on && startAt != static_cast<void*>(m_startPosObject)) {
+            startAt = m_startPosObject;
+            tracks.clear();
+            trackCount = 0;
+            clicksMade.clear();
+            fails.clear();
+            mine.clear();
+            spot = 0.0;
+            same = 0;
+            lastSave = 0.f;
+        }
+        // clicks after the respawn point never happened
+        double const now = m_gameState.m_levelTime - tickSec() * 0.5;
+        while (!clicksMade.empty() && clicksMade.back().t >= now) clicksMade.pop_back();
+        if (!clicksMade.empty() && clicksMade.back().down) clicksMade.push_back({now - tickSec(), false}); // the respawn lets go
+        q.active = false;
+        forgetMovers();
+        planX.clear(); // the last life's prediction no longer applies
+        planY.clear();
+        planY2.clear();
+        planVy.clear();
+        planState.clear();
+        realY.clear();
+        realY2.clear();
+        planFlips.clear();
+        hist.clear();
+        takeoffText.clear();
+        if (swarm) swarm->clear();
+        if (!s.on) return;
+        jumpinput::setHold(this, false);
+        s.held = false;
+        s.plan.clear();
+        s.blind = false;
+        s.off = REPLAN * stepsPer240();
+        s.pos = 0;
     }
 
-    // wipes the Infinite Trail drawing and its bookkeeping
-    void clearTrailNode() {
-        if (m_fields->trailCount > 0 && m_fields->trailNode) m_fields->trailNode->clear();
-        m_fields->trailCount = 0;
-        m_fields->hasLast[0] = false;
-        m_fields->hasLast[1] = false;
-    }
-
-    void clearLines() {
-        for (auto& line : m_fields->lines) {
-            if (line) line->clear();
+    void onQuit() {
+        swarm = nullptr;
+        s.on = false;
+        q.active = false;
+        forgetMovers();
+        tracks.clear();
+        trackCount = 0;
+        mine.clear();
+        if (!deathLog.empty()) {
+            (void)utils::file::writeString((Mod::get()->getSaveDir() / "bot-log.txt").string(), deathLog);
+            copyOnQuit(deathLog);
+            Notification::create("Bot death log copied", NotificationIcon::Success, 2.f)->show();
+            deathLog.clear();
+            logged = 0;
+            lastLoggedX = -1e9f;
         }
-        for (auto& path : m_fields->drawn) path.clear();
-        if (m_fields->info) m_fields->info->setString("");
-        m_fields->dirty = 15;
-        m_fields->left = 0;
-    }
-
-    // read the whole level for portals, a chunk at a time
-    void scanLevel(int chunk) {
-        if (m_fields->dualsFound || !m_objects) return;
-        static std::set<int> const wantedIds = {10, 11, 12, 13, 47, 99, 101, 111, 200, 201, 202, 203,
-            286, 287, 660, 745, 747, 1331, 1334, 1933, 2902};
-        int total = static_cast<int>(m_objects->count());
-        for (; m_fields->scanned < total && chunk > 0; m_fields->scanned++, chunk--) {
-            auto obj = static_cast<GameObject*>(m_objects->objectAtIndex(m_fields->scanned));
-            if (!obj) continue;
-            if (obj->m_objectID == 286 || obj->m_objectID == 287) m_fields->duals.push_back(obj);
-            if (wantedIds.count(obj->m_objectID)) m_fields->portals.push_back(obj);
-        }
-        m_fields->dualsFound = m_fields->scanned >= total;
-    }
-
-    bool trajReady() {
-        if (!m_player1 || !m_objectLayer) return false;
-        for (auto& line : m_fields->lines) {
-            if (line) continue;
-            auto d = CCDrawNode::create();
-            m_objectLayer->addChild(d, 1000);
-            line = d;
-        }
-        for (auto ref : {&m_fields->fake, &m_fields->botFake}) {
-            if (*ref) continue;
-            auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
-            if (!p) return false;
-            p->setVisible(false);
-            m_objectLayer->addChild(p);
-            *ref = p;
-        }
-        if (!m_fields->cp) m_fields->cp = PlayerCheckpoint::create();
-        return m_fields->fake && m_fields->botFake && m_fields->cp;
-    }
-
-    void trajStart(PlayerObject* fake, PlayerObject* src, bool hold) {
-        g_fakePlayer = fake;
-        auto cp = m_fields->cp.data();
-        g_fakeDead = false;
-        g_fakeStop = false;
-        g_fakeHold = hold;
-        g_used.clear();
-        g_ringClickTick = -1;
-        g_stopWhy = "";
-        g_corrHeight = 0.f;
-        g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
-            : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12;
-        this->scanLevel(1 << 30); // finish the read if it is still going
-        g_simulating = true;
-        g_src = src;
-
-        src->saveToCheckpoint(cp);
-        fake->loadFromCheckpoint(cp);
-        // undo portals from the last simulation
-        fake->toggleFlyMode(src->m_isShip, true);
-        fake->toggleRollMode(src->m_isBall, true);
-        fake->toggleBirdMode(src->m_isBird, true);
-        fake->toggleDartMode(src->m_isDart, true);
-        fake->toggleRobotMode(src->m_isRobot, true);
-        fake->toggleSpiderMode(src->m_isSpider, true);
-        fake->toggleSwingMode(src->m_isSwing, true);
-        fake->togglePlayerScale(src->m_vehicleSize < 1.f, true);
-        // force the same mode and physics as the real player
-        fake->m_isShip = src->m_isShip;
-        fake->m_isBird = src->m_isBird;
-        fake->m_isBall = src->m_isBall;
-        fake->m_isDart = src->m_isDart;
-        fake->m_isRobot = src->m_isRobot;
-        fake->m_isSpider = src->m_isSpider;
-        fake->m_isSwing = src->m_isSwing;
-        fake->m_isUpsideDown = src->m_isUpsideDown;
-        fake->m_isSideways = src->m_isSideways;
-        fake->m_isOnGround = src->m_isOnGround;
-        fake->m_yVelocity = src->m_yVelocity;
-        fake->m_vehicleSize = src->m_vehicleSize;
-        fake->m_playerSpeed = src->m_playerSpeed;
-        fake->m_gravityMod = src->m_gravityMod;
-        fake->m_isDashing = src->m_isDashing;
-        fake->m_dashX = src->m_dashX;
-        fake->m_dashY = src->m_dashY;
-        fake->m_dashAngle = src->m_dashAngle;
-        fake->m_dashStartTime = src->m_dashStartTime;
-        fake->m_dashRing = src->m_dashRing;
-        fake->m_jumpBuffered = src->m_jumpBuffered;
-        fake->m_stateRingJump = src->m_stateRingJump;
-        fake->m_isOnSlope = src->m_isOnSlope;
-        fake->m_wasOnSlope = src->m_wasOnSlope;
-        fake->m_yVelocityBeforeSlope = src->m_yVelocityBeforeSlope;
-        fake->m_touchingGround = src->m_touchingGround;
-        fake->m_accelerationOrSpeed = src->m_accelerationOrSpeed;
-        fake->m_isAccelerating = src->m_isAccelerating;
-        fake->m_platformerXVelocity = src->m_platformerXVelocity;
-        fake->m_isGoingLeft = src->m_isGoingLeft;
-        fake->m_gravity = src->m_gravity;
-        fake->setPosition(src->getPosition());
-        fake->m_isDead = false;
-        fake->m_position = src->m_position;
-        fake->m_currentSlope = src->m_currentSlope;
-        fake->m_lastGroundObject = src->m_lastGroundObject;
-        fake->m_preLastGroundObject = src->m_preLastGroundObject;
-        fake->m_collidedTopMinY = src->m_collidedTopMinY;
-        fake->m_collidedBottomMaxY = src->m_collidedBottomMaxY;
-        // forget what the last simulation was touching
-        for (auto log : {fake->m_collisionLogTop, fake->m_collisionLogBottom,
-                         fake->m_collisionLogLeft, fake->m_collisionLogRight}) {
-            if (log) log->removeAllObjects();
-        }
-        fake->setVisible(false);
-        if (fake->m_touchingRings) fake->m_touchingRings->removeAllObjects();
-        fake->m_touchedRings.clear();
-        // set the input state directly, so click counters see nothing
-        fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
-        // if already holding, keep the real buffer state (no free new click)
-        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-        fake->m_jumpBuffered = hold && (!held || src->m_jumpBuffered);
-        fake->m_stateRingJump = hold && (!held || src->m_stateRingJump);
-        // the Hold preview line never calls pushButton, so start the spider teleport here
-        // (the search passes the real input state, so this does not run for it)
-        if (hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
-
-        g_simulating = false;
-    }
-
-    // run a small slice of the path; true when the path is finished
-    bool trajStep(bool& died) {
-        auto fake = m_fields->fake.data();
-        float step = g_realDt;
-        float scale = std::max(0.2f, m_objectLayer->getScale());
-        float reach = CCDirector::get()->getWinSize().width / scale;
-        auto inRange = [&] { return std::abs(fake->getPositionX() - m_fields->startX) < reach; };
-        g_simulating = true;
-        // at most about 1 ms of work per frame, however heavy the level is
-        auto start = std::chrono::steady_clock::now();
-        for (int i = 0; m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
-            if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(1000)) break;
-            // same order as the game's own physics step
-            fake->resetTouchedRings(false);
-            fake->resetCollisionLog(false);
-            fake->updateInternalActions(step);
-            fake->update(step);
-            // never let the hidden player touch a dual portal
-            auto box = fake->getObjectRect();
-            box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f, box.size.width + 16.f, box.size.height + 16.f);
-            for (auto portal : m_fields->duals) {
-                bool const used = portal->m_objectID == (m_gameState.m_isDualMode ? 286 : 287);
-                if (!used && box.intersectsRect(portal->getObjectRect())) {
-                    g_stopWhy = "dual portal"; g_fakeStop = true; break;
-                }
-            }
-            if (g_fakeStop) break;
-            collideFake(this, fake, step);
-            fake->updateSpecial(step);
-            fake->updateRotation(step);
-            keepInCorridor(fake);
-            m_fields->pts.push_back(fake->getPosition());
-            m_fields->left--;
-        }
-        g_simulating = false;
-        died = g_fakeDead;
-        return m_fields->left <= 0 || g_fakeDead || g_fakeStop || !inRange();
-    }
-
-    void trajDraw(CCDrawNode* d, std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
-        if (pts.size() < 2) return;
-        // draw at most ~220 segments, long lines don't need every point
-        size_t stride = std::max<size_t>(1, pts.size() / 220);
-        size_t prev = 0;
-        for (size_t i = stride; i < pts.size(); i += stride) {
-            d->drawSegment(pts[prev], pts[i], 0.8f, col);
-            prev = i;
-        }
-        if (prev + 1 < pts.size()) d->drawSegment(pts[prev], pts.back(), 0.8f, col);
-        if (died) {
-            // player hitbox where the path dies
-            auto r = m_fields->fake->getObjectRect();
-            drawBox(d, r, ccc4f(1.f, 0.f, 0.f, 1.f), 0.5f);
-        }
-    }
-
-    // mark lines as outdated only when the player does something new
-    void checkChanges(PlayerObject* p, int i) {
-        bool hold = p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-        int flags[] = {p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
-            p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
-            p->m_isGoingLeft, p->m_vehicleSize < 1.f};
-        int state = static_cast<int>(p->m_playerSpeed * 100.f);
-        for (int f : flags) state = state * 2 + (f ? 1 : 0);
-        int bits = 3 << (i * 2);
-        if (state != m_fields->state[i]) {
-            m_fields->state[i] = state;
-            m_fields->dirty |= bits;
-        }
-        // drifted away from the line that matches the current input?
-        auto const& path = m_fields->drawn[i * 2 + (hold ? 0 : 1)];
-        if (path.empty()) return;
-        auto pos = p->getPosition();
-        for (auto const& pt : path) {
-            float dx = pt.x - pos.x, dy = pt.y - pos.y;
-            if (dx * dx + dy * dy < 64.f) return;
-        }
-        m_fields->dirty |= bits;
-    }
-
-    void drawHitboxes() {
-        if (!m_player1 || !m_objectLayer) return;
-        if (!m_fields->boxes) {
-            auto node = CCDrawNode::create();
-            m_objectLayer->addChild(node, 1001);
-            m_fields->boxes = node;
-        }
-        auto d = m_fields->boxes.data();
-        d->clear();
-        bool outer = hbGet("hb-player"), inner = hbGet("hb-inner");
-        bool trail = hbGet("hb-trail"), objects = hbGet("hb-objects");
-        bool inf = hbGet("hb-inf"), opt = hbGet("hb-opt");
-
-        if (!outer && !inner && !trail && !objects) {
-            m_fields->trail.clear();
-            this->clearTrailNode();
-            return;
-        }
-
-        PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
-
-        // keep the Infinite Trail from growing forever
-        if (m_fields->trailCount >= 6000) this->clearTrailNode();
-
-        // Infinite Trail lives in its own node, the finite one in the deque
-        if (!trail || !inf) this->clearTrailNode();
-        if (!trail || inf) m_fields->trail.clear();
-        if (trail && inf && !m_fields->trailNode) {
-            auto node = CCDrawNode::create();
-            m_objectLayer->addChild(node, 1001);
-            m_fields->trailNode = node;
-        }
-
-        auto const trailColor = ccc4f(1.f, 0.6f, 0.f, 0.5f);
-        for (int who = 0; who < 2; who++) {
-            auto p = players[who];
-            if (!p) continue;
-            CCRect box = p->getObjectRect();
-            if (trail && !p->m_isDead) {
-                if (inf) {
-                    // Optimize: skip a box that still overlaps the last kept one
-                    auto& last = m_fields->lastKept[who];
-                    if (!opt || !m_fields->hasLast[who] || movedEnough(box, last)) {
-                        drawBox(m_fields->trailNode.data(), box, trailColor);
-                        last = box;
-                        m_fields->hasLast[who] = true;
-                        m_fields->trailCount++;
-                    }
-                } else {
-                    m_fields->trail.push_back({box, who});
-                }
-            }
-            if (outer) drawBox(d, box, ccc4f(1.f, 0.f, 0.f, 1.f));
-            if (inner) drawBox(d, static_cast<GameObject*>(p)->getObjectRect(0.3f, 0.3f), ccc4f(0.2f, 0.6f, 1.f, 1.f));
-        }
-
-        if (trail && !inf) {
-            size_t cap = static_cast<size_t>(hbTrailLen()) * (players[1] ? 2 : 1);
-            while (m_fields->trail.size() > cap) m_fields->trail.pop_front();
-            CCRect kept[2];
-            bool haveKept[2] = {false, false};
-            for (auto const& t : m_fields->trail) {
-                if (opt) {
-                    // overlapping boxes of the same player are not drawn
-                    if (haveKept[t.who] && !movedEnough(t.r, kept[t.who])) continue;
-                    kept[t.who] = t.r;
-                    haveKept[t.who] = true;
-                }
-                drawBox(d, t.r, trailColor);
-            }
-        }
-
-        if (!objects || !m_objects) {
-            m_fields->nearby.clear();
-            m_fields->nearbyAge = 0;
-            return;
-        }
-        float range = CCDirector::get()->getWinSize().width / std::max(0.2f, m_objectLayer->getScale());
-        auto centre = m_player1->getPosition();
-        auto isClose = [&](GameObject* obj, float r) {
-            return std::abs(obj->getPositionX() - centre.x) <= r &&
-                std::abs(obj->getPositionY() - centre.y) <= r;
-        };
-        // scan the whole level only every 10 frames, with a wider margin
-        if (m_fields->nearbyAge-- <= 0) {
-            m_fields->nearbyAge = 9;
-            m_fields->nearby.clear();
-            for (auto obj : CCArrayExt<GameObject*>(m_objects)) {
-                if (!obj || obj->m_isTrigger || obj->m_objectType == GameObjectType::Decoration) continue;
-                if (isClose(obj, range * 1.5f)) m_fields->nearby.push_back(obj);
-            }
-        }
-        // Optimize: only the area around the player, and identical stacked boxes once
-        float objRange = opt ? range * 0.6f : range;
-        std::set<std::tuple<int, int, int, int, int>> seen;
-        // current rects every frame, so moving objects stay accurate
-        for (auto obj : m_fields->nearby) {
-            if (!isClose(obj, objRange)) continue;
-            auto rect = obj->getObjectRect();
-            if (opt) {
-                auto key = std::make_tuple(
-                    static_cast<int>(rect.origin.x), static_cast<int>(rect.origin.y),
-                    static_cast<int>(rect.size.width), static_cast<int>(rect.size.height),
-                    static_cast<int>(obj->m_objectType)
-                );
-                if (!seen.insert(key).second) continue;
-            }
-            auto type = obj->m_objectType;
-            bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
-            bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-            auto color = hazard ? ccc4f(1.f, 0.2f, 0.2f, 0.9f)
-                : solid ? ccc4f(0.2f, 0.4f, 1.f, 0.9f) : ccc4f(0.2f, 1.f, 0.4f, 0.9f);
-            // tilted objects collide with their rotated box, not the flat rect
-            if (float rad = roundRadius(obj); rad > 0.f) {
-                CCPoint mid{rect.getMidX(), rect.getMidY()};
-                auto at = [&](int k) {
-                    float t = k * 6.2831853f / 16.f;
-                    return CCPoint{mid.x + rad * std::cos(t), mid.y + rad * std::sin(t)};
-                };
-                for (int k = 0; k < 16; k++) d->drawSegment(at(k), at(k + 1), 0.4f, color);
-                continue;
-            }
-            OBB2D* obb = tiltedBox(obj);
-            if (obb) {
-                for (int k = 0; k < 4; k++)
-                    d->drawSegment(obb->m_corners[k], obb->m_corners[(k + 1) % 4], 0.4f, color);
-            } else {
-                drawBox(d, rect, color);
-            }
-        }
-    }
-
-    // run the hidden player, flipping jump at these ticks; returns ticks survived
-    int predict(PlayerObject* src, bool draw, int ticks, std::vector<int> const& flips,
-                float* y, float* vy, int* flags, bool* stopped) {
-        if (stopped) *stopped = false;
-        if (!this->trajReady()) return 0;
-        auto fake = m_fields->botFake.data();
-        auto path = draw ? bot::trace() : nullptr;
-        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
-        float startX = src->getPositionX();
-        float const dir = src->m_isGoingLeft ? -1.f : 1.f;
-        this->trajStart(fake, src, held);
-        g_simulating = true;
-        size_t pos = 0;
-        g_ringsMet.clear();
-        g_ringTicks.clear();
-        g_xs.clear();
-        g_ys.clear();
-        g_vys.clear();
-        g_states.clear();
-        g_live.clear();
-        g_predicting = true;
-        // portals ahead that would change the player's current state
-        g_missTick = -1;
-        std::vector<GameObject*> want;
-        {
-            auto p = src;
-            int mode = p->m_isShip ? 13 : p->m_isBall ? 47 : p->m_isBird ? 111 : p->m_isDart ? 660
-                : p->m_isRobot ? 745 : p->m_isSpider ? 1331 : p->m_isSwing ? 1933 : 12;
-            bool mini = p->m_vehicleSize < 1.f;
-            for (auto o : m_fields->portals) {
-                int id = o->m_objectID;
-                bool dual = m_gameState.m_isDualMode;
-                float speed = id == 200 ? 0.7f : id == 201 ? 0.9f : id == 202 ? 1.1f : id == 203 ? 1.3f : id == 1334 ? 1.6f : 0.f;
-                if (g_ignored.count(o) || (id == 286 && dual) || (id == 287 && !dual)
-                    || (speed > 0.f && std::abs(src->m_playerSpeed - speed) < 0.01f)) continue;
-                float dx = (o->getPositionX() - startX) * dir;
-                if (dx <= 0.f || std::abs(o->getPositionY() - p->getPositionY()) > 600.f) continue;
-                if (id == mode || (id == 10 && !p->m_isUpsideDown) || (id == 11 && p->m_isUpsideDown)
-                    || (id == 101 && mini) || (id == 99 && !mini)) continue;
-                want.push_back(o);
-            }
-        }
-        // sorted by right edge, so each tick only looks at the next portal
-        std::vector<std::pair<float, GameObject*>> edges;
-        edges.reserve(want.size());
-        for (auto o : want) {
-            auto r = o->getObjectRect();
-            edges.emplace_back(dir > 0.f ? r.getMaxX() : -r.getMinX(), o);
-        }
-        std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
-        size_t nextEdge = 0;
-        int i = 0;
-        for (; i < ticks; i++) {
-            bool pressed = false;
-            bool const wasGround = fake->m_isOnGround, wasFlipped = fake->m_isUpsideDown;
-            while (pos < flips.size() && flips[pos] <= i) {
-                held = !held;
-                pressed = held;
-                if (held) fake->pushButton(PlayerButton::Jump);
-                else fake->releaseButton(PlayerButton::Jump);
-                pos++;
-            }
-            g_fakeHold = held;
-            g_simTick = i;
-            g_onRing = false;
-            g_xs.push_back(fake->getPositionX());
-            g_ys.push_back(fake->getPositionY());
-            g_vys.push_back(static_cast<float>(fake->m_yVelocity));
-            g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
-            // same order as the game's own physics step
-            fake->resetTouchedRings(false);
-            fake->resetCollisionLog(false);
-            fake->updateInternalActions(g_realDt);
-            fake->update(g_realDt);
-            // spider: if the press did not teleport the hidden player, do it here
-            if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
-                fake->spiderTestJump(false);
-            collideFake(this, fake, g_realDt);
-            fake->updateSpecial(g_realDt);
-            fake->updateRotation(g_realDt);
-            keepInCorridor(fake);
-            // a passed-by-position trigger changes the level: unknown from here
-            for (auto t : bot::triggers()) {
-                auto e = static_cast<EffectGameObject*>(t);
-                if (e->m_isTouchTriggered || e->m_isSpawnTriggered) continue;
-                // only gravity, time warp and teleport change the player itself. Past
-                // any other trigger keep looking, or hazards behind it stay hidden
-                int const id = t->m_objectID;
-                if (id != 2066 && id != 1935 && id != 3022) continue;
-                if ((t->getPositionX() - startX) * dir > 0.f &&
-                    (fake->getPositionX() - t->getPositionX()) * dir >= 0.f) {
-                    g_stopWhy = "trigger";
-                    g_fakeStop = true;
-                }
-            }
-            // dual portal blind spot fixed
-            // a dual portal ahead: player 2 is not simulated, so nothing past it is known
-            auto body = fake->getObjectRect();
-            for (auto portal : m_fields->duals) {
-                bool const used = portal->m_objectID == (m_gameState.m_isDualMode ? 286 : 287);
-                if (!used && (portal->getPositionX() - startX) * dir > 0.f && body.intersectsRect(portal->getObjectRect())) {
-                    g_stopWhy = "dual portal";
-                    g_fakeStop = true;
-                }
-            }
-            if (path && i % 6 == 0) path->push_back(fake->getPosition());
-            // moving objects: check where they are now and where they will be, going by how
-            // fast they have been moving (the game only collides with them where they are now)
-            auto me = fake->getObjectRect();
-            CCRect wide = me; // no padding
-            bool wave = fake->m_isDart;
-            for (auto const& m : bot::movers()) {
-                if (m.obj->m_isNoTouch || m.obj->m_isGroupDisabled) continue;
-                auto type = m.obj->m_objectType;
-                bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
-                bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-                CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
-                // at rest: the game's own collision handles it, with its real shape and
-                // D block sliding. The box check below knows neither
-                if (std::abs(m.vel.x) < 1.f && std::abs(m.vel.y) < 1.f &&
-                    std::abs(move.x) < 1.f && std::abs(move.y) < 1.f) continue;
-                if ((hazard || solid) && !bot::known(m, i + 1) &&
-                    std::abs(m.obj->getPositionX() - fake->getPositionX()) < 90.f) {
-                    g_stopWhy = "moving object";
-                    g_fakeStop = true;
-                }
-                // everything but wave can land on a platform where it will be
-                if (!wave && type == GameObjectType::Solid) {
-                    auto a = fake->getObjectRect();
-                    auto b = m.obj->getObjectRect();
-                    b.origin.x += move.x;
-                    b.origin.y += move.y;
-                    bool flip = fake->m_isUpsideDown;
-                    float foot = flip ? -a.getMaxY() : a.getMinY(), head = flip ? -a.getMinY() : a.getMaxY();
-                    float top = flip ? -b.getMinY() : b.getMaxY(), bottom = flip ? -b.getMaxY() : b.getMinY();
-                    bool across = a.getMaxX() > b.getMinX() && a.getMinX() < b.getMaxX();
-                    double fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
-                    int hit = platformContact(foot, head, top, bottom, across, fall);
-                    if (hit == 2) g_fakeDead = true;
-                    if (hit == 1) {
-                        float up = flip ? foot - top : top - foot;
-                        fake->setPosition({fake->getPositionX(), fake->getPositionY() + up});
-                        fake->m_position.y = fake->getPositionY();
-                        fake->m_yVelocity = 0;
-                        fake->m_isOnGround = true;
-                    }
-                    continue;
-                }
-                if (!hazard && !solid) continue;
-                if (!wave && type == GameObjectType::Slope) continue; // the game handles those
-                // moving the object forward is the same as moving the player back
-                CCRect ahead(wide.origin.x - move.x, wide.origin.y - move.y,
-                             wide.size.width, wide.size.height);
-                if (touches(ahead, m.obj)) {
-                    if (type == GameObjectType::Slope) {
-                        g_stopWhy = "moving slope";
-                        g_fakeStop = true;
-                    } else g_fakeDead = true;
-                }
-            }
-            // no longer stops at triggers: keep looking, so portals past them are seen
-            // only a cube in open air ignores a press
-            bool cube = !(fake->m_isShip || fake->m_isBird || fake->m_isBall || fake->m_isDart
-                || fake->m_isRobot || fake->m_isSpider || fake->m_isSwing);
-            g_live.push_back(!cube || fake->m_isOnGround || g_onRing);
-            // flew past a wanted portal? (taking a twin stacked beside it counts)
-            if (g_missTick < 0) {
-                auto rect = fake->getObjectRect();
-                float back = dir > 0.f ? rect.getMinX() : -rect.getMaxX();
-                for (; nextEdge < edges.size() && back > edges[nextEdge].first; nextEdge++) {
-                    auto o = edges[nextEdge].second;
-                    bool taken = false;
-                    for (auto u : want) {
-                        if (u->m_objectID == o->m_objectID && g_used.count(u)
-                            && std::abs(u->getPositionX() - o->getPositionX()) < 60.f) taken = true;
-                    }
-                    if (!taken) { g_missTick = i; g_missObj = o; break; }
-                }
-            }
-            if (g_fakeDead || g_fakeStop) break;
-        }
-        g_predicting = false;
-        if (path) path->push_back(fake->getPosition());
-        if (y) *y = fake->getPositionY();
-        if (vy) *vy = static_cast<float>(fake->m_yVelocity);
-        // report the game mode to the search
-        int mode = fake->m_isShip ? 1 : fake->m_isBird ? 2 : fake->m_isBall ? 3 : fake->m_isDart ? 4
-            : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
-        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0) | (mode << 2);
-        g_simulating = false;
-        // only count the ticks that were really checked
-        int life = g_fakeDead || g_fakeStop ? i : ticks;
-        if (stopped) *stopped = g_fakeStop && !g_fakeDead;
-        return life;
+        planX.clear();
+        planY.clear();
+        PlayLayer::onQuit();
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        this->scanLevel(1500);
-        this->drawHitboxes();
-        // no preview while the bot runs: they share the hidden player
-        if (!g_trajOn || bot::isOn() || !this->trajReady() || m_player1->m_isDead) {
-            if (!m_fields->linesClear) {
-                this->clearLines();
-                m_fields->linesClear = true;
+        auto& label = m_fields->label;
+        // left practice mode: stop the bot, like trial and error does
+        if (s.on && !m_isPracticeMode) {
+            s.on = false;
+            q.active = false;
+            forgetMovers();
+            jumpinput::setHold(this, false);
+        }
+        if (s.on && !q.active) findMovers(this);
+        // check much more often when something nearby is moving
+        int const replan = REPLAN * stepsPer240();
+        bool const comfy = s.life >= horizon() * 3 / 4;
+        int due = anyHot ? replan / 4 : comfy ? replan : replan / 2;
+        // a path that dies soon must be rechecked well before it does
+        if (!comfy) due = std::min(due, std::max(4, s.life / 3));
+        // unknown ahead: look again once we reach it, but never more than every 12 ticks
+        if (s.blind) due = std::min(due, std::max(replan / 4, s.life));
+        if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
+            begin(this);
+        }
+        // checkpoint after a stretch the bot can see is safe
+        if (s.on && !q.active && m_isPracticeMode && !m_player1->m_isDead && s.life >= horizon() && !s.blind) {
+            float x = m_player1->getPositionX();
+            if (lastSave == 0.f || std::abs(x - lastSave) > 1200.f) lastSave = x;
+            if (std::abs(x - lastSave) > 600.f && m_player1->m_isOnGround) {
+                mine.push_back(this->markCheckpoint());
+                lastSave = x;
             }
-            return;
         }
-        m_fields->linesClear = false;
-
-        bool dual = m_gameState.m_isDualMode && m_player2;
-        if (!dual) {
-            m_fields->lines[2]->clear();
-            m_fields->lines[3]->clear();
-            m_fields->drawn[2].clear();
-            m_fields->drawn[3].clear();
+        if (!label) {
+            if (!s.on) return;
+            label = CCLabelBMFont::create("", "chatFont.fnt");
+            label->setScale(0.6f);
+            auto win = CCDirector::get()->getWinSize();
+            label->setPosition({win.width / 2, win.height - 45.f});
+            this->addChild(label, 1000);
         }
-
-        this->checkChanges(m_player1, 0);
-        if (dual) this->checkChanges(m_player2, 1);
-
-        // slow refresh for moving objects and newly visible parts of the level
-        m_fields->age++;
-        if (m_fields->age > 20) { // every 20 frames
-            m_fields->age = 0;
-            m_fields->dirty = 15;
-        }
-
-        // start the next outdated path once the last one is done
-        if (m_fields->left <= 0) {
-            int count = dual ? 4 : 2;
-            int job = -1;
-            for (int n = 1; n <= count && job < 0; n++) {
-                int j = (m_fields->job + n) % count;
-                if (m_fields->dirty & (1 << j)) job = j;
-            }
-            if (job < 0) return; // everything cached: costs almost nothing
-            m_fields->job = job;
-            m_fields->dirty &= ~(1 << job);
-            auto fake = m_fields->fake.data();
-            this->trajStart(fake, job < 2 ? m_player1 : m_player2, job % 2 == 0);
-            // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
-            m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
-            m_fields->startX = fake->getPositionX();
-            m_fields->pts.clear();
-            m_fields->pts.push_back(fake->getPosition());
-            m_fields->run.save();
-        }
-        m_fields->run.load();
-        bool died = false;
-        bool const done = this->trajStep(died);
-        m_fields->run.save();
-        if (!done) return; // old line stays on screen meanwhile
-        char const* why = died ? "death" : g_fakeStop ? g_stopWhy
-            : m_fields->left > 0 ? "screen edge" : "full length";
-        m_fields->left = 0;
-
-        int job = m_fields->job;
-        bool hold = job % 2 == 0;
-        auto const& pts = m_fields->pts;
-        auto line = m_fields->lines[job].data();
-        line->clear();
-        m_fields->drawn[job] = pts;
-        if (!m_fields->info) {
-            m_fields->info = CCLabelBMFont::create("", "chatFont.fnt");
-            m_fields->info->setScale(0.55f);
-            m_fields->info->setAnchorPoint({0.f, 0.5f});
-            m_fields->info->setPosition({5.f, 75.f});
-            this->addChild(m_fields->info, 1000);
-        }
-        m_fields->info->setString(fmt::format("{}: {} pts, stopped by {}",
-            hold ? "Hold" : "Release", pts.size(), why).c_str());
-        this->trajDraw(line, pts, died,
-            hold ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+        label->setVisible(s.on);
+        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks, {} deaths known", s.sims, s.life, horizon(), fails.size()).c_str());
     }
 };
 
-// ---------------------------------------------------------------
-// Pathfinder tracking: record player 1 clicks and show a readout
-// ---------------------------------------------------------------
-class $modify(PathInput, GJBaseGameLayer) {
-    void handleButton(bool down, int button, bool isPlayer1) {
+// hold the level still while a search is running
+class $modify(BotHold, GJBaseGameLayer) {
+    void update(float dt) {
+        if (s.on && q.active && static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) return;
+        GJBaseGameLayer::update(dt);
+    }
+};
+
+// Speed: run several normal game updates per frame instead of one huge one, so
+// a checkpoint can be placed within a few ticks of the end of a segment.
+class $modify(BotScheduler, CCScheduler) {
+    void update(float dt) {
+        // spread on: the level waits while the search runs a bit each frame,
+        // so the screen and menu stay responsive
         auto pl = PlayLayer::get();
-        if (pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && m_player1 &&
-            button == static_cast<int>(PlayerButton::Jump)) {
-            double now = m_gameState.m_levelTime;
-            if (down) {
-                g_clicks.push_back({now, -1.0, m_player1->getPositionX(),
-                    m_player1->getPositionY(), m_player1->m_playerSpeed});
-                if (g_clicks.size() > 4) g_clicks.pop_front();
-            } else if (!g_clicks.empty() && g_clicks.back().held < 0.0) {
-                auto& c = g_clicks.back();
-                c.held = now - c.down;
-                if (std::lround(c.held * 240.0) <= SWIFT_TICKS) g_swifts++;
-            }
-        }
-        GJBaseGameLayer::handleButton(down, button, isPlayer1);
-    }
-};
-
-class $modify(PathPlayLayer, PlayLayer) {
-    struct Fields {
-        CCLabelBMFont* hud = nullptr;
-    };
-
-    void resetLevel() {
-        g_clicks.clear();
-        g_swifts = 0;
-        PlayLayer::resetLevel();
-    }
-
-    void postUpdate(float dt) {
-        PlayLayer::postUpdate(dt);
-        auto& hud = m_fields->hud;
-        if (!hbGet("pf-on") || !m_player1) {
-            if (hud) hud->setVisible(false);
+        if (s.on && q.active && pl && !pl->m_isPaused) {
+            // 12 ms of search per frame (was 6)
+            // spread off: bigger slices, so it finishes sooner but never hangs
+            step(pl, spreadOn() ? 12.0 : 100.0);
+            CCScheduler::update(dt); // menus and animations (BotHold skips the level)
             return;
         }
-        if (!hud) {
-            hud = CCLabelBMFont::create("", "chatFont.fnt");
-            hud->setScale(0.55f);
-            hud->setAnchorPoint({0.f, 1.f});
-            hud->setPosition({5.f, CCDirector::get()->getWinSize().height - 30.f});
-            this->addChild(hud, 1000);
+        int n = updatesPerFrame();
+        if (n <= 1) {
+            CCScheduler::update(dt);
+            return;
         }
-        hud->setVisible(true);
-
-        auto align = [](float y) {
-            float a = std::fmod(y, 30.f);
-            return a < 0.f ? a + 30.f : a;
-        };
-        float x = m_player1->getPositionX(), y = m_player1->getPositionY();
-        std::string t = fmt::format(
-            "X {:.3f}  Y {:.3f}\nSpeed {}  Y vel {:.3f}\nAlign {:.3f}  Swifts {}",
-            x, y, speedName(m_player1->m_playerSpeed), m_player1->m_yVelocity,
-            align(y), g_swifts);
-        for (auto const& c : g_clicks) {
-            long ticks = std::lround(c.held * 240.0);
-            std::string len = c.held < 0.0 ? std::string("held")
-                : fmt::format("{}t{}", ticks, ticks <= SWIFT_TICKS ? " SWIFT" : "");
-            t += fmt::format("\n{} @ X {:.2f} Y {:.2f} al {:.2f} {}",
-                len, c.x, c.y, align(c.y), speedName(c.speed));
+        bool botRun = s.on;
+        auto t0 = std::chrono::steady_clock::now();
+        float d = std::min(dt, 1.f / 30.f);
+        for (int i = 0; i < n; i++) {
+            CCScheduler::update(d);
+            if (updatesPerFrame() <= 1 || (botRun && !s.on) || q.active) break;
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(60)) break;
         }
-        hud->setString(t.c_str());
     }
 };
 
-int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* y, float* vy,
-                int* flags, bool* stopped) {
-    auto layer = static_cast<TrajectoryPlayLayer*>(pl);
-    bool stop = false;
-    int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
-    g_other = CCPoint(0.f, 0.f);
-    g_ys2.clear();
-    // dual mode: run player 2 on the same clicks and keep the worse result
-    if (pl->m_gameState.m_isDualMode && pl->m_player2) {
-        auto rings = g_ringTicks;
-        auto xs = g_xs;
-        auto ys = g_ys;
-        auto vys = g_vys;
-        auto states = g_states;
-        auto live = g_live;
-        int miss = g_missTick;
-        auto missObj = g_missObj;
-        float y2 = 0.f, vy2 = 0.f;
-        int flags2 = 0;
-        bool stop2 = false;
-        int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
-        g_ys2 = g_ys;
-        rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
-        g_ringTicks = rings;
-        for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
-        g_live = live;
-        g_xs = xs;
-        g_ys = ys;
-        g_vys = vys;
-        g_states = states;
-        g_missTick = miss;
-        g_missObj = missObj;
-        g_other = CCPoint(y2, vy2);
-        // a death on the same tick beats "unknown from here"
-        if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
-            life = life2;
-            stop = stop2;
-            // y and vy stay player 1's: player 2's are in predictOther()
-            if (flags) *flags = flags2;
+
+#ifdef GEODE_IS_ANDROID
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/ui/Notification.hpp>
+#include <link.h>
+#include <cstring>
+
+using namespace geode::prelude;
+
+// Recon: saves the machine code of the game's physics and collision functions.
+// Functions the mod (or any mod) hooks have their first few bytes replaced.
+namespace {
+struct Image { uintptr_t base = 0; ElfW(Phdr) const* ph = nullptr; int n = 0; char const* want; };
+
+int findImage(dl_phdr_info* info, size_t, void* data) {
+    auto img = static_cast<Image*>(data);
+    if (!info->dlpi_name || !std::strstr(info->dlpi_name, img->want)) return 0;
+    img->base = info->dlpi_addr;
+    img->ph = info->dlpi_phdr;
+    img->n = info->dlpi_phnum;
+    return 1;
+}
+
+// calls f(mangled name, address, size) for every exported function
+template <class F>
+bool forEachFunction(char const* lib, F&& f) {
+    Image img;
+    img.want = lib;
+    if (!dl_iterate_phdr(findImage, &img)) return false;
+    ElfW(Dyn) const* dyn = nullptr;
+    for (int i = 0; i < img.n; i++)
+        if (img.ph[i].p_type == PT_DYNAMIC)
+            dyn = reinterpret_cast<ElfW(Dyn) const*>(img.base + img.ph[i].p_vaddr);
+    if (!dyn) return false;
+    // Android leaves these as offsets, desktop Linux makes them addresses
+    auto at = [&](uintptr_t p) { return p < img.base ? img.base + p : p; };
+    ElfW(Sym) const* syms = nullptr;
+    char const* strs = nullptr;
+    uint32_t const* gnu = nullptr;
+    uint32_t const* sysv = nullptr;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        if (dyn->d_tag == DT_SYMTAB) syms = reinterpret_cast<ElfW(Sym) const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_STRTAB) strs = reinterpret_cast<char const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_GNU_HASH) gnu = reinterpret_cast<uint32_t const*>(at(dyn->d_un.d_ptr));
+        if (dyn->d_tag == DT_HASH) sysv = reinterpret_cast<uint32_t const*>(at(dyn->d_un.d_ptr));
+    }
+    if (!syms || !strs) return false;
+    uint32_t count = 0;
+    if (sysv) count = sysv[1];
+    else if (gnu) {
+        uint32_t const buckets = gnu[0], first = gnu[1], bloom = gnu[2];
+        auto bucket = reinterpret_cast<uint32_t const*>(reinterpret_cast<ElfW(Addr) const*>(gnu + 4) + bloom);
+        auto chain = bucket + buckets;
+        uint32_t last = 0;
+        for (uint32_t i = 0; i < buckets; i++) if (bucket[i] > last) last = bucket[i];
+        if (last >= first) {
+            while (!(chain[last - first] & 1)) last++;
+            count = last + 1;
         }
     }
-    if (stopped) *stopped = stop;
-    return life;
+    for (uint32_t i = 0; i < count; i++) {
+        auto const& s = syms[i];
+        if ((s.st_info & 0xf) != STT_FUNC || !s.st_value || !s.st_size) continue;
+        f(strs + s.st_name, img.base + s.st_value, static_cast<size_t>(s.st_size));
+    }
+    return count > 0;
 }
-  
+
+    bool wanted(char const* name) {
+        for (auto key : {"12PlayerObject", "15GJBaseGameLayer", "9PlayLayer", "10GameObject",
+                         "18EnhancedGameObject", "10RingObject", "16PlayerCheckpoint"}) {
+            if (std::strstr(name, key)) return true;
+        }
+        return false;
+    }
+
+    void dumpGame() {
+        std::string out = fmt::format("gd {} {}\n", Loader::get()->getGameVersion(), GEODE_PLATFORM_NAME);
+        int found = 0;
+        bool ok = forEachFunction("libcocos2dcpp.so", [&](char const* name, uintptr_t addr, size_t size) {
+            if (!wanted(name) || size > 0x20000) return;
+            out += fmt::format("F {} {:x} {}\n", name, addr, size);
+            auto bytes = reinterpret_cast<unsigned char const*>(addr);
+            static char const hex[] = "0123456789abcdef";
+            for (size_t i = 0; i < size; i++) {
+                out += hex[bytes[i] >> 4];
+                out += hex[bytes[i] & 15];
+            }
+            out += '\n';
+            found++;
+        });
+        auto file = Mod::get()->getSaveDir() / "game-dump.txt";
+        bool saved = ok && found && utils::file::writeString(file.string(), out).isOk();
+        Notification::create(saved ? fmt::format("Dumped {} functions", found) : std::string("Game dump failed"),
+            saved ? NotificationIcon::Success : NotificationIcon::Error, 3.f)->show();
+        log::info("game dump: {} functions, {}", found, file);
+    }
+}
+
+class $modify(DumpMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        static bool done = false;
+        if (!done && Mod::get()->getSettingValue<bool>("drift-logger")) {
+            done = true;
+            dumpGame();
+        }
+        return true;
+    }
+};
+#endif
