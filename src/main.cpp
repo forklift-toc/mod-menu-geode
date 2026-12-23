@@ -982,7 +982,17 @@ protected:
         if (tpsctl::get() > 240 && !tpsctl::apply(true)) {
             tpsctl::set(240);
             m_tpsIn->setString("240");
-            macro::say("TPS bypass not supported on this game version");
+#ifdef GEODE_IS_ANDROID64
+            // copy the start of GJBaseGameLayer::update so the right spot can be found
+            if (auto f = static_cast<uint8_t const*>(dlsym(RTLD_DEFAULT, "_ZN15GJBaseGameLayer6updateEf"))) {
+                std::string out = "update ";
+                for (size_t i = 0; i < 0x1000; ++i) out += fmt::format("{:02x}", f[i]);
+                geode::utils::clipboard::write(out);
+                macro::say("TPS not supported, code copied: paste it to Claude");
+                return;
+            }
+#endif
+            macro::say("TPS bypass not supported, couldn't find the update function");
         }
     }
     void onTps(CCObject* sender) {
