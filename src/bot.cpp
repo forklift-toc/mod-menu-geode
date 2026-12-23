@@ -279,15 +279,17 @@ namespace {
     int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
         if (xs.empty()) return -1;
         int hit = -1;
+        if (fails.empty()) return hit;
+        // the clicks are the same for every remembered death: build them once
+        auto plan = clicksMade;
+        bool down = held;
+        for (int t : flips) {
+            down = !down;
+            if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({planStart + t * tickSec(), down});
+        }
         for (auto const& f : fails) {
             int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
             if (i <= 0 || i >= static_cast<int>(xs.size())) continue;
-            auto plan = clicksMade;
-            bool down = held;
-            for (int t : flips) {
-                down = !down;
-                if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({planStart + t * tickSec(), down});
-            }
             if (!repeats(plan, f)) continue;
             if (hit < 0 || i < hit) hit = i;
         }
@@ -780,6 +782,11 @@ namespace bot {
     void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
 
     void toggle() {
+        // noclip is on while recording, so no bot may start then
+        if (!isOn() && recorder::busy()) {
+            Notification::create("Stop recording first", NotificationIcon::Info, 1.5f)->show();
+            return;
+        }
         if (trialOn() || brute::isOn()) return brute::toggle();
         q.active = false;
         forgetMovers();
@@ -922,7 +929,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         mine.clear();
         if (!deathLog.empty()) {
             (void)utils::file::writeString(Mod::get()->getSaveDir() / "bot-log.txt", deathLog);
-            utils::clipboard::write(deathLog);
+            copyOnQuit(deathLog);
             Notification::create("Bot death log copied", NotificationIcon::Success, 2.f)->show();
             deathLog.clear();
             logged = 0;
