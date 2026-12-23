@@ -33,7 +33,7 @@ namespace {
     int g_attempt = 0;
 
     bool enabled() { return Mod::get()->getSettingValue<bool>("drift-logger"); }
-    auto path(char const* name) { return Mod::get()->getSaveDir() / name; }
+    auto path(char const* name) { return (Mod::get()->getSaveDir() / name).string(); }
 
     bool holdingJump(PlayerObject* p) {
         return p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
