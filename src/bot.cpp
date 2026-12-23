@@ -56,15 +56,25 @@ namespace {
     // safe, or unknown no sooner than half a second ahead
     bool goodEnough(int score) { return score >= 3 * horizon() || (score >= horizon() && score % 2); }
 
-    struct State {
-        bool on = false;
+    // one button and its plan. Lane 1 is only used in 2-player dual
+    struct Lane {
         std::vector<int> plan;    // flip ticks, counted from the last check
-        int off = REPLAN;
         size_t pos = 0;
         bool held = false;
-        int sims = 0, life = 0;
+        int life = 0;
         bool blind = false;       // last search ran into something unknown
+    };
+    struct State {
+        bool on = false;
+        Lane lane[2];
+        int off = REPLAN;
+        int sims = 0, life = 0;   // life and blind: worst of the lanes
+        bool blind = false;
+        bool split = false;       // the last check planned both players
     } s;
+    int g_side = 0; // lane being searched
+    Lane& cur() { return s.lane[g_side]; }
+    PlayerObject* subject(PlayLayer* pl) { return g_side ? pl->m_player2 : pl->m_player1; }
 
     // ---- swarm view -------------------------------------------------------
 
@@ -257,10 +267,10 @@ namespace {
     // best-first queue and result cache
     // ---- memory of real deaths ------------------------------------
     struct Click { double t; bool down; }; // t = level time
-    struct Fail { std::vector<Click> clicks; double t; };
+    struct Fail { std::vector<Click> clicks; double t; int side; };
     double planStart = 0.0; // level time of tick 0 of the current plan
     double tickSec() { return stepDt / 60.0; }
-    std::vector<Click> clicksMade;  // clicks really made in this attempt
+    std::vector<Click> clicksMade[2];  // clicks really made in this attempt, per lane
     std::vector<Fail> fails;  // click histories that really killed the player
 
     // would these clicks repeat a death? Compares everything before the death spot
@@ -280,7 +290,7 @@ namespace {
         int hit = -1;
         if (fails.empty()) return hit;
         // the clicks are the same for every remembered death: build them once
-        auto plan = clicksMade;
+        auto plan = clicksMade[g_side];
         bool down = held;
         for (int t : flips) {
             down = !down;
@@ -289,7 +299,7 @@ namespace {
         for (auto const& f : fails) {
             int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
             if (i <= 0 || i >= static_cast<int>(xs.size())) continue;
-            if (!repeats(plan, f)) continue;
+            if (f.side != g_side || !repeats(plan, f)) continue;
             if (hit < 0 || i < hit) hit = i;
         }
         return hit;
@@ -347,7 +357,7 @@ namespace {
                 if (t < 0 || q.orbSeen.size() >= 400) continue;
                 std::vector<int> f;
                 for (int x : flips) if (x < t - 1) f.push_back(x);
-                if (s.held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
+                if (cur().held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
                 f.push_back(t);
                 f.push_back(t + 4);
                 if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
@@ -363,7 +373,7 @@ namespace {
         e.two = predictOther().x;
         int const miss = predictMissed();
         if (miss >= 0 && miss < e.got) e.got = miss;
-        int const known = knownDeath(flips, predictXs(), s.held);
+        int const known = knownDeath(flips, predictXs(), cur().held);
         if (known >= 0 && known < e.got) { e.got = known; e.stopped = false; }
         if (branches.size() < MAX_BRANCHES)
             branches.push_back({flips, e.got, e.y, e.vy, predictWhy(), q.phase == TREE});
@@ -397,9 +407,9 @@ namespace {
         clearSwarm(pl);
         // no new input first, then letting go, then the rest of the old plan
         q.list.push_back({});
-        if (s.held) q.list.push_back({0});
+        if (cur().held) q.list.push_back({0});
         std::vector<int> old;
-        for (size_t i = s.pos; i < s.plan.size(); i++) old.push_back(std::max(0, s.plan[i] - s.off));
+        for (size_t i = cur().pos; i < cur().plan.size(); i++) old.push_back(std::max(0, cur().plan[i] - s.off));
         if (!old.empty()) q.list.push_back(old);
     }
 
@@ -413,7 +423,7 @@ namespace {
         int const last = std::min(q.quietDeath, horizon() - 1);
         for (int t = last; t >= std::max(0, last - 96 * k); t -= k) {
             std::vector<int> f;
-            if (s.held) { // let go, then press again
+            if (cur().held) { // let go, then press again
                 if (t < 2 * k) continue;
                 f = {t - 2 * k};
             }
@@ -451,7 +461,7 @@ namespace {
         for (int up : {6, 10, 16, 24}) {
             for (int down : {up, up / 2, up * 2}) {
                 std::vector<int> f;
-                bool held = s.held;
+                bool held = cur().held;
                 for (int t = 0; t < horizon(); t += (held ? up : down) * k) {
                     f.push_back(t);
                     held = !held;
@@ -497,7 +507,7 @@ namespace {
         std::vector<Cand> uniq;
         float const cell = q.seg == 1 ? 1.f : 4.f;
         for (auto& c : q.next) {
-            bool const down = s.held != (c.flips.size() % 2 == 1);
+            bool const down = cur().held != (c.flips.size() % 2 == 1);
             auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f), down}, uniq.size());
             if (fresh) uniq.push_back(std::move(c));
             else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
@@ -542,7 +552,7 @@ namespace {
         }
         if (q.at >= q.list.size()) { // phase finished
             // flying: a dozen rhythms are far cheaper than every single-click timing
-            if (q.phase == QUIET) { if (flying(pl->m_player1)) startRhythm(); else startSingle(); return false; }
+            if (q.phase == QUIET) { if (flying(subject(pl))) startRhythm(); else startSingle(); return false; }
             if (q.phase == RHYTHM) { startSingle(); return false; }
             if (q.phase == SINGLE) {
                 if (takeWindow()) return true;
@@ -557,7 +567,7 @@ namespace {
         Eval e = eval(pl, flips, horizon());
         // cube in mid-air that dies before landing or touching an orb: no click
         // can change that, so don't burn thousands of simulations on it
-        if (q.phase == QUIET && q.at == 1 && !e.stopped && e.got < horizon() && !pl->m_player1->m_isOnGround) {
+        if (q.phase == QUIET && q.at == 1 && !e.stopped && e.got < horizon() && !subject(pl)->m_isOnGround) {
             auto const& live = predictLive();
             int const n = std::min<int>(e.got + 1, live.size());
             if (std::none_of(live.begin(), live.begin() + n, [](char c) { return c != 0; })) return true;
@@ -617,7 +627,7 @@ namespace {
         if (killer) out += fmt::format("killer: id {} dx {:.1f} dy {:.1f}\n", killer->m_objectID,
             killer->getPositionX() - p->getPositionX(), killer->getPositionY() - p->getPositionY());
         out += fmt::format("plan: clicks{} | predicted safe {}/{} | branches {} | known deaths {}\n",
-            clickText(s.plan), planLife, horizon(), s.sims, fails.size());
+            clickText(s.lane[pl->m_player2 == p && s.split ? 1 : 0].plan), planLife, horizon(), s.sims, fails.size());
 
         out += "ticks, oldest first. k = tick of the plan in use | REAL x y yvel ground flip hold | SIM x y yvel ground flip\n";
         bool marked = false;
@@ -686,38 +696,67 @@ namespace {
     }
 
     void finish() {
-        prevLife = planLife; // for the death log
-        prevAfter = s.off;
-        q.active = false;
+        if (g_side == 0) {
+            prevLife = planLife; // for the death log
+            prevAfter = s.off;
+        }
         // only give up on a portal once it is too close to reach. Farther
         // ones get another try at the next check
         if (q.missed && q.skipped && q.missTick < 60 * stepsPer240()) predictIgnore(q.skipped);
         if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         searchText = summary();
-        s.plan = q.best;
-        s.life = q.life;
-        s.blind = q.blind;
-        s.sims = q.sims + q.flySims;
-        s.off = 0;
-        s.pos = 0;
+        Lane& lane = cur();
+        lane.plan = q.best;
+        lane.life = q.life;
+        lane.blind = q.blind;
+        lane.pos = 0;
+        s.sims = (g_side ? s.sims : 0) + q.sims + q.flySims;
         // run the chosen plan once more and keep its positions
-        if (auto pl = PlayLayer::get()) {
+        auto pl = PlayLayer::get();
+        if (pl) {
             bool stopped = false;
-            planLife = predictPlan(pl, horizon(), s.plan, nullptr, nullptr, nullptr, &stopped);
+            int const got = predictPlan(pl, horizon(), lane.plan, nullptr, nullptr, nullptr, &stopped);
             // takeWindow() can pick a timing that was only safe up to something
             // unknown, so don't call it fully safe (or checkpoint on it)
-            s.life = std::min(s.life, planLife);
-            s.blind = s.blind || stopped;
-            planX = predictXs();
-            planY = predictYs();
-            planVy = predictVys();
-            planState = predictStates();
-            planY2 = predictYs2();
-            planFlips.clear();
-            for (int t : s.plan) planFlips += fmt::format(" {}", t);
-            realY.clear();
-            realY2.clear();
+            lane.life = std::min(lane.life, got);
+            lane.blind = lane.blind || stopped;
+            if (g_side == 0) { // the log follows player 1
+                planLife = got;
+                planX = predictXs();
+                planY = predictYs();
+                planVy = predictVys();
+                planState = predictStates();
+                planY2 = predictYs2();
+                planFlips.clear();
+                for (int t : lane.plan) planFlips += fmt::format(" {}", t);
+                realY.clear();
+                realY2.clear();
+            }
         }
+        // 2-player dual: now search player 2, the level stays frozen
+        if (s.split && g_side == 0 && pl && bot::split(pl)) {
+            g_side = 1;
+            begin(pl);
+            return;
+        }
+        q.active = false;
+        s.off = 0;
+        s.life = s.lane[0].life;
+        s.blind = s.lane[0].blind;
+        if (s.split) {
+            s.life = std::min(s.life, s.lane[1].life);
+            s.blind = s.blind || s.lane[1].blind;
+        }
+        g_side = 0;
+    }
+
+    // start a check: one search, or one per player in 2-player dual
+    void startCheck(PlayLayer* pl) {
+        g_side = 0;
+        s.split = bot::split(pl);
+        if (s.split) s.lane[1].held = jumpinput::holding(pl->m_player2);
+        else s.lane[1] = Lane();
+        begin(pl);
     }
 
     // works for about `slice` milliseconds, then returns
@@ -738,13 +777,19 @@ namespace {
 
     // runs inside the player 1 update, before the physics step
     void tick(PlayLayer* pl) {
-        while (s.pos < s.plan.size() && s.plan[s.pos] <= s.off) {
-            s.held = !s.held;
-            clicksMade.push_back({planStart + s.off * tickSec(), s.held});
-            if (s.held && pl->m_player1->m_isOnGround)
-                takeoffText = fmt::format("x {:.2f} tick {} | ", pl->m_player1->getPositionX(), s.off) + searchText;
-            jumpinput::setHold(pl, s.held);
-            s.pos++;
+        bool const two = s.split && bot::split(pl);
+        for (int side = 0; side < (two ? 2 : 1); side++) {
+            Lane& lane = s.lane[side];
+            auto p = side ? pl->m_player2 : pl->m_player1;
+            while (lane.pos < lane.plan.size() && lane.plan[lane.pos] <= s.off) {
+                lane.held = !lane.held;
+                clicksMade[side].push_back({planStart + s.off * tickSec(), lane.held});
+                if (lane.held && p->m_isOnGround)
+                    takeoffText = fmt::format("P{} x {:.2f} tick {} | ", side + 1, p->getPositionX(), s.off) + searchText;
+                if (two) jumpinput::setSide(pl, side, lane.held);
+                else jumpinput::setHold(pl, lane.held);
+                lane.pos++;
+            }
         }
         s.off++;
     }
@@ -792,6 +837,7 @@ namespace bot {
         Mod::get()->setSavedValue<bool>("bot-swarm", !swarmOn());
         clearSwarm(PlayLayer::get());
     }
+    int side() { return g_side; }
     bool isOn() { return s.on || brute::isOn(); }
     char const* text() { return s.on || brute::isOn() ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
@@ -818,7 +864,10 @@ namespace bot {
         auto pl = PlayLayer::get();
         if (s.on) {
             s.on = false;
-            if (pl) jumpinput::setHold(pl, false);
+            if (pl) {
+                jumpinput::setHold(pl, false);
+                if (split(pl)) jumpinput::setSide(pl, 1, false);
+            }
             return;
         }
         if (!pl || !pl->m_isPracticeMode) {
@@ -830,16 +879,17 @@ namespace bot {
             return;
         }
         s = State();
+        g_side = 0;
         tracks.clear();
         trackCount = 0;
-        clicksMade.clear();
+        for (auto& c : clicksMade) c.clear();
         fails.clear();
         spot = 0.0;
         same = 0;
         mine.clear();
         lastSave = 0.f;
         startAt = pl->m_startPosObject;
-        s.held = jumpinput::holding(pl->m_player1);
+        s.lane[0].held = jumpinput::holding(pl->m_player1);
         s.on = true;
         Notification::create("Bot on", NotificationIcon::Success, 1.f)->show();
     }
@@ -883,7 +933,8 @@ class $modify(BotPlayLayer, PlayLayer) {
             logged++;
         }
         if (fails.size() >= 300) fails.erase(fails.begin());
-        fails.push_back({clicksMade, died});
+        int const side = bot::split(this) && player == m_player2 ? 1 : 0;
+        fails.push_back({clicksMade[side], died, side});
         if (died > spot + 0.1) { spot = died; same = 0; }
         // stuck: the mistake is probably before the last checkpoint
         // back up even if the newest checkpoint isn't one the bot placed
@@ -911,7 +962,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             startAt = m_startPosObject;
             tracks.clear();
             trackCount = 0;
-            clicksMade.clear();
+            for (auto& c : clicksMade) c.clear();
             fails.clear();
             mine.clear();
             spot = 0.0;
@@ -920,8 +971,10 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         // clicks after the respawn point never happened
         double const now = m_gameState.m_levelTime - tickSec() * 0.5;
-        while (!clicksMade.empty() && clicksMade.back().t >= now) clicksMade.pop_back();
-        if (!clicksMade.empty() && clicksMade.back().down) clicksMade.push_back({now - tickSec(), false}); // the respawn lets go
+        for (auto& c : clicksMade) {
+            while (!c.empty() && c.back().t >= now) c.pop_back();
+            if (!c.empty() && c.back().down) c.push_back({now - tickSec(), false}); // the respawn lets go
+        }
         q.active = false;
         forgetMovers();
         planX.clear(); // the last life's prediction no longer applies
@@ -937,11 +990,12 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (swarm) swarm->clear();
         if (!s.on) return;
         jumpinput::setHold(this, false);
-        s.held = false;
-        s.plan.clear();
+        if (bot::split(this)) jumpinput::setSide(this, 1, false);
+        s.lane[0] = s.lane[1] = Lane();
+        s.split = false;
+        g_side = 0;
         s.blind = false;
         s.off = REPLAN * stepsPer240();
-        s.pos = 0;
     }
 
     void onQuit() {
@@ -984,8 +1038,10 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!comfy) due = std::min(due, std::max(4, s.life / 3));
         // unknown ahead: look again once we reach it, but never more than every 12 ticks
         if (s.blind) due = std::min(due, std::max(replan / 4, s.life));
+        // entering or leaving 2-player dual needs a new check right away
+        if (s.split != bot::split(this)) due = 0;
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
-            begin(this);
+            startCheck(this);
         }
         // checkpoint after a stretch the bot can see is safe
         if (s.on && !q.active && m_isPracticeMode && !m_player1->m_isDead && s.life >= horizon() && !s.blind) {
