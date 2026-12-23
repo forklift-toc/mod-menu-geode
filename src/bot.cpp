@@ -706,6 +706,9 @@ namespace {
         bool done = false;
         while (!done && used() < slice) {
             done = advance(pl) || q.spent + used() >= q.budget;
+            // don't freeze for seconds chasing a perfect path: after 150 ms,
+            // one that is safe for 3/4 of the look-ahead is good enough
+            if (q.life >= horizon() * 3 / 4 && q.spent + used() >= 150.0) done = true;
         }
         q.spent += used();
         if (done) finish(); // out of time: the plan that got furthest is used
@@ -953,9 +956,10 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
         int const replan = REPLAN * stepsPer240();
-        int due = anyHot ? replan / 4 : s.life < horizon() ? replan / 2 : replan;
+        bool const comfy = s.life >= horizon() * 3 / 4;
+        int due = anyHot ? replan / 4 : comfy ? replan : replan / 2;
         // a path that dies soon must be rechecked well before it does
-        if (s.life < horizon()) due = std::min(due, std::max(4, s.life / 3));
+        if (!comfy) due = std::min(due, std::max(4, s.life / 3));
         // unknown ahead: look again once we reach it, but never more than every 12 ticks
         if (s.blind) due = std::min(due, std::max(replan / 4, s.life));
         if (s.on && m_isPracticeMode && !m_player1->m_isDead && !q.active && s.off >= due) {
