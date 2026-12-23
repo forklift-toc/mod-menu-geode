@@ -333,7 +333,7 @@ namespace macro {
 // Eclipse Menu's TPS bypass). If the code isn't found, the game stays at 240.
 namespace tpsctl {
     int target = 0;      // 0 until loaded
-    uint32_t ticks = 0;  // read by the patched game code
+    float ticks = 0.f;   // read by the patched game code
     geode::Patch* patch = nullptr;
     bool searched = false, active = false;
 
@@ -343,16 +343,18 @@ namespace tpsctl {
         if (on && !searched) {
             searched = true;
             auto func = static_cast<uint8_t*>(dlsym(RTLD_DEFAULT, "_ZN15GJBaseGameLayer6updateEf"));
-            uint8_t const sig[] = {0xAB, 0x19, 0x60, 0x1E, 0x0A, 0x10, 0x62, 0x1E, 0x6A, 0x09, 0x6A, 0x1E};
-            for (size_t i = 0; func && i < 0x500; i += 4) {
+            // GD 2.2091: works out dt / timewarp * 4 and rounds it to the step count
+                uint8_t const sig[] = {0x0E, 0x19, 0x60, 0x1E, 0x0D, 0x10, 0x62, 0x1E, 0x00, 0x10, 0x2E, 0x1E,
+                    0xCD, 0x09, 0x6D, 0x1E, 0xAC, 0x41, 0x62, 0x1E, 0x8A, 0x41, 0x26, 0x1E};
+            for (size_t i = 0; func && i < 0x1000; i += 4) {
                 if (std::memcmp(func + i, sig, sizeof(sig))) continue;
                 auto ptr = reinterpret_cast<uint64_t>(&ticks);
                 std::vector<uint32_t> code;
                 for (uint32_t hw = 0; hw < 4; ++hw) // mov x9, &ticks
                     code.push_back((hw ? 0xF2800000u : 0xD2800000u) | (hw << 21)
                         | (static_cast<uint32_t>((ptr >> (16 * hw)) & 0xFFFF) << 5) | 9);
-                code.push_back(0xB9400120); // ldr w0, [x9]
-                code.push_back(0x14000005); // b to sig + 0x28
+                code.push_back(0xBD40012A); // ldr s10, [x9]
+                code.push_back(0x1E2E1000); // fmov s0, #1.0, then the game's own "more than 1 step?" check
                 auto raw = reinterpret_cast<uint8_t const*>(code.data());
                 auto res = geode::Mod::get()->patch(func + i, geode::ByteVector(raw, raw + code.size() * 4));
                 if (res) patch = res.unwrap();
@@ -408,7 +410,7 @@ class $modify(TpsLayer, GJBaseGameLayer) {
         left = std::min(left + dt, 1.0 / 30); // after a lag spike, slow down rather than spiral
         auto const count = std::round(left / step);
         left -= count * step;
-        tpsctl::ticks = static_cast<uint32_t>(count);
+        tpsctl::ticks = static_cast<float>(count);
         GJBaseGameLayer::update(static_cast<float>(count * step));
     }
 };
@@ -982,17 +984,7 @@ protected:
         if (tpsctl::get() > 240 && !tpsctl::apply(true)) {
             tpsctl::set(240);
             m_tpsIn->setString("240");
-#ifdef GEODE_IS_ANDROID64
-            // copy the start of GJBaseGameLayer::update so the right spot can be found
-            if (auto f = static_cast<uint8_t const*>(dlsym(RTLD_DEFAULT, "_ZN15GJBaseGameLayer6updateEf"))) {
-                std::string out = "update ";
-                for (size_t i = 0; i < 0x1000; ++i) out += fmt::format("{:02x}", f[i]);
-                geode::utils::clipboard::write(out);
-                macro::say("TPS not supported, code copied: paste it to Claude");
-                return;
-            }
-#endif
-            macro::say("TPS bypass not supported, couldn't find the update function");
+            macro::say("TPS failed: turn off other TPS mods and restart");
         }
     }
     void onTps(CCObject* sender) {
