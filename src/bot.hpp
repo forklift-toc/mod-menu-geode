@@ -3,6 +3,19 @@
 #include <string>
 #include <vector>
 
+// both logs can be copied on the same quit: join them instead of overwriting
+inline void copyOnQuit(std::string const& text) {
+    static std::string buffer;
+    if (buffer.empty()) geode::queueInMainThread([] { buffer.clear(); });
+    else buffer += "\n\n";
+    buffer += text;
+    geode::utils::clipboard::write(buffer);
+}
+
+namespace recorder {
+    bool busy(); // recording, or about to
+}
+
 namespace bot {
     bool isOn();
     struct Mover {
