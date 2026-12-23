@@ -1,5 +1,4 @@
-#include "brute.hpp"
-#include "input.hpp"
+#include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
