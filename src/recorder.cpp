@@ -99,6 +99,10 @@ namespace {
     }
 }
 
+namespace recorder {
+    bool busy() { return pending || recording; }
+}
+
 class $modify(RecPause, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
@@ -143,6 +147,7 @@ class $modify(RecPlayLayer, PlayLayer) {
         if (recording && !m_isPracticeMode) {
             forget();
             m_player1->setVisible(true);
+            if (m_player2) m_player2->setVisible(true);
             return;
         }
         if (recording) {
