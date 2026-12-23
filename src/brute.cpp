@@ -17,14 +17,14 @@ namespace {
     constexpr int BACK = 96;       // how far before a death new clicks are tried
     constexpr int MAX_TRIES = 1500; // per checkpoint, then go back one
 
-    using Plan = std::vector<int>; // ticks where jump flips
+    using Plan = std::vector<int>; // flips, sorted: tick * 2 + player (0 or 1)
     struct Segment {
         // best first: plans that got farthest are tried first
         std::priority_queue<std::pair<int, Plan>> todo;
         std::map<int, int> visits; // deaths per spot, so one dead end can't eat the budget
         std::set<uint64_t> queued; // never replay the same plan twice
         Plan plan;
-        bool startHeld = false;
+        bool startHeld[2] = {false, false};
         Ref<CheckpointObject> cp; // where this part starts
         int step = 4, tries = 0;
     };
@@ -33,12 +33,18 @@ namespace {
     int k = 1; // physics steps per 1/240 s
     int tickNo = 0;
     size_t pos = 0;
-    bool held = false;
+    bool held[2] = {false, false};
+    int deadSide = 0;
     std::vector<Segment> stack;
 
-    void setHold(PlayLayer* pl, bool want) {
-        held = want;
-        jumpinput::setHold(pl, want, true);
+    void setHold(PlayLayer* pl, int side, bool want) {
+        held[side] = want;
+        if (bot::split(pl)) jumpinput::setSide(pl, side, want);
+        else if (side == 0) jumpinput::setHold(pl, want, true);
+    }
+    void releaseAll(PlayLayer* pl) {
+        setHold(pl, 0, false);
+        setHold(pl, 1, false);
     }
 
     // FNV-1a: remembering a number per plan is much smaller than the plan
@@ -65,7 +71,8 @@ namespace {
     void fail(PlayLayer* pl) {
         auto* seg = &stack.back();
         seg->tries++;
-        int last = seg->plan.empty() ? -1 : seg->plan.back();
+        int last = -1; // this player's latest flip
+        for (int c : seg->plan) if (c % 2 == deadSide) last = c / 2;
         int const crowd = seg->visits[tickNo / (4 * k)]++ * 16;
         // every tick just before the death, wider steps farther back
         for (int t = tickNo - 1; t > last && t >= tickNo - BACK * k;) {
@@ -73,8 +80,9 @@ namespace {
             int const rank = (tickNo * 2 - dist) / k - static_cast<int>(seg->plan.size()) - crowd;
             for (int len : {0, 1, 4 * k, 12 * k}) {
                 Plan next = seg->plan;
-                next.push_back(t);
-                if (len) next.push_back(t + len);
+                next.push_back(t * 2 + deadSide);
+                if (len) next.push_back((t + len) * 2 + deadSide);
+                std::sort(next.begin(), next.end());
                 if (seg->queued.insert(hashPlan(next)).second) seg->todo.push({rank, std::move(next)});
             }
             t -= dist < 12 ? 1 : seg->step * k;
@@ -92,7 +100,7 @@ namespace {
             }
             if (stack.size() == 1) {
                 on = false;
-                setHold(pl, false);
+                releaseAll(pl);
                 say("Trial and error: no route found");
                 return;
             }
@@ -116,7 +124,7 @@ namespace brute {
         auto pl = PlayLayer::get();
         if (on) {
             on = false;
-            if (pl) setHold(pl, false);
+            if (pl) releaseAll(pl);
             return;
         }
         if (!pl || !pl->m_isPracticeMode) return say("Start practice mode first");
@@ -135,8 +143,9 @@ class $modify(BrutePlayer, PlayerObject) {
         auto pl = PlayLayer::get();
         if (on && !dead && pl && pl->m_isPracticeMode && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             auto const& plan = stack.back().plan;
-            while (pos < plan.size() && plan[pos] <= tickNo) {
-                setHold(pl, !held);
+            while (pos < plan.size() && plan[pos] / 2 <= tickNo) {
+                int const side = plan[pos] % 2;
+                setHold(pl, side, !held[side]);
                 pos++;
             }
             tickNo++;
@@ -151,6 +160,7 @@ class $modify(BrutePlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, obj);
         if (on && !dead && m_isPracticeMode && (player == m_player1 || player == m_player2) && player->m_isDead) {
             dead = true;
+            deadSide = bot::split(this) && player == m_player2 ? 1 : 0;
             fail(this);
         }
     }
@@ -166,7 +176,8 @@ class $modify(BrutePlayLayer, PlayLayer) {
         dead = false;
         tickNo = 0;
         pos = 0;
-        setHold(this, stack.back().startHeld);
+        setHold(this, 0, stack.back().startHeld[0]);
+        setHold(this, 1, stack.back().startHeld[1]);
     }
 
     void postUpdate(float dt) {
@@ -174,7 +185,7 @@ class $modify(BrutePlayLayer, PlayLayer) {
         // left practice mode: stop instead of pressing in a normal run
         if (on && !m_isPracticeMode) {
             on = false;
-            setHold(this, false);
+            releaseAll(this);
         }
         if (!on || dead || tickNo < SEG * k) return;
         // survived this part: lock it in with a checkpoint
@@ -185,7 +196,8 @@ class $modify(BrutePlayLayer, PlayLayer) {
         while (!old.empty() && keep.size() < 200) { keep.push(old.top()); old.pop(); }
         old = std::move(keep);
         Segment next;
-        next.startHeld = held;
+        next.startHeld[0] = held[0];
+        next.startHeld[1] = held[1];
         next.cp = cp;
         next.queued.insert(hashPlan(Plan{}));
         stack.push_back(next);
