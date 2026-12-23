@@ -253,6 +253,8 @@ namespace macro {
     size_t next = 0;
     bool recording = false, replaying = false;
     std::string name = "macro1";
+    double lastTime = 0.0;
+    int tps = 240, wantedTps = 0; // measured now, and the TPS the macro was saved at
 
     void say(std::string const& text) {
         geode::Notification::create(text, geode::NotificationIcon::Info, 1.5f)->show();
@@ -270,7 +272,7 @@ namespace macro {
 
     void save() {
         if (run.empty()) return say("No clicks to save");
-        std::string out;
+        std::string out = fmt::format("tps {}\n", tps);
         for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, c.down ? 1 : 0);
         (void)geode::utils::file::createDirectoryAll(folder().string());
         bool ok = geode::utils::file::writeString((folder() / (name + ".txt")).string(), out).isOk();
@@ -296,6 +298,11 @@ namespace macro {
         if (!data) return say("No macro called " + name);
         std::istringstream in(data.unwrap());
         playing.clear();
+        wantedTps = 0;
+        if (in.peek() == 't') {
+            std::string word;
+            in >> word >> wantedTps;
+        }
         double t;
         int down;
         while (in >> t >> down) playing.push_back({t, down != 0});
@@ -326,10 +333,22 @@ class $modify(MacroInput, GJBaseGameLayer) {
 class $modify(MacroPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (macro::replaying && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
-            double const now = pl->m_gameState.m_levelTime + 0.5 / 240.0;
-            while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
-                jumpinput::setHold(pl, macro::playing[macro::next++].down);
+        if (pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            // level time advances once per physics step, whatever mod sets the TPS
+            double const time = pl->m_gameState.m_levelTime;
+            double const step = time - macro::lastTime;
+            macro::lastTime = time;
+            if (step > 0.0 && step < 0.05) macro::tps = static_cast<int>(1.0 / step + 0.5);
+            if (macro::replaying) {
+                if (macro::wantedTps && step > 0.0 && step < 0.05 &&
+                    std::abs(macro::tps - macro::wantedTps) > macro::wantedTps / 50) {
+                    macro::say(fmt::format("Macro needs {} TPS, you're at {}", macro::wantedTps, macro::tps));
+                    macro::wantedTps = 0; // warn once
+                }
+                double const now = time + 0.25 / macro::tps;
+                while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
+                    jumpinput::setHold(pl, macro::playing[macro::next++].down);
+            }
         }
         PlayerObject::update(dt);
     }
