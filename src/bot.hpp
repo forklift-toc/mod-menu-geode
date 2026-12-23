@@ -18,6 +18,11 @@ namespace recorder {
 
 namespace bot {
     bool isOn();
+    int side(); // 2-player dual: which player is being searched (0 or 1)
+    // 2-player level in dual mode: each player has its own button
+    inline bool split(PlayLayer* pl) {
+        return pl && pl->m_levelSettings->m_twoPlayerMode && pl->m_gameState.m_isDualMode && pl->m_player2;
+    }
     struct Mover {
         GameObject* obj;
         cocos2d::CCPoint vel; // units per second, measured from how it moved lately
@@ -73,6 +78,17 @@ namespace jumpinput {
     }
 }
 
+namespace jumpinput {
+    // 2-player dual: press or release one player only
+    inline void setSide(PlayLayer* pl, int side, bool want) {
+        auto p = side ? pl->m_player2 : pl->m_player1;
+        pl->handleButton(want, jump(), side == 0);
+        if (p && holding(p) != want) {
+            if (want) p->pushButton(PlayerButton::Jump);
+            else p->releaseButton(PlayerButton::Jump);
+        }
+    }
+}
 
 // Trial and error: plays the real game in practice mode, no simulation
 namespace brute {
