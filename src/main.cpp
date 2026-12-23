@@ -368,11 +368,11 @@ namespace tpsctl {
         return true;
     }
     int get() {
-        if (!target) target = std::clamp(geode::Mod::get()->getSavedValue<int>("tps", 240), 240, 1000000);
+        if (!target) target = std::clamp(geode::Mod::get()->getSavedValue<int>("tps", 240), 1, 1000000);
         return target;
     }
     void set(int value) {
-        target = std::clamp(value, 240, 1000000);
+        target = std::clamp(value, 1, 1000000);
         geode::Mod::get()->setSavedValue<int>("tps", target);
     }
 }
@@ -399,7 +399,7 @@ class $modify(TpsLayer, GJBaseGameLayer) {
     }
 
     void update(float dt) {
-        if (tpsctl::get() > 240) tpsctl::apply(true);
+        if (tpsctl::get() != 240) tpsctl::apply(true);
         else if (tpsctl::active) tpsctl::apply(false);
         if (!tpsctl::active) {
             GJBaseGameLayer::update(dt);
@@ -407,9 +407,10 @@ class $modify(TpsLayer, GJBaseGameLayer) {
         }
         double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
         double& left = m_fields->left;
-        left = std::min(left + dt, 1.0 / 30); // after a lag spike, slow down rather than spiral
+        left = std::min(left + dt, std::max(1.0 / 30, step * 2)); // step can be long at low TPS // after a lag spike, slow down rather than spiral
         auto const count = std::round(left / step);
         left -= count * step;
+        if (count < 1) return; // below the frame rate, some frames have no physics step
         tpsctl::ticks = static_cast<float>(count);
         GJBaseGameLayer::update(static_cast<float>(count * step));
     }
@@ -428,15 +429,19 @@ class $modify(MacroInput, GJBaseGameLayer) {
     }
 };
 
+static std::vector<TrailBox> g_steps; // one box per physics step, drawn each frame
+
 class $modify(MacroPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        if (pl && dt > 0.f && !m_isDead && g_steps.size() < 4000 && (pl->m_player1 == this || pl->m_player2 == this))
+            g_steps.push_back({this->getObjectRect(), pl->m_player2 == this ? 1 : 0});
         if (pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             // level time advances once per physics step, whatever mod sets the TPS
             double const time = pl->m_gameState.m_levelTime;
             double const step = time - macro::lastTime;
             macro::lastTime = time;
-            if (step > 0.0 && step < 0.05) macro::tps = static_cast<int>(1.0 / step + 0.5);
+            if (step > 0.0 && step < 1.01) macro::tps = static_cast<int>(1.0 / step + 0.5);
             if (macro::replaying) {
                 if (macro::wantedTps && step > 0.0 && step < 0.05 &&
                     std::abs(macro::tps - macro::wantedTps) > macro::wantedTps / 50) {
@@ -981,7 +986,7 @@ protected:
     TextInput* m_tpsIn = nullptr;
 
     void checkTps() {
-        if (tpsctl::get() > 240 && !tpsctl::apply(true)) {
+        if (tpsctl::get() != 240 && !tpsctl::apply(true)) {
             tpsctl::set(240);
             m_tpsIn->setString("240");
             macro::say("TPS failed: turn off other TPS mods and restart");
@@ -1001,9 +1006,9 @@ protected:
         int t = this->addTab("Macro");
         float cx = 51.f;
         m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
-            menu_selector(ModMenuWindow::onTps), 240, [this](int v) {
+            menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
-                if (v > 240) this->checkTps();
+                this->checkTps();
             });
         m_tpsIn->setMaxCharCount(7);
         m_macroName = TextInput::create(170.f, "name");
@@ -2073,7 +2078,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool dualsFound = false;
         int scanned = 0; // how far the level read has got
         Ref<CCDrawNode> boxes;
-        std::deque<TrailBox> trail;   // finite trail: one box per frame
+        std::deque<TrailBox> trail;   // finite trail: one box per physics step
         // Infinite Trail: boxes are drawn once into their own node and never
         // redrawn, so the cost per frame stays small however long it gets
         Ref<CCDrawNode> trailNode;
@@ -2339,6 +2344,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void drawHitboxes() {
         if (!m_player1 || !m_objectLayer) return;
+        std::vector<TrailBox> steps;
+        steps.swap(g_steps); // taken every frame, even with the trail off
         if (!m_fields->boxes) {
             auto node = CCDrawNode::create();
             m_objectLayer->addChild(node, 1001);
@@ -2359,7 +2366,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         PlayerObject* players[] = {m_player1, m_gameState.m_isDualMode ? m_player2 : nullptr};
 
         // keep the Infinite Trail from growing forever
-        if (m_fields->trailCount >= 6000) this->clearTrailNode();
+        if (m_fields->trailCount >= 20000) this->clearTrailNode();
 
         // Infinite Trail lives in its own node, the finite one in the deque
         if (!trail || !inf) this->clearTrailNode();
@@ -2375,26 +2382,29 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             auto p = players[who];
             if (!p) continue;
             CCRect box = p->getObjectRect();
-            if (trail && !p->m_isDead) {
-                if (inf) {
-                    // Optimize: skip a box that still overlaps the last kept one
-                    auto& last = m_fields->lastKept[who];
-                    if (!opt || !m_fields->hasLast[who] || movedEnough(box, last)) {
-                        drawBox(m_fields->trailNode.data(), box, trailColor);
-                        last = box;
-                        m_fields->hasLast[who] = true;
-                        m_fields->trailCount++;
-                    }
-                } else {
-                    m_fields->trail.push_back({box, who});
-                }
-            }
             if (outer) drawBox(d, box, ccc4f(1.f, 0.f, 0.f, 1.f));
             if (inner) drawBox(d, static_cast<GameObject*>(p)->getObjectRect(0.3f, 0.3f), ccc4f(0.2f, 0.6f, 1.f, 1.f));
         }
 
+        if (trail) {
+            for (auto const& t : steps) {
+                if (!inf) {
+                    m_fields->trail.push_back(t);
+                    continue;
+                }
+                if (m_fields->trailCount >= 20000) break;
+                // Optimize: skip a box that still overlaps the last kept one
+                auto& last = m_fields->lastKept[t.who];
+                if (opt && m_fields->hasLast[t.who] && !movedEnough(t.r, last)) continue;
+                drawBox(m_fields->trailNode.data(), t.r, trailColor);
+                last = t.r;
+                m_fields->hasLast[t.who] = true;
+                m_fields->trailCount++;
+            }
+        }
+
         if (trail && !inf) {
-            size_t cap = static_cast<size_t>(hbTrailLen()) * (players[1] ? 2 : 1);
+            size_t cap = static_cast<size_t>(hbTrailLen()) * (players[1] ? 2 : 1) * std::max(1, macro::tps / 60);
             while (m_fields->trail.size() > cap) m_fields->trail.pop_front();
             CCRect kept[2];
             bool haveKept[2] = {false, false};
