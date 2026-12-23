@@ -168,6 +168,15 @@ namespace {
             case 1912: // random
             case 2068: // advanced random
             case 1935: // time warp
+            case 1611: // count
+            case 1811: // instant count
+            case 1814: // follow player y
+            case 1815: // collision
+            case 3006: // area move
+            case 3007: // area rotate
+            case 3008: // area scale
+            case 3022: // teleport trigger
+            case 3033: // keyframe animation
                 return true;
             default:
                 return false;
