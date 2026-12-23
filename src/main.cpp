@@ -366,11 +366,11 @@ namespace tpsctl {
         return true;
     }
     int get() {
-        if (!target) target = std::clamp(geode::Mod::get()->getSavedValue<int>("tps", 240), 240, 1920);
+        if (!target) target = std::clamp(geode::Mod::get()->getSavedValue<int>("tps", 240), 240, 1000000);
         return target;
     }
     void set(int value) {
-        target = std::clamp(value, 240, 1920);
+        target = std::clamp(value, 240, 1000000);
         geode::Mod::get()->setSavedValue<int>("tps", target);
     }
 }
@@ -405,7 +405,7 @@ class $modify(TpsLayer, GJBaseGameLayer) {
         }
         double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
         double& left = m_fields->left;
-        left = std::min(left + dt, 0.1); // after a lag spike, slow down rather than spiral
+        left = std::min(left + dt, 1.0 / 30); // after a lag spike, slow down rather than spiral
         auto const count = std::round(left / step);
         left -= count * step;
         tpsctl::ticks = static_cast<uint32_t>(count);
@@ -1003,6 +1003,7 @@ protected:
                 tpsctl::set(v);
                 if (v > 240) this->checkTps();
             });
+        m_tpsIn->setMaxCharCount(7);
         m_macroName = TextInput::create(170.f, "name");
         m_macroName->setCommonFilter(CommonFilter::Name);
         m_macroName->setMaxCharCount(20);
