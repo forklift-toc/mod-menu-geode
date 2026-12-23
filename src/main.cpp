@@ -3087,6 +3087,9 @@ class $modify(TraceEditor, LevelEditorLayer) {
 
             for (auto obj : members->second) {
                 if (segments >= 4000) return; // keep the editor smooth
+                // only triggers that fire while this object is on screen
+                float const dx = t->getPositionX() - obj->getPositionX();
+                if (dx < -450.f || dx > 150.f) continue;
                 CCPoint const from = where(obj), to = from + offset;
                 node->drawSegment(from, to, 0.5f, ccc4f(0.2f, 0.9f, 1.f, 0.8f));
                 node->drawDot(to, 2.f, ccc4f(0.2f, 0.9f, 1.f, 0.9f));
