@@ -26,6 +26,7 @@ namespace {
         std::set<uint64_t> queued; // never replay the same plan twice
         Plan plan;
         bool startHeld = false;
+        Ref<CheckpointObject> cp; // where this part starts
         int step = 4, tries = 0;
     };
 
@@ -50,6 +51,15 @@ namespace {
 
     void say(char const* text) {
         Notification::create(text, NotificationIcon::Info, 2.f)->show();
+    }
+
+    // drop checkpoints placed after ours (manual or practice auto), so the
+    // respawn is at the start of the current part
+    void trim(PlayLayer* pl) {
+        auto points = pl->m_checkpointArray;
+        CCObject* mine = stack.back().cp.data();
+        if (!points || !mine || !points->containsObject(mine)) return;
+        while (points->lastObject() != mine) pl->removeCheckpoint(false);
     }
 
     // the current plan died: choose what to try next
@@ -87,12 +97,16 @@ namespace {
                 say("Trial and error: no route found");
                 return;
             }
+            trim(pl);
+            auto points = pl->m_checkpointArray;
+            CCObject* mine = seg->cp.data();
+            if (points && mine && points->lastObject() == mine) pl->removeCheckpoint(false);
             stack.pop_back();
-            pl->removeCheckpoint(false);
             seg = &stack.back();
         }
         seg->plan = seg->todo.top().second;
         seg->todo.pop();
+        trim(pl);
     }
 }
 
@@ -112,7 +126,7 @@ namespace brute {
         stack.back().queued.insert(hashPlan(Plan{}));
         on = true;
         dead = false;
-        pl->markCheckpoint();
+        stack.back().cp = pl->markCheckpoint();
         pl->resetLevel();
     }
 }
@@ -165,7 +179,7 @@ class $modify(BrutePlayLayer, PlayLayer) {
         }
         if (!on || dead || tickNo < SEG * k) return;
         // survived this part: lock it in with a checkpoint
-        markCheckpoint();
+        auto cp = markCheckpoint();
         // only keep the best few fallbacks of a finished part, to save memory
         std::priority_queue<std::pair<int, Plan>> keep;
         auto& old = stack.back().todo;
@@ -173,6 +187,7 @@ class $modify(BrutePlayLayer, PlayLayer) {
         old = std::move(keep);
         Segment next;
         next.startHeld = held;
+        next.cp = cp;
         next.queued.insert(hashPlan(Plan{}));
         stack.push_back(next);
         tickNo = 0;
