@@ -257,7 +257,7 @@ namespace macro {
     void say(std::string const& text) {
         geode::Notification::create(text, geode::NotificationIcon::Info, 1.5f)->show();
     }
-    std::filesystem::path folder() { return geode::Mod::get()->getSaveDir() / "macros"; }
+        std::filesystem::path folder() { return std::filesystem::path(geode::Mod::get()->getSaveDir().string()) / "macros"; } 
 
     std::vector<std::string> list() {
         std::vector<std::string> out;
