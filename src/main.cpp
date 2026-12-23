@@ -252,6 +252,7 @@ namespace macro {
     std::vector<Click> run, playing; // run = this attempt so far (respawns cut off)
     size_t next = 0;
     bool recording = false, replaying = false;
+    bool sending = false; // true while playback itself is clicking
     std::string name = "macro1";
     double lastTime = 0.0;
     int tps = 240, wantedTps = 0; // measured now, and the TPS the macro was saved at
@@ -324,7 +325,11 @@ namespace macro {
 class $modify(MacroInput, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto pl = PlayLayer::get();
-        if (pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && button == jumpinput::jump())
+        bool const ours = pl && static_cast<GJBaseGameLayer*>(pl) == this;
+        // while a macro plays, nothing else may press or release jump
+        if (ours && macro::replaying && macro::next < macro::playing.size() && !macro::sending &&
+            button == jumpinput::jump()) return;
+        if (ours && isPlayer1 && button == jumpinput::jump())
             macro::run.push_back({m_gameState.m_levelTime, down});
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
@@ -347,7 +352,11 @@ class $modify(MacroPlayer, PlayerObject) {
                 }
                 double const now = time + 0.25 / macro::tps;
                 while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
+                {
+                    macro::sending = true;
                     jumpinput::setHold(pl, macro::playing[macro::next++].down);
+                    macro::sending = false;
+                }
             }
         }
         PlayerObject::update(dt);
@@ -1765,7 +1774,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::flipGravity(player, flip, noEffects);
     }
     void toggleDualMode(GameObject* object, bool dual, PlayerObject* player, bool noEffects) {
-        if (g_simulating) { g_stopWhy = "dual portal"; g_fakeStop = true; return; }
+        if (g_simulating) {
+            if (dual != m_gameState.m_isDualMode) { g_stopWhy = "dual portal"; g_fakeStop = true; }
+            return;
+        }
         GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
     }
     void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
@@ -2153,7 +2165,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             auto box = fake->getObjectRect();
             box = CCRect(box.origin.x - 8.f, box.origin.y - 8.f, box.size.width + 16.f, box.size.height + 16.f);
             for (auto portal : m_fields->duals) {
-                if (box.intersectsRect(portal->getObjectRect())) {
+                bool const used = portal->m_objectID == (m_gameState.m_isDualMode ? 286 : 287);
+                if (!used && box.intersectsRect(portal->getObjectRect())) {
                     g_stopWhy = "dual portal"; g_fakeStop = true; break;
                 }
             }
@@ -2442,7 +2455,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // a dual portal ahead: player 2 is not simulated, so nothing past it is known
             auto body = fake->getObjectRect();
             for (auto portal : m_fields->duals) {
-                if ((portal->getPositionX() - startX) * dir > 0.f && body.intersectsRect(portal->getObjectRect())) {
+                bool const used = portal->m_objectID == (m_gameState.m_isDualMode ? 286 : 287);
+                if (!used && (portal->getPositionX() - startX) * dir > 0.f && body.intersectsRect(portal->getObjectRect())) {
                     g_stopWhy = "dual portal";
                     g_fakeStop = true;
                 }
