@@ -173,7 +173,7 @@ class $modify(RecPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
-        if (recording) stopRecording(this);
+        if (recording) ::stopRecording(this);
         PlayLayer::levelComplete();
     }
 
