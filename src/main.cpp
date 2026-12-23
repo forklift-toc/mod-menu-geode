@@ -2253,12 +2253,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+                CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
+                // a slope that isn't moving: the game's own collision already uses its
+                // real triangle. The box check below would fill in the empty half
+                if (type == GameObjectType::Slope && std::abs(move.x) < 1.f && std::abs(move.y) < 1.f) continue;
                 if ((hazard || solid) && !bot::known(m, i + 1) &&
                     std::abs(m.obj->getPositionX() - fake->getPositionX()) < 90.f) {
                     g_stopWhy = "moving object";
                     g_fakeStop = true;
                 }
-                CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
                 // everything but wave can land on a platform where it will be
                 if (!wave && type == GameObjectType::Solid) {
                     auto a = fake->getObjectRect();
@@ -2524,4 +2527,4 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     if (stopped) *stopped = stop;
     return life;
 }
- 
+  
