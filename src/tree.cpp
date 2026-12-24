@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -40,7 +39,10 @@ namespace {
         int dec = 0, sims = 0;       // ticks between splits (0 = not set yet)
     };
 
-    enum Phase { OFF, SEARCH, PLAY, DEAD };
+    enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK }; // ARM, MARK: rescue starting
+    constexpr int RESCUE_TRIES = 5000;
+    bool helping = false;            // rescuing the live bot
+    double goal = 0.0;               // level time to reach before handing back
     Phase phase = OFF;
     std::vector<Chunk> chunks;
     std::vector<int> plan;
@@ -62,6 +64,8 @@ namespace {
 
     void stop(PlayLayer* pl, char const* why) {
         phase = OFF;
+        helping = false;
+        if (treeLabel) treeLabel->setVisible(false);
         if (pl) setHold(pl, false);
         if (why) say(why);
     }
@@ -116,7 +120,11 @@ namespace {
             c.todo = {root(c.startHeld)};
             return;
         }
-        if (chunks.size() == 1) return stop(pl, "Tree: no route found");
+        if (chunks.size() == 1) {
+            if (!helping) return stop(pl, "Tree: no route found");
+            stop(pl, nullptr);
+            return bot::resume(pl);
+        }
         // the mistake is earlier: drop this checkpoint and keep searching the last chunk
         trim(pl);
         auto list = pl->m_checkpointArray;
@@ -125,6 +133,24 @@ namespace {
         forget(chunks.back());
         phase = DEAD;
         pl->resetLevel();
+    }
+
+    void handBack(PlayLayer* pl) {
+        stop(pl, nullptr);
+        bot::resume(pl);
+    }
+
+    void makeDrawing(PlayLayer* pl) {
+        if (treeDraw) treeDraw->removeFromParent();
+        treeDraw = CCDrawNode::create();
+        pl->m_objectLayer->addChild(treeDraw, 999);
+        lines = total = 0;
+        if (treeLabel) treeLabel->removeFromParent();
+        treeLabel = CCLabelBMFont::create("", "chatFont.fnt");
+        treeLabel->setScale(0.6f);
+        auto const win = CCDirector::get()->getWinSize();
+        treeLabel->setPosition({win.width / 2, win.height - 60.f});
+        pl->addChild(treeLabel, 1000);
     }
 
     // grow one branch
@@ -191,6 +217,15 @@ namespace tree {
     bool isOn() { return phase != OFF; }
     std::vector<CCPoint>* trace() { return simulating ? &points : nullptr; }
     char const* text() { return isOn() ? "Tree Search: ON" : "Tree Search: OFF"; }
+    bool rescuing() { return helping; }
+
+    void rescue(PlayLayer* pl, double diedAt) {
+        makeDrawing(pl);
+        chunks.clear();
+        helping = true;
+        goal = diedAt + 1.0; // 1 s past where it kept dying
+        phase = ARM;         // starts after the respawn
+    }
 
     void toggle() {
         auto pl = PlayLayer::get();
@@ -201,16 +236,7 @@ namespace tree {
         if (bot::split(pl)) return say("2-player dual is not supported yet");
         if (bot::isOn()) bot::toggle();
 
-        if (treeDraw) treeDraw->removeFromParent();
-        treeDraw = CCDrawNode::create();
-        pl->m_objectLayer->addChild(treeDraw, 999);
-        lines = total = 0;
-        if (treeLabel) treeLabel->removeFromParent();
-        treeLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        treeLabel->setScale(0.6f);
-        auto const win = CCDirector::get()->getWinSize();
-        treeLabel->setPosition({win.width / 2, win.height - 60.f});
-        pl->addChild(treeLabel, 1000);
+        makeDrawing(pl);
 
         chunks = {Chunk{}};
         chunks.back().todo = {root(false)};
@@ -254,6 +280,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         PlayLayer::resetLevel();
         if (phase == OFF) return;
+        if (phase == ARM || chunks.empty()) { phase = MARK; return; }
         setHold(this, chunks.back().startHeld);
         phase = SEARCH;
     }
@@ -262,9 +289,21 @@ class $modify(TreePlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         if (phase == OFF) return;
         if (!m_isPracticeMode) return stop(this, nullptr);
+        if (phase == MARK) {
+            if (m_player1->m_isDead) return;
+            Chunk first;
+            first.startHeld = jumpinput::holding(m_player1);
+            held = first.startHeld;
+            first.todo = {root(held)};
+            first.cp = markCheckpoint();
+            chunks.push_back(std::move(first));
+            phase = SEARCH;
+            return;
+        }
         if (phase != PLAY) return;
         bot::lookForMovers(this); // learn how things move as we play past them
         if (tickNo < commit) return;
+        if (helping && m_gameState.m_levelTime >= goal) return handBack(this);
         // survived: lock it in and search from here
         Chunk next;
         next.startHeld = held;
@@ -281,6 +320,7 @@ class $modify(TreePlayLayer, PlayLayer) {
 
     void onQuit() {
         phase = OFF;
+        helping = false;
         chunks.clear();
         treeDraw = nullptr;
         treeLabel = nullptr;
@@ -304,6 +344,8 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(12))
                 advance(pl);
+            // don't grind forever during a rescue: give the live bot another go
+            if (helping && phase != OFF && total >= RESCUE_TRIES) handBack(pl);
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
