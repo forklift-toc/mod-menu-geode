@@ -1,0 +1,239 @@
+#include "shared.hpp"
+
+// ---------- macros: save and replay the clicks of a run ----------
+
+
+// ---------- TPS control ----------
+// GD works out the number of physics steps per frame with a fixed 240 inside
+// GJBaseGameLayer::update, so that calculation has to be patched (same spot as
+// Eclipse Menu's TPS bypass). If the code isn't found, the game stays at 240.
+
+class $modify(TpsLayer, GJBaseGameLayer) {
+    struct Fields { double left = 0.0; double extra = 0.0; };
+
+    int wantedTps() {
+        auto pl = PlayLayer::get();
+        return pl && static_cast<GJBaseGameLayer*>(pl) == this ? tpsctl::get() : 240;
+    }
+
+    double getModifiedDelta(float dt) {
+        if (!tpsctl::active) return GJBaseGameLayer::getModifiedDelta(dt);
+        if (m_resumeTimer > 0) {
+            --m_resumeTimer;
+            dt = 0.f;
+        }
+        double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
+        double const total = dt + m_fields->extra;
+        double const used = std::round(total / step) * step;
+        m_fields->extra = total - used;
+        return used;
+    }
+
+    void update(float dt) {
+        if (tpsctl::get() != 240) tpsctl::apply(true);
+        else if (tpsctl::active) tpsctl::apply(false);
+        if (!tpsctl::active) {
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+        double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
+        double& left = m_fields->left;
+        left = std::min(left + dt, std::max(std::max(1.f, g_speed) / 30.0, step * 2)); // step can be long at low TPS // after a lag spike, slow down rather than spiral
+        auto const count = std::round(left / step);
+        left -= count * step;
+        if (count < 1) return; // below the frame rate, some frames have no physics step
+        tpsctl::ticks = static_cast<float>(count);
+        GJBaseGameLayer::update(static_cast<float>(count * step));
+    }
+};
+
+class $modify(MacroInput, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        auto pl = PlayLayer::get();
+        bool const ours = pl && static_cast<GJBaseGameLayer*>(pl) == this;
+        // while a macro plays, nothing else may press or release jump
+        if (ours && macro::replaying && macro::next < macro::playing.size() && !macro::sending &&
+            button == jumpinput::jump()) return;
+        if (ours && button == jumpinput::jump() && (isPlayer1 || m_levelSettings->m_twoPlayerMode))
+            macro::run.push_back({m_gameState.m_levelTime, down, !isPlayer1});
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+
+class $modify(MacroPlayer, PlayerObject) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        GJBaseGameLayer* game = pl;
+        if (!game && g_editorTest) game = LevelEditorLayer::get();
+        if (game && dt > 0.f && !m_isDead && g_steps.size() < 4000 && (game->m_player1 == this || game->m_player2 == this))
+            g_steps.push_back({this->getObjectRect(), game->m_player2 == this ? 1 : 0});
+        if (pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            // level time advances once per physics step, whatever mod sets the TPS
+            double const time = pl->m_gameState.m_levelTime;
+            double const step = time - macro::lastTime;
+            macro::lastTime = time;
+            if (step > 0.0 && step < 1.01) macro::tps = static_cast<int>(1.0 / step + 0.5);
+            if (macro::replaying) {
+                if (macro::wantedTps && step > 0.0 && step < 0.05 &&
+                    std::abs(macro::tps - macro::wantedTps) > macro::wantedTps / 50) {
+                    macro::say(fmt::format("Macro needs {} TPS, you're at {}", macro::wantedTps, macro::tps));
+                    macro::wantedTps = 0; // warn once
+                }
+                double const now = time + 0.25 / macro::tps;
+                while (macro::next < macro::playing.size() && macro::playing[macro::next].t <= now)
+                {
+                    macro::sending = true;
+                    auto const c = macro::playing[macro::next++];
+                    // 2-player levels: each side gets only its own presses
+                    if (pl->m_levelSettings->m_twoPlayerMode) pl->handleButton(c.down, jumpinput::jump(), !c.p2);
+                    else jumpinput::setHold(pl, c.down);
+                    macro::sending = false;
+                }
+            }
+        }
+        PlayerObject::update(dt);
+    }
+};
+
+class $modify(MacroLevel, PlayLayer) {
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
+        auto& run = macro::run;
+        while (!run.empty() && run.back().t >= cut) run.pop_back();
+        for (bool p2 : {false, true}) { // respawn lets go, for each player
+            auto last = std::find_if(run.rbegin(), run.rend(), [p2](auto const& c) { return c.p2 == p2; });
+            if (last != run.rend() && last->down) run.push_back({cut, false, p2});
+        }
+        macro::next = 0;
+        while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
+    }
+    void onQuit() {
+        if (macro::recording) macro::save();
+        macro::recording = macro::replaying = false;
+        macro::run.clear();
+        PlayLayer::onQuit();
+    }
+};
+
+// Practice Music: the level's own song in practice mode (the game's "Practice
+// Music Sync"), switched on from the Macro tab
+class $modify(PracticeMusic, PlayLayer) {
+    struct Fields { bool forced = false; bool before = false; };
+
+    void applyMusic() {
+        if (hbGet("practice-music")) {
+            if (!m_fields->forced) m_fields->before = m_practiceMusicSync;
+            m_fields->forced = true;
+            m_practiceMusicSync = true;
+        } else if (m_fields->forced) { // put the game's own choice back
+            m_practiceMusicSync = m_fields->before;
+            m_fields->forced = false;
+        }
+    }
+    void togglePracticeMode(bool practice) {
+        this->applyMusic();
+        PlayLayer::togglePracticeMode(practice);
+    }
+    void resetLevel() {
+        this->applyMusic();
+        PlayLayer::resetLevel();
+    }
+};
+
+
+// ---------- speedhack and frame stepper ----------
+class StepButtons : public CCMenu {
+public:
+    ButtonSprite* m_toggle = nullptr;
+
+    static StepButtons* create() {
+        auto ret = new StepButtons();
+        if (!ret->init()) { delete ret; return nullptr; }
+        ret->autorelease();
+        ret->setPosition({0.f, 0.f});
+        ret->setTouchPriority(-500); // taps here must not count as jumps
+        auto add = [ret](ButtonSprite* spr, float x, SEL_MenuHandler cb) {
+            spr->setScale(0.7f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, ret, cb);
+            btn->setPosition({x, 25.f});
+            ret->addChild(btn);
+        };
+        add(ButtonSprite::create("Step"), 35.f, menu_selector(StepButtons::onStep));
+        ret->m_toggle = ButtonSprite::create("Resume");
+        add(ret->m_toggle, 105.f, menu_selector(StepButtons::onResume));
+        return ret;
+    }
+
+    void onStep(CCObject*) {
+        if (g_frozen) g_stepsLeft = g_stepCount;
+        g_frozen = true; // while running, the first tap only freezes
+    }
+    void onResume(CCObject*) {
+        g_frozen = !g_frozen;
+        g_stepsLeft = 0;
+    }
+};
+
+class $modify(StepLayer, GJBaseGameLayer) {
+    // must run before the TPS hook, so one step is exactly one physics tick
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("GJBaseGameLayer::update", Priority::First);
+    }
+
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (!g_stepper || !g_frozen || !pl || static_cast<GJBaseGameLayer*>(pl) != this)
+            return GJBaseGameLayer::update(dt);
+        if (g_stepsLeft <= 0) {
+            refreshTrajectory(pl);
+            return;
+        }
+        // one tick per call; a big count carries on next frame so the game never hangs
+        auto const start = std::chrono::steady_clock::now();
+        do {
+            --g_stepsLeft;
+            int const tps = tpsctl::active ? tpsctl::get() : 240;
+            GJBaseGameLayer::update(std::min(1.f, m_gameState.m_timeWarp) / static_cast<float>(tps));
+        } while (g_stepsLeft > 0 && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(8));
+    }
+};
+
+class $modify(SpeedScheduler, CCScheduler) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        bool const playing = pl && !pl->m_isPaused;
+
+        if (pl && pl->m_uiLayer) {
+            auto menu = static_cast<StepButtons*>(pl->m_uiLayer->getChildByID("step-buttons"_spr));
+            if (!menu && g_stepper) {
+                menu = StepButtons::create();
+                menu->setID("step-buttons"_spr);
+                pl->m_uiLayer->addChild(menu, 1000);
+            }
+            if (menu) {
+                menu->setVisible(g_stepper);
+                menu->m_toggle->setString(g_frozen ? "Resume" : "Freeze");
+            }
+        }
+
+        // music follows the speed and stops while frozen
+        float const pitch = playing ? g_speed : 1.f;
+        bool const mute = playing && g_stepper && g_frozen;
+        static float lastPitch = 1.f;
+        static bool lastMute = false;
+        if (pitch != lastPitch || mute != lastMute) {
+            FMOD::ChannelGroup* master = nullptr;
+            auto audio = FMODAudioEngine::sharedEngine();
+            if (audio && audio->m_system && audio->m_system->getMasterChannelGroup(&master) == FMOD_OK && master) {
+                master->setPitch(pitch);
+                master->setPaused(mute);
+                lastPitch = pitch;
+                lastMute = mute;
+            }
+        }
+
+        CCScheduler::update(dt * pitch);
+    }
+};
