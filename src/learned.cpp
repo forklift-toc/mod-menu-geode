@@ -10,7 +10,7 @@ namespace {
     Route best;
 
     std::filesystem::path file() { return Mod::get()->getSaveDir() / "routes" / (key + ".txt"); }
-    double end(Route const& r) { return r.empty() ? -1.0 : r.back().t; }
+    double lastTime(Route const& r) { return r.empty() ? -1.0 : r.back().t; }
 
     void load(PlayLayer* pl) {
         if (!pl || !pl->m_level) return;
@@ -29,7 +29,7 @@ namespace {
         int code;
         while (in >> t >> code) best.push_back({t, (code & 1) != 0, (code & 2) != 0});
         auto it = BAKED.find(key);
-        if (it != BAKED.end() && end(it->second) > end(best)) best = it->second;
+        if (it != BAKED.end() && lastTime(it->second) > lastTime(best)) best = it->second;
     }
 }
 
@@ -37,7 +37,7 @@ namespace learned {
     void keep(PlayLayer* pl) {
         if (!pl || recorder::busy()) return; // noclip passes prove nothing
         load(pl);
-        if (end(macro::run) <= end(best)) return;
+        if (lastTime(macro::run) <= lastTime(best)) return;
         best = macro::run;
         std::string out;
         for (auto const& c : best) out += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
@@ -48,7 +48,7 @@ namespace learned {
     bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out) {
         load(pl);
         out.clear();
-        if (end(best) <= start) return false;
+        if (lastTime(best) <= start) return false;
         bool want = false;
         for (auto const& c : best)
             if (c.p2 == (side == 1) && c.t < start - tickSec * 0.5) want = c.down;
