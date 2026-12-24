@@ -1,4 +1,3 @@
-
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -845,7 +844,10 @@ namespace bot {
             recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), p);
     }
     std::vector<GameObject*> const& triggers() { return trig; }
-    std::vector<CCPoint>* trace() { return swarm && q.active ? &path : nullptr; }
+    std::vector<CCPoint>* trace() {
+        if (auto t = tree::trace()) return t;
+        return swarm && q.active ? &path : nullptr;
+    }
     char const* methodText() { return trialOn() ? "Method: Trial & Error" : "Method: Simulate"; }
     void toggleMethod() {
         if (s.on || brute::isOn()) toggle(); // switch the running bot off first
@@ -878,6 +880,7 @@ namespace bot {
     void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
 
     void toggle() {
+        if (tree::isOn()) tree::toggle();
         // noclip is on while recording, so no bot may start then
         if (!isOn() && recorder::busy()) {
             Notification::create("Stop recording first", NotificationIcon::Info, 1.5f)->show();
