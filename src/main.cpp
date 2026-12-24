@@ -532,6 +532,31 @@ class $modify(MacroLevel, PlayLayer) {
     }
 };
 
+// Practice Music: the level's own song in practice mode (the game's "Practice
+// Music Sync"), switched on from the Macro tab
+class $modify(PracticeMusic, PlayLayer) {
+    struct Fields { bool forced = false; bool before = false; };
+
+    void applyMusic() {
+        if (hbGet("practice-music")) {
+            if (!m_fields->forced) m_fields->before = m_practiceMusicSync;
+            m_fields->forced = true;
+            m_practiceMusicSync = true;
+        } else if (m_fields->forced) { // put the game's own choice back
+            m_practiceMusicSync = m_fields->before;
+            m_fields->forced = false;
+        }
+    }
+    void togglePracticeMode(bool practice) {
+        this->applyMusic();
+        PlayLayer::togglePracticeMode(practice);
+    }
+    void resetLevel() {
+        this->applyMusic();
+        PlayLayer::resetLevel();
+    }
+};
+
 std::string driftTest(PlayLayer* pl); // defined near predictPlan
 
 class ModMenuWindow : public Popup {
@@ -1107,7 +1132,13 @@ protected:
         });
         m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -48.f});
         m_tabs[t].nodes.push_back(speedIn);
-        add(stepperText(), menu_selector(ModMenuWindow::onStepper), cx, -74.f);
+        auto pair = [&](char const* text, SEL_MenuHandler cb, float x) {
+            auto btn = this->makeBtn(text, cb, 0.5f);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -74.f});
+            m_tabs[t].nodes.push_back(btn);
+        };
+        pair(stepperText(), menu_selector(ModMenuWindow::onStepper), cx - 75.f);
+        pair(musicText(), menu_selector(ModMenuWindow::onMusic), cx + 75.f);
 
         auto stepsLbl = CCLabelBMFont::create("Steps per click", "bigFont.fnt");
         stepsLbl->setScale(0.35f);
@@ -1129,6 +1160,12 @@ protected:
     }
 
     static char const* stepperText() { return g_stepper ? "Frame Stepper: ON" : "Frame Stepper: OFF"; }
+    static char const* musicText() { return hbGet("practice-music") ? "Practice Music: ON" : "Practice Music: OFF"; }
+    void onMusic(CCObject* sender) {
+        Mod::get()->setSavedValue<bool>("practice-music", !hbGet("practice-music"));
+        relabel(sender, musicText());
+        if (PlayLayer::get()) macro::say("Restart the level to hear the change");
+    }
     void onStepper(CCObject* sender) {
         g_stepper = !g_stepper;
         g_frozen = g_stepper;
@@ -1226,7 +1263,7 @@ protected:
             return;
         }
         utils::clipboard::write(text);
-        Notification::create("Learned values copied", NotificationIcon::Success, 1.5f)->show();
+        Notification::create("Learned data copied", NotificationIcon::Success, 1.5f)->show();
     }
 
     void onTracker(CCObject* sender) {
@@ -1779,8 +1816,32 @@ static bool teleports(int id) { return id == 3004 || id == 3005; }
 static void loadBoosts();
 static std::string learnedText() {
     loadBoosts();
-    std::string out;
-    for (auto const& [key, b] : g_learned) out += fmt::format("    {{{}, {{{}, {}}}}},\n", key, b.yVel, b.flips);
+    // orbs and pads: only what isn't already shipped in BAKED
+    std::string orbs;
+    for (auto const& [key, b] : g_learned) {
+        auto it = BAKED.find(key);
+        if (it != BAKED.end() && it->second.yVel == b.yVel && it->second.flips == b.flips) continue;
+        orbs += fmt::format("    {{{}, {{{}, {}}}}},\n", key, b.yVel, b.flips);
+    }
+    // the route: every input of this attempt, with the parts that died cut off
+    std::string route, perfect;
+    bool held[2] = {false, false};
+    for (auto const& c : macro::run) {
+        int const who = c.p2 ? 1 : 0;
+        if (held[who] == c.down) continue; // nothing changed
+        held[who] = c.down;
+        route += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
+        if (c.down && bot::framePerfect(c.t, c.p2))
+            perfect += fmt::format("P{} at {:.4f}s\n", who + 1, c.t);
+    }
+    if (route.empty() && orbs.empty()) return "";
+    auto pl = PlayLayer::get();
+    std::string out = fmt::format("=== LEARNED{} ===\n",
+        pl && pl->m_level ? fmt::format(": {}", std::string(pl->m_level->m_levelName)) : std::string());
+    out += "\n--- route (macro format) ---\n";
+    out += route.empty() ? std::string("none\n") : fmt::format("tps {}\n{}", macro::tps, route);
+    out += "\n--- frame perfects ---\n" + (perfect.empty() ? std::string("none found\n") : perfect);
+    out += "\n--- new orbs and pads ---\n" + (orbs.empty() ? std::string("none\n") : orbs);
     return out;
 }
 
@@ -3408,4 +3469,3 @@ class $modify(SpeedScheduler, CCScheduler) {
         CCScheduler::update(dt * pitch);
     }
 };
- 
