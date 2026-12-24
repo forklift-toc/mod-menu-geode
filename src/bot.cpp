@@ -69,6 +69,7 @@ namespace {
         Lane lane[2];
         int off = REPLAN;
         int sims = 0, life = 0;   // life and blind: worst of the lanes
+        double ms = 0.0, worst = 0.0; // search time: last check, slowest check
         bool blind = false;
         bool split = false;       // the last check planned both players
     } s;
@@ -770,6 +771,7 @@ namespace {
         lane.blind = q.blind;
         lane.pos = 0;
         s.sims = (g_side ? s.sims : 0) + q.sims + q.flySims;
+        s.ms = (g_side ? s.ms : 0.0) + q.spent;
         // run the chosen plan once more and keep its positions
         auto pl = PlayLayer::get();
         if (pl) {
@@ -799,6 +801,7 @@ namespace {
             return;
         }
         q.active = false;
+        s.worst = std::max(s.worst, s.ms);
         s.off = 0;
         s.life = s.lane[0].life;
         s.blind = s.lane[0].blind;
@@ -1164,7 +1167,9 @@ class $modify(BotPlayLayer, PlayLayer) {
             this->addChild(label, 1000);
         }
         label->setVisible(s.on);
-        if (s.on) label->setString(fmt::format("Bot: {} branches, safe for {}/{} ticks, {} deaths known", s.sims, s.life, horizon(), fails.size()).c_str());
+        if (s.on) label->setString(fmt::format(
+            "Bot: {} branches, safe for {}/{} ticks, {} deaths known\nsearch {:.0f} ms (worst {:.0f}), {:.2f} ms per branch, {} movers",
+            s.sims, s.life, horizon(), fails.size(), s.ms, s.worst, s.ms / std::max(1, s.sims), moving.size()).c_str());
     }
 };
 
