@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -48,6 +47,8 @@ namespace {
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
         bool replayOnly = false;     // saved states proved wrong here
+        std::vector<int> bestFlips;  // clicks of the farthest branch
+        bool playedBest = false, playedPart = false; // each tried once
     };
     struct Chunk {
         Lane lane[2];
@@ -172,11 +173,19 @@ namespace {
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
             auto& l = chunks.back().lane[cur];
+            int const k = bot::tickScale();
+            if (!l.playedPart && got >= 120 * k) { // the start is fine: go that far
+                l.playedPart = true;
+                l.replayOnly = true;
+                forget(chunks.back());
+                upTo = std::min(upTo, got - 60 * k);
+            } else {
             l.replayOnly = true;
             while (l.todo.size() > 1 && l.todo.back().tick >= got) l.todo.pop_back();
             l.seen.clear();
             forget(chunks.back());
             return;
+            }
         }
         // unknown ahead: don't play far past what was checked
         if (stopped && got < end) upTo = std::min(upTo, std::max(got, 24 * bot::tickScale()));
@@ -286,6 +295,12 @@ namespace {
                 return;
             }
         }
+        // long search: stop waiting for a full route and play half of the best one
+        if (!c.playedBest && c.sims >= 300 && c.best >= 240 * k) {
+            c.playedBest = true;
+            auto const route = c.bestFlips;
+            return found(pl, route, c.best / 2, c.best);
+        }
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
@@ -354,6 +369,7 @@ namespace {
         if (c.seen.insert(key).second) {
             if (end > c.best) {
                 c.best = end;
+                c.bestFlips = flips;
                 c.stale = c.jumps = 0;
             }
             c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
