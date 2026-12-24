@@ -35,6 +35,7 @@ namespace {
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
+    constexpr int GIVE_UP = 600;     // tries stuck early before going back a chunk
     constexpr int STALL = 600;       // tries without getting farther before jumping back
     constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
 
@@ -101,6 +102,7 @@ namespace {
     bool helping = false;            // rescuing the live bot
     double goal = 0.0;               // level time to reach before handing back
     Phase phase = OFF;
+    bool reload = false; // respawn first: search from the state retries start from
     std::vector<Chunk> chunks;
     std::vector<CCPoint> points;
     Ref<CCDrawNode> treeDraw;
@@ -187,6 +189,7 @@ namespace {
     void stop(PlayLayer* pl, char const* why) {
         phase = OFF;
         helping = false;
+        reload = false;
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) {
             setHold(pl, 0, false);
@@ -279,11 +282,11 @@ namespace {
     }
 
     // nothing left in this chunk
-    void exhausted(PlayLayer* pl) {
+    void exhausted(PlayLayer* pl, bool trapped) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
-        if (c.dec > k) { // try again with finer timing, down to 1/240 s
+        if (c.dec > k && !trapped) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.best = c.stale = c.jumps = 0;
@@ -462,7 +465,9 @@ namespace {
             c.shelf.pop_back();
         }
         if (!c.orbs.empty() && c.sims < MAX_SIMS) return tryOrb(pl, c);
-        if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
+        // can't even get through the part it would play: the mistake is earlier
+        bool const trapped = chunks.size() > 1 && c.sims >= GIVE_UP && c.best < ahead;
+        if (trapped || c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl, trapped);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
@@ -689,6 +694,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         chunks.push_back(std::move(next));
         phase = SEARCH;
+        reload = true; // done by the scheduler, outside this update
     }
 
     void levelComplete() {
@@ -699,6 +705,7 @@ class $modify(TreePlayLayer, PlayLayer) {
     void onQuit() {
         phase = OFF;
         helping = false;
+        reload = false;
         saveLog();
         chunks.clear();
         treeDraw = nullptr;
@@ -718,6 +725,11 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        if (reload && phase == SEARCH && pl && !pl->m_isPaused) {
+            reload = false;
+            phase = DEAD;
+            pl->resetLevel(); // switches back to SEARCH
+        }
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
