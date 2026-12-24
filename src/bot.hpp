@@ -95,8 +95,16 @@ namespace jumpinput {
     }
 }
 
+// farthest route per level (learned.cpp)
+namespace learned {
+    void keep(PlayLayer* pl);
+    bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out);
+    std::string bakeText(PlayLayer* pl);
+}
+
 // Tree search: branches over the whole level
 namespace tree {
+    int side(); // 2-player dual: which player is being searched
     bool isOn();
     void toggle(); // needs practice mode to switch on
     char const* text();
