@@ -4,6 +4,7 @@ static PlayerObject* g_fakePlayer = nullptr;
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
+static float g_twinY = 0.f; // second player created by a dual portal mid-simulation
 static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
@@ -475,11 +476,11 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         case 2926: p->flipGravity(!p->m_isUpsideDown, true); break;
         case 99: p->togglePlayerScale(false, true); break;
         case 101: p->togglePlayerScale(true, true); break;
-        case 200: p->m_playerSpeed = 0.7f; break;
-        case 201: p->m_playerSpeed = 0.9f; break;
-        case 202: p->m_playerSpeed = 1.1f; break;
-        case 203: p->m_playerSpeed = 1.3f; break;
-        case 1334: p->m_playerSpeed = 1.6f; break;
+        case 200: p->updateTimeMod(0.7f, true); break;
+        case 201: p->updateTimeMod(0.9f, true); break;
+        case 202: p->updateTimeMod(1.1f, true); break;
+        case 203: p->updateTimeMod(1.3f, true); break;
+        case 1334: p->updateTimeMod(1.6f, true); break;
         case 45: case 46: break; // mirror: no effect on physics
         // classic teleport: move to the height of the linked exit
         case 747:
@@ -650,7 +651,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // speed portals hit by the hidden player must not change the real game speed
     void updateTimeMod(float speed, bool players, bool noEffects) {
         if (g_simulating) {
-            if (g_fakePlayer) g_fakePlayer->m_playerSpeed = speed;
+            if (g_fakePlayer) g_fakePlayer->updateTimeMod(speed, true);
             return;
         }
         GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
@@ -774,6 +775,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         Ref<PlayerObject> fake;    // preview lines
         Ref<PlayerObject> botFake; // bot and logger predictions
         Ref<PlayerObject> snapFake; // drift test: resumes from a saved state
+        Ref<PlayerObject> twinFake; // player 2 past a dual portal
         SimRun run;                // the preview's state between frames
         std::vector<SimSlot> slots; // tree search saved states
         Ref<PlayerCheckpoint> cp;
@@ -807,7 +809,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool linesClear = false;
         ~Fields() {
             if (g_fakePlayer == fake.data() || g_fakePlayer == botFake.data()
-                || g_fakePlayer == snapFake.data()) g_fakePlayer = nullptr;
+                || g_fakePlayer == snapFake.data() || g_fakePlayer == twinFake.data()) g_fakePlayer = nullptr;
         }
     };
 
@@ -879,7 +881,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             m_objectLayer->addChild(d, 1000);
             line = d;
         }
-        for (auto ref : {&m_fields->fake, &m_fields->botFake, &m_fields->snapFake}) {
+        for (auto ref : {&m_fields->fake, &m_fields->botFake, &m_fields->snapFake, &m_fields->twinFake}) {
             if (*ref) continue;
             auto p = PlayerObject::create(1, 1, this, m_objectLayer, true);
             if (!p) return false;
@@ -931,7 +933,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isOnGround = src->m_isOnGround;
         fake->m_yVelocity = src->m_yVelocity;
         fake->m_vehicleSize = src->m_vehicleSize;
-        fake->m_playerSpeed = src->m_playerSpeed;
+        // sets every speed-dependent value, not just the label
+        fake->updateTimeMod(src->m_playerSpeed, true);
         fake->m_gravityMod = src->m_gravityMod;
         fake->m_isDashing = src->m_isDashing;
         fake->m_dashX = src->m_dashX;
@@ -1285,6 +1288,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
         size_t nextEdge = from ? from->edge : 0;
         int i = g_startedAt;
+        SimRun twin;
+        bool twinOn = false, twinHeld = false;
+        g_twinY = 0.f;
         for (; i < ticks; i++) {
             if (i == g_splitAt) {
                 // copy the state into a different player and carry on with that one,
@@ -1347,12 +1353,63 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     g_fakeStop = true;
                 }
             }
-            // dual portal blind spot fixed
-            // a dual portal ahead: player 2 is not simulated, so nothing past it is known
+            // player 2: step it on the same input
+            if (twinOn) {
+                SimRun main;
+                main.save();
+                twin.load();
+                auto p2 = g_fakePlayer;
+                auto const in2 = std::move(g_touching);
+                g_touching.clear();
+                if (twinHeld != held) {
+                    twinHeld = g_fakeHold = held;
+                    if (held) {
+                        p2->pushButton(PlayerButton::Jump);
+                        for (auto ring : in2) this->playerTouchedRing(p2, ring);
+                    } else p2->releaseButton(PlayerButton::Jump);
+                }
+                p2->resetTouchedRings(false);
+                p2->resetCollisionLog(false);
+                p2->updateInternalActions(g_realDt);
+                p2->update(g_realDt);
+                collideFake(this, p2, g_realDt);
+                p2->updateSpecial(g_realDt);
+                p2->updateRotation(g_realDt);
+                keepInCorridor(p2);
+                g_twinY = p2->getPositionY();
+                twin.save();
+                main.load();
+                if (twin.dead) g_fakeDead = true;
+                if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
+            }
             auto body = fake->getObjectRect();
             for (auto portal : m_fields->duals) {
-                bool const used = portal->m_objectID == (m_gameState.m_isDualMode ? 286 : 287);
-                if (!used && (portal->getPositionX() - startX) * dir > 0.f && body.intersectsRect(portal->getObjectRect())) {
+                if ((portal->getPositionX() - startX) * dir <= 0.f || !body.intersectsRect(portal->getObjectRect())) continue;
+                bool const entry = portal->m_objectID == 286;
+                if (twinOn) {
+                    if (!entry) { g_stopWhy = "dual portal"; g_fakeStop = true; }
+                } else if (entry && !m_gameState.m_isDualMode && !bot::split(this)) {
+                    // make player 2: same place, gravity and y velocity mirrored
+                    SimRun main;
+                    main.save();
+                    auto p2 = m_fields->twinFake.data();
+                    this->trajStart(p2, fake, held);
+                    g_simulating = true;
+                    g_src = main.src;
+                    p2->flipGravity(!fake->m_isUpsideDown, true);
+                    p2->m_yVelocity = -fake->m_yVelocity;
+                    bool const cube = !(p2->m_isShip || p2->m_isBird || p2->m_isBall || p2->m_isDart
+                        || p2->m_isSpider || p2->m_isSwing);
+                    g_corrHeight = p2->m_isBall ? 240.f : p2->m_isSpider || cube ? 270.f : 300.f;
+                    g_corrFloor = std::max(90.f, std::floor((portal->getPositionY() - g_corrHeight / 2.f) / 30.f) * 30.f);
+                    float const height = g_corrHeight, floor = g_corrFloor;
+                    twin.save();
+                    main.load();
+                    g_corrHeight = height;
+                    g_corrFloor = floor;
+                    twinOn = true;
+                    twinHeld = held;
+                } else if (entry != m_gameState.m_isDualMode) {
                     g_stopWhy = "dual portal";
                     g_fakeStop = true;
                 }
@@ -1435,7 +1492,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         g_predicting = false;
         if (path) path->push_back(fake->getPosition());
-        if (g_saveSlot >= 0 && !g_fakeDead && !g_fakeStop) {
+        // a saved state holds one player only, so past a dual portal we replay
+        if (g_saveSlot >= 0 && !twinOn && !g_fakeDead && !g_fakeStop) {
             auto& to = slots[g_saveSlot];
             if (!to.player) {
                 if (auto p = PlayerObject::create(1, 1, this, m_objectLayer, true)) {
@@ -1637,7 +1695,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         return life;
     }
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
-    g_other = CCPoint(0.f, 0.f);
+    g_other = CCPoint(g_twinY, 0.f);
     g_ys2.clear();
     // dual mode: run player 2 on the same clicks and keep the worse result
     if (pl->m_gameState.m_isDualMode && pl->m_player2) {
