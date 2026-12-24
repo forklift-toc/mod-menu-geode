@@ -10,6 +10,10 @@ static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 bool predictSaved() { return g_saved; }
+// could the hidden player still fire an orb with the press it is holding?
+int predictClick() {
+    return g_fakePlayer ? (g_fakePlayer->m_stateRingJump ? 1 : 0) | (g_fakePlayer->m_jumpBuffered ? 2 : 0) : 0;
+}
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
