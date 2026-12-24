@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -133,6 +132,7 @@ namespace {
     std::string treeLog;
     std::vector<float> simX, simY;    // what the sim expects for the route being played
     bool mismatched = false;
+    int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
     std::deque<std::string> recent;  // last ticks, sim against real
@@ -258,6 +258,7 @@ namespace {
             simState = predictStates();
             recent.clear();
             mismatched = false;
+            after = 0;
         }
         std::string clicks;
         for (int t : flips) if (t < upTo) clicks += fmt::format(" {}", t);
@@ -475,6 +476,8 @@ namespace {
             if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, 0.25 / k / 60.0, chunk, known)) {
                 // check a full chunk, play only half: never commit up to the edge of what was checked
                 found(pl, known, ahead, chunk);
+                // a stale remembered route failing says nothing about saved states
+                if (phase == SEARCH) c.replayOnly = false;
                 return;
             }
         }
@@ -618,17 +621,21 @@ class $modify(TreePlayer, PlayerObject) {
             }
             // the first place the real player leaves the simulated route
             size_t const i = static_cast<size_t>(tickNo);
-            if (logging() && !mismatched && i < simY.size() && i < simVy.size() && i < simState.size()) {
+            if (logging() && (!mismatched || after > 0) && i < simY.size() && i < simVy.size() && i < simState.size()) {
                 float const vy = static_cast<float>(m_yVelocity);
                 int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
                 recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
                     tickNo, simY[i], simVy[i], simState[i], getPositionY(), vy, state, +jumpinput::holding(this)));
                 if (recent.size() > 12) recent.pop_front();
                 // catch the first difference, long before the positions drift apart
-                if (std::abs(getPositionY() - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
+                if (mismatched) { // shows if the game is a step late or never does it
+                    note(recent.back());
+                    after--;
+                } else if (std::abs(getPositionY() - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
                     mismatched = true;
                     note(fmt::format("MISMATCH tick {} x {:.1f}", tickNo, getPositionX()));
                     for (auto const& line : recent) note(line);
+                    after = 8;
                 }
             }
             tickNo++;
