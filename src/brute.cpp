@@ -173,6 +173,12 @@ class $modify(BrutePlayLayer, PlayLayer) {
         }
         PlayLayer::resetLevel();
         if (!on) return;
+        CCObject* mine = stack.back().cp.data();
+        if (mine && (!m_checkpointArray || !m_checkpointArray->containsObject(mine))) {
+            on = false;
+            releaseAll(this);
+            return say("Trial and error: level restarted, stopped");
+        }
         dead = false;
         tickNo = 0;
         pos = 0;
