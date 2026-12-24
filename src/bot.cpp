@@ -336,6 +336,8 @@ namespace {
         std::vector<Cand> beam, next;
         std::vector<std::pair<int, std::vector<Cand>>> past; // earlier layers
         int choice = 0, tick = 0, seg = 12, fineUntil = 0;
+        // states that died even when deciding every tick: tick, height, speed, held
+        std::set<std::tuple<int, long, long, bool>> dead;
         // result, read by finish()
         std::vector<int> best;
         int life = -1, sims = 0, flySims = 0;
@@ -486,7 +488,16 @@ namespace {
 
     bool layerDone() {
         int const k = stepsPer240();
+        auto key = [](int tick, Cand const& c) {
+            bool const down = cur().held != (c.flips.size() % 2 == 1);
+            return std::make_tuple(tick, std::lround(c.y * 4.f), std::lround(c.vy * 2.f), down);
+        };
+        // don't walk into a dead end again, or backing up one layer just rebuilds it
+        int const nextTick = std::min(q.tick + q.seg, horizon());
+        std::erase_if(q.next, [&](Cand const& c) { return q.dead.count(key(nextTick, c)) > 0; });
         if (q.next.empty()) { // every branch died
+            bool const fine = q.seg == 1;
+            if (fine) for (auto const& c : q.beam) q.dead.insert(key(q.tick, c));
             if (q.seg > 1) { // go back a little and decide every tick
                 q.fineUntil = q.tick + 48 * k;
                 int const target = q.tick - 48 * k;
@@ -494,7 +505,7 @@ namespace {
                 q.seg = 1;
             }
             if (q.past.empty()) {
-                if (q.tick > 0) return true; // nothing left to try
+                if (q.tick > 0 || fine) return true; // nothing left to try
                 q.at = 0;
                 return false;
             }
