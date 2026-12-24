@@ -268,7 +268,8 @@ namespace macro {
         recording = !recording;
         if (!recording) return save();
         replaying = false;
-        say("Recording. Tap again to save");
+        if (exists(name)) say("Warning: saving will overwrite " + name);
+        else say("Recording. Tap again to save");
     }
 
     inline void play() {
