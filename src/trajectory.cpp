@@ -1693,3 +1693,4 @@ std::string driftTest(PlayLayer* pl) {
 void refreshTrajectory(PlayLayer* pl) {
     static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
 }
+ 
