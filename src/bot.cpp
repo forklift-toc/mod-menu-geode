@@ -361,7 +361,7 @@ namespace {
     constexpr size_t MAX_BRANCHES = 3000;
 
     struct Eval { int got = 0, flags = 0; float y = 0.f, vy = 0.f, two = 0.f; bool stopped = false; };
-    struct Cand { std::vector<int> flips; float y = 0.f, vy = 0.f; };
+    struct Cand { std::vector<int> flips; float y = 0.f, vy = 0.f, two = 0.f, vy2 = 0.f; };
     enum Phase { QUIET, SINGLE, RHYTHM, TREE };
 
     struct Search {
@@ -375,7 +375,7 @@ namespace {
         std::vector<std::pair<int, std::vector<Cand>>> past; // earlier layers
         int choice = 0, tick = 0, seg = 12, fineUntil = 0;
         // states that died even when deciding every tick: tick, height, speed, held
-        std::set<std::tuple<int, long, long, bool>> dead;
+        std::set<std::tuple<int, long, long, long, long, bool>> dead;
         // result, read by finish()
         std::vector<int> best;
         int life = -1, sims = 0, flySims = 0;
@@ -455,6 +455,9 @@ namespace {
         std::vector<int> old;
         for (size_t i = cur().pos; i < cur().plan.size(); i++) old.push_back(std::max(0, cur().plan[i] - s.off));
         if (!old.empty()) q.list.push_back(old);
+        std::vector<int> known;
+        if (learned::flips(pl, g_side, cur().held, planStart, tickSec(), horizon(), known))
+            q.list.insert(q.list.begin() + 1, known);
     }
 
     // single clicks, latest first, so we act as late as is comfortable
@@ -535,7 +538,8 @@ namespace {
         int const k = stepsPer240();
         auto key = [](int tick, Cand const& c) {
             bool const down = cur().held != (c.flips.size() % 2 == 1);
-            return std::make_tuple(tick, std::lround(c.y * 4.f), std::lround(c.vy * 2.f), down);
+            return std::make_tuple(tick, std::lround(c.y * 4.f), std::lround(c.vy * 2.f),
+                std::lround(c.two * 4.f), std::lround(c.vy2 * 2.f), down);
         };
         // don't walk into a dead end again, or backing up one layer just rebuilds it
         int const nextTick = std::min(q.tick + q.seg, horizon());
@@ -561,12 +565,13 @@ namespace {
             return false;
         }
         // same height and speed: keep the one with fewer clicks
-        std::map<std::tuple<long, long, bool>, size_t> cells;
+        std::map<std::tuple<long, long, long, long, bool>, size_t> cells;
         std::vector<Cand> uniq;
         float const cell = q.seg == 1 || stuck >= 2 ? 0.25f : 1.f;
         for (auto& c : q.next) {
             bool const down = cur().held != (c.flips.size() % 2 == 1);
-            auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f), down}, uniq.size());
+            auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f),
+                std::lround(c.two / cell), std::lround(c.vy2 * 2.f), down}, uniq.size());
             if (fresh) uniq.push_back(std::move(c));
             else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
         }
@@ -603,6 +608,8 @@ namespace {
             Eval e = eval(pl, c.flips, end);
             c.y = e.y;
             c.vy = e.vy;
+            c.two = predictOther().x; // dual: both players must match to be twins
+            c.vy2 = predictOther().y;
             if (e.stopped && e.got >= q.life) { q.best = c.flips; q.blind = true; return true; }
             if (e.got >= end) q.next.push_back(std::move(c));
             if (++q.choice > 1) { q.choice = 0; q.at++; }
@@ -610,7 +617,7 @@ namespace {
         }
         if (q.at >= q.list.size()) { // phase finished
             // flying: a dozen rhythms are far cheaper than every single-click timing
-            if (q.phase == QUIET) { if (flying(subject(pl))) startRhythm(); else startSingle(); return false; }
+            if (q.phase == QUIET) { if (flying(subject(pl)) || (!s.split && pl->m_gameState.m_isDualMode && pl->m_player2 && flying(pl->m_player2))) startRhythm(); else startSingle(); return false; }
             if (q.phase == RHYTHM) { startSingle(); return false; }
             if (q.phase == SINGLE) {
                 if (takeWindow()) return true;
@@ -907,7 +914,7 @@ namespace bot {
         Mod::get()->setSavedValue<bool>("bot-swarm", !swarmOn());
         clearSwarm(PlayLayer::get());
     }
-    int side() { return g_side; }
+    int side() { return tree::isOn() ? tree::side() : g_side; }
     int tickScale() { return stepsPer240(); }
     void resume(PlayLayer* pl) {
         s = State();
@@ -1044,10 +1051,11 @@ class $modify(BotPlayLayer, PlayLayer) {
             lastSave = 0.f;
         }
         // 3 deaths without progress: let tree search get through this spot
-        if (stuck >= 3 && !bot::split(this)) {
+        if (stuck >= 3) {
             s.on = false;
             q.active = false;
             jumpinput::setHold(this, false);
+            if (bot::split(this)) jumpinput::setSide(this, 1, false);
             tree::rescue(this, m_gameState.m_levelTime);
         }
     }
@@ -1159,6 +1167,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             if (lastSave == 0.f || std::abs(x - lastSave) > 1200.f) lastSave = x;
             if (std::abs(x - lastSave) > 600.f && m_player1->m_isOnGround) {
                 mine.push_back(this->markCheckpoint());
+                learned::keep(this);
                 lastSave = x;
             }
         }
