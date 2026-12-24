@@ -1,5 +1,4 @@
 
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -480,13 +479,12 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
-        int const depth = static_cast<int>(c.todo.size());
-        bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
-        int const resume = dual || c.replayOnly ? -1 : n.slot;
-        predictResume(resume, !dual && !c.replayOnly && depth < SLOTS ? depth : -1);
+        // always replay from the checkpoint: resumed saved states didn't match a
+        // full replay, so good branches were thrown away as deaths
+        int const slot = -1;
+        predictResume(-1, -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
-        int const slot = predictSaved() ? depth : resume;
         int const drawAt = std::max(0, from - predictResumeTick());
         c.sims++;
         c.stale++;
