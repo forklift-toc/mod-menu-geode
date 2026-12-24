@@ -18,6 +18,7 @@ using namespace geode::prelude;
 
 // defined in main.cpp
 int predictMissed();
+GameObject* predictMissedPortal();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 void predictResume(int from, int save);
@@ -58,6 +59,9 @@ namespace {
         bool replayOnly = false;     // saved states proved wrong here
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedBest = false, playedPart = false; // each tried once
+        bool anyPortal = false;      // dead end: stop treating a passed portal as death
+        int missed = 0, missedId = 0; // branches cut for passing a portal, and which
+        float missedX = 0.f, missedY = 0.f;
     };
     // a branch dropped before it was fully searched must be allowed back
     void drop(Lane& l) {
@@ -280,6 +284,20 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
+        // the portal rule may be what blocks every branch: search again without it
+        if (c.missed && !c.anyPortal) {
+            note(fmt::format("RETRY ignoring portal id {} at x {:.1f} y {:.1f} ({} cuts)",
+                c.missedId, c.missedX, c.missedY, c.missed));
+            c.anyPortal = true;
+            c.dec = 12 * k;
+            c.sims = 0;
+            c.best = c.stale = c.jumps = 0;
+            c.seen.clear();
+            c.orbs.clear();
+            c.orbSeen.clear();
+            c.todo = {root(c.startHeld)};
+            return;
+        }
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
@@ -385,7 +403,7 @@ namespace {
         c.sims++;
         total++;
         int const miss = predictMissed();
-        if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+        if (!c.anyPortal && miss >= 0 && miss < got) { got = miss; stopped = false; }
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
 
@@ -495,7 +513,18 @@ namespace {
         c.stale++;
         total++;
         int const miss = predictMissed();
-        if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+        bool cut = false;
+        if (!c.anyPortal && miss >= 0 && miss < got) {
+            got = miss;
+            stopped = false;
+            cut = true;
+            c.missed++;
+            if (auto o = predictMissedPortal()) {
+                c.missedId = o->m_objectID;
+                c.missedX = o->getPositionX();
+                c.missedY = o->getPositionY();
+            }
+        }
         // the game already proved these clicks die, whatever the sim says
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
@@ -505,7 +534,7 @@ namespace {
         if (logging()) {
             farthest = std::max(farthest, got);
             char const* why = predictWhy();
-            fates[got >= end && !stopped ? "survived" : why[0] ? why : "died"]++;
+            fates[got >= end && !stopped ? "survived" : cut ? "missed portal" : why[0] ? why : "died"]++;
         }
 
         // nothing in this stretch reacts to a press, so don't split here
@@ -566,7 +595,7 @@ namespace tree {
         if (bot::isOn()) bot::toggle();
 
         makeDrawing(pl);
-        note("BUILD replay-2");
+        note("BUILD portal-3");
 
         cur = 0;
         chunks = {newChunk(pl, false, false)};
