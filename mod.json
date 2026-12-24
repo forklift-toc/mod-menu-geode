@@ -15,8 +15,8 @@
 	"settings": {
 		"show-group-button": {
 			"type": "bool",
-			"name": "Group Viewer Button",
-			"description": "Show the group viewer button in the editor.",
+			"name": "Menu Button in Editor",
+			"description": "Show the mod menu button while in the level editor.",
 			"default": true
 		},
 		"native-orbs": {
