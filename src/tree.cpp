@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -21,6 +22,9 @@ std::vector<char> const& predictLive();
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictSaved();
+char const* predictWhy();
+std::vector<float> const& predictXs();
+std::vector<float> const& predictYs();
 
 namespace {
     constexpr int CHUNK = 960;       // searched ahead, in 1/240 s (4 s)
@@ -60,6 +64,48 @@ namespace {
         Notification::create(text, NotificationIcon::Info, 2.f)->show();
     }
 
+    // ---- log, only with Recon Logger on ----
+    constexpr size_t MAX_LOG = 40000; // oldest lines are dropped first
+    std::string treeLog;
+    std::vector<float> simX, simY;    // what the sim expects for the route being played
+    bool mismatched = false;
+    std::map<std::string, int> fates; // why branches ended, since the last chunk event
+    int farthest = 0;
+
+    bool logging() { return Mod::get()->getSettingValue<bool>("drift-logger"); }
+
+    void note(std::string const& line) {
+        if (!logging()) return;
+        treeLog += line + "\n";
+        while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
+    }
+
+    std::string where(PlayLayer* pl) {
+        auto p = pl->m_player1;
+        char const* mode = p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
+            : p->m_isRobot ? "robot" : p->m_isSpider ? "spider" : p->m_isSwing ? "swing" : "cube";
+        return fmt::format("x {:.1f} y {:.1f} vy {:.2f} {} speed {} ground {} flip {} mini {} hold {}",
+            p->getPositionX(), p->getPositionY(), static_cast<double>(p->m_yVelocity), mode, p->m_playerSpeed,
+            +p->m_isOnGround, +p->m_isUpsideDown, p->m_vehicleSize < 1.f ? 1 : 0, +jumpinput::holding(p));
+    }
+
+    std::string fateText() {
+        std::string out = fmt::format("farthest {} |", farthest);
+        for (auto const& [why, n] : fates) out += fmt::format(" {}={}", why, n);
+        fates.clear();
+        farthest = 0;
+        return out;
+    }
+
+    void saveLog() {
+        if (treeLog.empty()) return;
+        auto const all = "=== TREE LOG ===\n" + treeLog;
+        (void)utils::file::writeString((Mod::get()->getSaveDir() / "tree-log.txt").string(), all);
+        copyOnQuit(all);
+        say("Tree log copied");
+        treeLog.clear();
+    }
+
     void setHold(PlayLayer* pl, bool want) {
         held = want;
         jumpinput::setHold(pl, want, true);
@@ -71,6 +117,8 @@ namespace {
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) setHold(pl, false);
         if (why) say(why);
+        note(fmt::format("STOP {} | total tries {} | {}", why ? why : "off", total, fateText()));
+        saveLog();
     }
 
     // one point is recorded every 6 ticks: draw only the new part of a branch
@@ -96,7 +144,17 @@ namespace {
         simulating = true;
         int const got = predictPlan(pl, end, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
-        if (got < end && !stopped) return;
+        if (got < end && !stopped) {
+            note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
+            return;
+        }
+        simX = predictXs();
+        simY = predictYs();
+        mismatched = false;
+        std::string clicks;
+        for (int t : flips) if (t < upTo) clicks += fmt::format(" {}", t);
+        note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {}, clicks{}",
+            chunks.size(), upTo, end, stopped ? predictWhy() : "", total, clicks));
         plan = flips;
         commit = upTo;
         tickNo = 0;
@@ -116,6 +174,7 @@ namespace {
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back();
         int const k = bot::tickScale();
+        note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
@@ -134,7 +193,15 @@ namespace {
         auto list = pl->m_checkpointArray;
         if (list && list->count() > 0) pl->removeCheckpoint(false);
         chunks.pop_back();
-        forget(chunks.back());
+        // another route that ends almost the same way hits the same dead end:
+        // drop the last second of this chunk's choices too (more each time)
+        auto& prev = chunks.back();
+        if (!prev.todo.empty()) {
+            int const target = prev.todo.back().tick - 240 * k * ++prev.jumps;
+            while (prev.todo.size() > 1 && prev.todo.back().tick > target) prev.todo.pop_back();
+            prev.stale = 0;
+        }
+        forget(prev);
         phase = DEAD;
         pl->resetLevel();
     }
@@ -162,7 +229,10 @@ namespace {
         auto& c = chunks.back();
         int const k = bot::tickScale();
         int const chunk = CHUNK * k, ahead = COMMIT * k;
-        if (!c.dec) c.dec = 12 * k;
+        if (!c.dec) {
+            c.dec = 12 * k;
+            note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
+        }
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
@@ -198,6 +268,12 @@ namespace {
         total++;
         int const miss = predictMissed();
         if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+
+        if (logging()) {
+            farthest = std::max(farthest, got);
+            char const* why = predictWhy();
+            fates[got >= end && !stopped ? "survived" : why[0] ? why : "died"]++;
+        }
 
         // nothing in this stretch reacts to a press, so don't split here
         if (!flip && !n.held) {
@@ -268,6 +344,13 @@ class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            // the first place the real player leaves the simulated route
+            size_t const i = static_cast<size_t>(tickNo);
+            if (!mismatched && i < simX.size() && i < simY.size() &&
+                (std::abs(getPositionX() - simX[i]) > 2.f || std::abs(getPositionY() - simY[i]) > 2.f)) {
+                mismatched = true;
+                note(fmt::format("MISMATCH tick {} sim x {:.1f} y {:.1f} | real {}", tickNo, simX[i], simY[i], where(pl)));
+            }
             while (pos < plan.size() && plan[pos] <= tickNo) {
                 setHold(pl, !held);
                 pos++;
@@ -283,6 +366,7 @@ class $modify(TreePlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
+        note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
         phase = DEAD;
         auto& todo = chunks.back().todo;
         while (todo.size() > 1 && todo.back().tick >= tickNo) todo.pop_back();
@@ -323,6 +407,9 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (tickNo < commit) return;
         if (helping && m_gameState.m_levelTime >= goal) return handBack(this);
         // survived: lock it in and search from here
+        note(fmt::format("COMMIT tick {} | {}", tickNo, where(this)));
+        fates.clear();
+        farthest = 0;
         Chunk next;
         next.startHeld = held;
         next.todo = {root(held)};
@@ -339,6 +426,7 @@ class $modify(TreePlayLayer, PlayLayer) {
     void onQuit() {
         phase = OFF;
         helping = false;
+        saveLog();
         chunks.clear();
         treeDraw = nullptr;
         treeLabel = nullptr;
