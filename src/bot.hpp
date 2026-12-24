@@ -48,6 +48,7 @@ namespace bot {
     void toggleSwarm();
     std::vector<cocos2d::CCPoint>* trace(); // predictPlan writes its path here
     int speed();
+    int tickScale(); // physics steps per 1/240 s (4 at 960 TPS)
     void setSpeed(int v);
 }
 
