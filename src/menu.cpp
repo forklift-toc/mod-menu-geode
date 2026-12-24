@@ -717,7 +717,7 @@ protected:
     }
 
     void onCopyLearned(CCObject*) {
-        auto text = learnedText();
+        auto text = learnedText() + learned::bakeText(PlayLayer::get());
         if (text.empty()) {
             Notification::create("Nothing learned yet", NotificationIcon::Info, 1.5f)->show();
             return;
