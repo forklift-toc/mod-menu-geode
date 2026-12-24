@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -18,10 +17,11 @@ using namespace geode::prelude;
 // defined in main.cpp
 int predictMissed();
 cocos2d::CCPoint predictOther();
+std::vector<char> const& predictLive();
 
 namespace {
-    constexpr int CHUNK = 480;       // ticks searched ahead
-    constexpr int COMMIT = 240;      // ticks played before the next search
+    constexpr int CHUNK = 480;       // searched ahead, in 1/240 s (2 s)
+    constexpr int COMMIT = 240;      // played before the next search (1 s)
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
 
@@ -32,7 +32,7 @@ namespace {
         std::set<Key> seen;          // twin branches are only searched once
         Ref<CheckpointObject> cp;
         bool startHeld = false;
-        int dec = 12, sims = 0;      // ticks between splits
+        int dec = 0, sims = 0;       // ticks between splits (0 = not set yet)
     };
 
     enum Phase { OFF, SEARCH, PLAY, DEAD };
@@ -41,7 +41,7 @@ namespace {
     std::vector<int> plan;
     std::vector<CCPoint> points;
     Ref<CCDrawNode> treeDraw;
-    int tickNo = 0, commit = COMMIT, lines = 0, total = 0;
+    int tickNo = 0, commit = 0, lines = 0, total = 0;
     size_t pos = 0;
     bool held = false, simulating = false;
 
@@ -90,8 +90,9 @@ namespace {
     // nothing left in this chunk
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back();
-        if (c.dec > 4) { // try again with finer timing
-            c.dec = 4;
+        int const k = bot::tickScale();
+        if (c.dec > k) { // try again with finer timing, down to 1/240 s
+            c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.seen.clear();
             c.todo = {root(c.startHeld)};
@@ -110,6 +111,9 @@ namespace {
     // grow one branch
     void advance(PlayLayer* pl) {
         auto& c = chunks.back();
+        int const k = bot::tickScale();
+        int const chunk = CHUNK * k, ahead = COMMIT * k;
+        if (!c.dec) c.dec = 12 * k;
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
@@ -118,7 +122,7 @@ namespace {
         if (flip) flips.push_back(n.tick);
         bool const down = n.held != flip;
         int const from = n.tick;
-        int const end = std::min(from + c.dec, CHUNK);
+        int const end = std::min(from + c.dec, chunk);
 
         float y = 0.f, vy = 0.f;
         int flags = 0;
@@ -132,11 +136,20 @@ namespace {
         int const miss = predictMissed();
         if (miss >= 0 && miss < got) { got = miss; stopped = false; }
 
+        // nothing in this stretch reacts to a press, so don't split here
+        if (!flip && !n.held) {
+            auto const& live = predictLive();
+            bool useless = true;
+            for (int i = std::max(0, from - 1); i < end && i < static_cast<int>(live.size()); i++)
+                if (live[i]) useless = false;
+            if (useless) n.next = 2;
+        }
+
         if (got < end && !stopped) return drawFrom(from, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
         drawFrom(from, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
         // unknown ahead: walk up to it for real and look again
-        if (stopped) return found(flips, std::clamp(got, 1, COMMIT));
-        if (end >= CHUNK) return found(flips, COMMIT);
+        if (stopped) return found(flips, std::clamp(got, 1, ahead));
+        if (end >= chunk) return found(flips, ahead);
         Key key{end, std::lround(y * 2.f), std::lround(vy * 2.f),
                 std::lround(predictOther().x * 2.f), flags, down};
         if (c.seen.insert(key).second) c.todo.push_back(Node{std::move(flips), end, down});
