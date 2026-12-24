@@ -15,6 +15,8 @@ int predictClick() {
     return g_fakePlayer ? (g_fakePlayer->m_stateRingJump ? 1 : 0) | (g_fakePlayer->m_jumpBuffered ? 2 : 0) : 0;
 }
 static bool g_fakeDead = false;
+static GameObject* g_killer = nullptr; // what killed the last prediction
+GameObject* predictKiller() { return g_killer; }
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
@@ -827,6 +829,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // GD's anti-cheat spike at level start is not a real hazard
             if (obj && obj == m_anticheatSpike) return;
             g_fakeDead = true;
+            g_killer = obj;
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
@@ -1264,6 +1267,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_predicting = true;
         // portals ahead that would change the player's current state
         g_missTick = -1;
+        g_killer = nullptr;
         std::vector<GameObject*> want;
         {
             auto p = src;
@@ -1457,7 +1461,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     bool across = a.getMaxX() > b.getMinX() && a.getMinX() < b.getMaxX();
                     double fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
                     int hit = platformContact(foot, head, top, bottom, across, fall);
-                    if (hit == 2) g_fakeDead = true;
+                    if (hit == 2) { g_fakeDead = true; g_killer = m.obj; }
                     if (hit == 1) {
                         float up = flip ? foot - top : top - foot;
                         fake->setPosition({fake->getPositionX(), fake->getPositionY() + up});
@@ -1476,7 +1480,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     if (type == GameObjectType::Slope) {
                         g_stopWhy = "moving slope";
                         g_fakeStop = true;
-                    } else g_fakeDead = true;
+                    } else { g_fakeDead = true; g_killer = m.obj; }
                 }
             }
             // no longer stops at triggers: keep looking, so portals past them are seen
