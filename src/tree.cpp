@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -397,11 +398,16 @@ namespace {
             c.dec = 12 * k;
             note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
         }
-        if (c.carryLen >= 24 * k) { // what the last search already checked
-            int const len = c.carryLen;
+        // Start from what the last search already checked, but don't play it yet:
+        // search on from shortly before its end, so there is room to steer
+        if (c.carryLen >= 120 * k) {
+            int const from = c.carryLen - 60 * k;
             c.carryLen = 0;
-            auto const rest = c.carry;
-            return found(pl, rest, std::min(ahead, len), len);
+            std::vector<int> flips;
+            for (int f : c.carry)
+                if (f < from) flips.push_back(f);
+            bool const down = c.startHeld != (flips.size() % 2 == 1);
+            c.todo.push_back(Node{std::move(flips), from, down});
         }
         if (!c.tried) { // the remembered route first
             c.tried = true;
