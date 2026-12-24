@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -39,7 +40,7 @@ namespace {
     std::vector<Chunk> chunks;
     std::vector<int> plan;
     std::vector<CCPoint> points;
-    Ref<CCDrawNode> draw;
+    Ref<CCDrawNode> treeDraw;
     int tickNo = 0, commit = COMMIT, lines = 0, total = 0;
     size_t pos = 0;
     bool held = false, simulating = false;
@@ -61,10 +62,10 @@ namespace {
 
     // one point is recorded every 6 ticks: draw only the new part of a branch
     void drawFrom(int tick, ccColor4F col, float width) {
-        if (!draw || points.size() < 2) return;
+        if (!treeDraw || points.size() < 2) return;
         for (size_t i = std::max(1, tick / 6); i < points.size(); i++) {
-            if (++lines > MAX_LINES) { draw->clear(); lines = 0; }
-            draw->drawSegment(points[i - 1], points[i], width, col);
+            if (++lines > MAX_LINES) { treeDraw->clear(); lines = 0; }
+            treeDraw->drawSegment(points[i - 1], points[i], width, col);
         }
     }
 
@@ -156,9 +157,9 @@ namespace tree {
         if (bot::split(pl)) return say("2-player dual is not supported yet");
         if (bot::isOn()) bot::toggle();
 
-        if (draw) draw->removeFromParent();
-        draw = CCDrawNode::create();
-        pl->m_objectLayer->addChild(draw, 999);
+        if (treeDraw) treeDraw->removeFromParent();
+        treeDraw = CCDrawNode::create();
+        pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
 
         chunks = {Chunk{}};
@@ -228,7 +229,7 @@ class $modify(TreePlayLayer, PlayLayer) {
     void onQuit() {
         phase = OFF;
         chunks.clear();
-        draw = nullptr;
+        treeDraw = nullptr;
         PlayLayer::onQuit();
     }
 };
