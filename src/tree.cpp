@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -28,6 +29,8 @@ int predictClick();
 char const* predictWhy();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
+std::vector<float> const& predictVys();
+std::vector<int> const& predictStates();
 
 namespace {
     constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
@@ -130,6 +133,9 @@ namespace {
     std::string treeLog;
     std::vector<float> simX, simY;    // what the sim expects for the route being played
     bool mismatched = false;
+    std::vector<float> simVy;
+    std::vector<int> simState;       // 1 = on ground, 2 = flipped
+    std::deque<std::string> recent;  // last ticks, sim against real
     std::map<std::string, int> fates; // why branches ended, since the last chunk event
     int farthest = 0;
 
@@ -248,6 +254,9 @@ namespace {
         if (cur == 0) { // the mismatch check follows player 1
             simX = predictXs();
             simY = predictYs();
+            simVy = predictVys();
+            simState = predictStates();
+            recent.clear();
             mismatched = false;
         }
         std::string clicks;
@@ -587,10 +596,18 @@ class $modify(TreePlayer, PlayerObject) {
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             // the first place the real player leaves the simulated route
             size_t const i = static_cast<size_t>(tickNo);
-            if (!mismatched && i < simX.size() && i < simY.size() &&
-                (std::abs(getPositionX() - simX[i]) > 2.f || std::abs(getPositionY() - simY[i]) > 2.f)) {
-                mismatched = true;
-                note(fmt::format("MISMATCH tick {} sim x {:.1f} y {:.1f} | real {}", tickNo, simX[i], simY[i], where(pl)));
+            if (logging() && !mismatched && i < simY.size() && i < simVy.size() && i < simState.size()) {
+                float const vy = static_cast<float>(m_yVelocity);
+                int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
+                recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
+                    tickNo, simY[i], simVy[i], simState[i], getPositionY(), vy, state, +jumpinput::holding(this)));
+                if (recent.size() > 12) recent.pop_front();
+                // catch the first difference, long before the positions drift apart
+                if (std::abs(getPositionY() - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
+                    mismatched = true;
+                    note(fmt::format("MISMATCH tick {} x {:.1f}", tickNo, getPositionX()));
+                    for (auto const& line : recent) note(line);
+                }
             }
             auto& ch = chunks.back();
             // the button can be lost after a respawn: match what the sim assumed
