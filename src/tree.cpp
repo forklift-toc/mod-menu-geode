@@ -19,6 +19,7 @@ using namespace geode::prelude;
 // defined in main.cpp
 int predictMissed();
 GameObject* predictMissedPortal();
+GameObject* predictKiller();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 void predictResume(int from, int save);
@@ -62,6 +63,8 @@ namespace {
         bool anyPortal = false;      // dead end: stop treating a passed portal as death
         int missed = 0, missedId = 0; // branches cut for passing a portal, and which
         float missedX = 0.f, missedY = 0.f;
+        int killTick = 0, killId = 0; // the farthest simulated death
+        float killX = 0.f, killY = 0.f, deadX = 0.f, deadY = 0.f;
     };
     // a branch dropped before it was fully searched must be allowed back
     void drop(Lane& l) {
@@ -284,6 +287,8 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
+        if (c.killTick) note(fmt::format("KILLER id {} at x {:.1f} y {:.1f} | cube at x {:.1f} y {:.1f} tick {}",
+            c.killId, c.killX, c.killY, c.deadX, c.deadY, c.killTick));
         // the portal rule may be what blocks every branch: search again without it
         if (c.missed && !c.anyPortal) {
             note(fmt::format("RETRY ignoring portal id {} at x {:.1f} y {:.1f} ({} cuts)",
@@ -529,6 +534,19 @@ namespace {
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
 
+        if (got < end && !stopped && got > c.killTick) {
+            if (auto o = predictKiller()) {
+                c.killTick = got;
+                c.killId = o->m_objectID;
+                c.killX = o->getPositionX();
+                c.killY = o->getPositionY();
+                if (!predictXs().empty() && !predictYs().empty()) {
+                    c.deadX = predictXs().back();
+                    c.deadY = predictYs().back();
+                }
+            }
+        }
+
         if (got < chunk) queueOrbs(c, flips);
 
         if (logging()) {
@@ -595,7 +613,7 @@ namespace tree {
         if (bot::isOn()) bot::toggle();
 
         makeDrawing(pl);
-        note("BUILD portal-3");
+        note("BUILD killer-4");
 
         cur = 0;
         chunks = {newChunk(pl, false, false)};
