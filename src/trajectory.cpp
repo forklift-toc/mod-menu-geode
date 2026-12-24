@@ -959,6 +959,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->setPosition(src->getPosition());
         fake->m_isDead = false;
         fake->m_position = src->m_position;
+        // collisions read this: it must not be left over from the last simulation
+        fake->m_lastPosition = src->m_lastPosition;
         fake->m_currentSlope = src->m_currentSlope;
         fake->m_lastGroundObject = src->m_lastGroundObject;
         fake->m_preLastGroundObject = src->m_preLastGroundObject;
