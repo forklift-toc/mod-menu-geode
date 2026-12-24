@@ -18,15 +18,19 @@ using namespace geode::prelude;
 int predictMissed();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
+void predictResume(int from, int save);
+int predictResumeTick();
+bool predictSaved();
 
 namespace {
-    constexpr int CHUNK = 480;       // searched ahead, in 1/240 s (2 s)
-    constexpr int COMMIT = 240;      // played before the next search (1 s)
+    constexpr int CHUNK = 960;       // searched ahead, in 1/240 s (4 s)
+    constexpr int COMMIT = 480;      // played before the next search (2 s)
+    constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
 
     using Key = std::tuple<int, long, long, long, int, bool>;
-    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; };
+    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; };
     struct Chunk {
         std::vector<Node> todo;
         std::set<Key> seen;          // twin branches are only searched once
@@ -71,7 +75,19 @@ namespace {
 
     Node root(bool down) { return Node{{}, 0, down}; }
 
-    void found(std::vector<int> const& flips, int upTo) {
+    // saved states belong to one search: after anything else, replay instead
+    void forget(Chunk& c) {
+        for (auto& n : c.todo) n.slot = -1;
+    }
+
+    void found(PlayLayer* pl, std::vector<int> const& flips, int upTo, int end) {
+        // replay the whole route once without saved states before trusting it
+        bool stopped = false;
+        points.clear();
+        simulating = true;
+        int const got = predictPlan(pl, end, flips, nullptr, nullptr, nullptr, &stopped);
+        simulating = false;
+        if (got < end && !stopped) return;
         plan = flips;
         commit = upTo;
         tickNo = 0;
@@ -104,6 +120,7 @@ namespace {
         auto list = pl->m_checkpointArray;
         if (list && list->count() > 0) pl->removeCheckpoint(false);
         chunks.pop_back();
+        forget(chunks.back());
         phase = DEAD;
         pl->resetLevel();
     }
@@ -129,8 +146,14 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
+        int const depth = static_cast<int>(c.todo.size());
+        bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
+        int const resume = dual ? -1 : n.slot;
+        predictResume(resume, !dual && depth < SLOTS ? depth : -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
+        int const slot = predictSaved() ? depth : resume;
+        int const drawAt = std::max(0, from - predictResumeTick());
         c.sims++;
         total++;
         int const miss = predictMissed();
@@ -145,14 +168,14 @@ namespace {
             if (useless) n.next = 2;
         }
 
-        if (got < end && !stopped) return drawFrom(from, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
-        drawFrom(from, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
+        if (got < end && !stopped) return drawFrom(drawAt, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
+        drawFrom(drawAt, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
         // unknown ahead: walk up to it for real and look again
-        if (stopped) return found(flips, std::clamp(got, 1, ahead));
-        if (end >= chunk) return found(flips, ahead);
+        if (stopped) return found(pl, flips, std::clamp(got, 1, ahead), got);
+        if (end >= chunk) return found(pl, flips, ahead, end);
         Key key{end, std::lround(y * 2.f), std::lround(vy * 2.f),
                 std::lround(predictOther().x * 2.f), flags, down};
-        if (c.seen.insert(key).second) c.todo.push_back(Node{std::move(flips), end, down});
+        if (c.seen.insert(key).second) c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
     }
 }
 
@@ -205,6 +228,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         phase = DEAD;
         auto& todo = chunks.back().todo;
         while (todo.size() > 1 && todo.back().tick >= tickNo) todo.pop_back();
+        forget(chunks.back());
         trim(this);
     }
 
@@ -224,7 +248,9 @@ class $modify(TreePlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         if (phase == OFF) return;
         if (!m_isPracticeMode) return stop(this, nullptr);
-        if (phase != PLAY || tickNo < commit) return;
+        if (phase != PLAY) return;
+        bot::lookForMovers(this); // learn how things move as we play past them
+        if (tickNo < commit) return;
         // survived: lock it in and search from here
         Chunk next;
         next.startHeld = held;
@@ -259,6 +285,7 @@ class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (phase == SEARCH && pl && !pl->m_isPaused) {
+            bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
             while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(12))
                 advance(pl);
