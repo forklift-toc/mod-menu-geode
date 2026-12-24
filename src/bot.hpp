@@ -50,6 +50,7 @@ namespace bot {
     std::vector<cocos2d::CCPoint>* trace(); // predictPlan writes its path here
     int speed();
     int tickScale(); // physics steps per 1/240 s (4 at 960 TPS)
+    void resume(PlayLayer* pl); // take over again after a tree search rescue
     void setSpeed(int v);
 }
 
@@ -100,6 +101,8 @@ namespace tree {
     void toggle(); // needs practice mode to switch on
     char const* text();
     std::vector<cocos2d::CCPoint>* trace();
+    void rescue(PlayLayer* pl, double diedAt); // the live bot is stuck: get it past this spot
+    bool rescuing();
 }
 
 // Trial and error: plays the real game in practice mode, no simulation
