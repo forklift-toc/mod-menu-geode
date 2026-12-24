@@ -9,7 +9,9 @@ namespace {
     std::string key;
     Route best;
 
-    std::filesystem::path file() { return Mod::get()->getSaveDir() / "routes" / (key + ".txt"); }
+    std::filesystem::path routeFile() {
+        return std::filesystem::path(Mod::get()->getSaveDir().string()) / "routes" / (key + ".txt");
+    }
     double lastTime(Route const& r) { return r.empty() ? -1.0 : r.back().t; }
 
     void load(PlayLayer* pl) {
@@ -24,7 +26,7 @@ namespace {
         if (now == key) return;
         key = now;
         best.clear();
-        std::istringstream in(utils::file::readString(file().string()).unwrapOr(""));
+        std::istringstream in(utils::file::readString(routeFile().string()).unwrapOr(""));
         double t;
         int code;
         while (in >> t >> code) best.push_back({t, (code & 1) != 0, (code & 2) != 0});
@@ -41,8 +43,8 @@ namespace learned {
         best = macro::run;
         std::string out;
         for (auto const& c : best) out += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
-        (void)utils::file::createDirectoryAll(file().parent_path().string());
-        (void)utils::file::writeString(file().string(), out);
+        (void)utils::file::createDirectoryAll(routeFile().parent_path().string());
+        (void)utils::file::writeString(routeFile().string(), out);
     }
 
     bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out) {
