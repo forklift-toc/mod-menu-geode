@@ -73,6 +73,7 @@ namespace {
         bool split = false;       // the last check planned both players
     } s;
     int g_side = 0; // lane being searched
+    std::vector<double> framePerfects[2]; // press times that had a one-tick window
     Lane& cur() { return s.lane[g_side]; }
     PlayerObject* subject(PlayLayer* pl) { return g_side ? pl->m_player2 : pl->m_player1; }
 
@@ -440,6 +441,11 @@ namespace {
     // the middle of a run of safe timings leaves the most room for error
     bool takeWindow() {
         if (q.window.empty()) return false;
+        if (q.window.size() == 1) { // only one timing works
+            auto const& f = q.window.front().first;
+            int const press = f[f.size() - (q.hold == 0 ? 2 : 1)];
+            framePerfects[g_side].push_back(planStart + press * tickSec());
+        }
         std::vector<std::vector<int>> grounded;
         for (auto const& [f, ground] : q.window) if (ground) grounded.push_back(f);
         take(grounded.empty() ? q.window[q.window.size() / 2].first : grounded[grounded.size() / 2]);
@@ -851,6 +857,12 @@ namespace bot {
         clearSwarm(PlayLayer::get());
     }
     int side() { return g_side; }
+    bool framePerfect(double time, bool player2) {
+        for (double t : framePerfects[player2 ? 1 : 0]) {
+            if (std::abs(t - time) < tickSec() * 0.6) return true;
+        }
+        return false;
+    }
     bool isOn() { return s.on || brute::isOn(); }
     char const* text() { return s.on || brute::isOn() ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
@@ -896,6 +908,7 @@ namespace bot {
         tracks.clear();
         trackCount = 0;
         for (auto& c : clicksMade) c.clear();
+        for (auto& f : framePerfects) f.clear();
         fails.clear();
         stuck = 0;
         spot = 0.0;
@@ -978,6 +991,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             tracks.clear();
             trackCount = 0;
             for (auto& c : clicksMade) c.clear();
+            for (auto& f : framePerfects) f.clear();
             fails.clear();
             mine.clear();
             spot = 0.0;
@@ -990,6 +1004,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             while (!c.empty() && c.back().t >= now) c.pop_back();
             if (!c.empty() && c.back().down) c.push_back({now - tickSec(), false}); // the respawn lets go
         }
+        for (auto& f : framePerfects) std::erase_if(f, [now](double t) { return t >= now; });
         q.active = false;
         forgetMovers();
         planX.clear(); // the last life's prediction no longer applies
@@ -1016,6 +1031,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     void onQuit() {
         swarm = nullptr;
         s.on = false;
+        for (auto& f : framePerfects) f.clear();
         q.active = false;
         forgetMovers();
         tracks.clear();
