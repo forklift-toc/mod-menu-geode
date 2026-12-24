@@ -1,0 +1,74 @@
+// Remembers the farthest route per level, so both searches try it first.
+#include "shared.hpp"
+
+namespace {
+    using Route = std::vector<macro::Click>;
+    // paste "bake" lines from Copy Learned in here
+    std::map<std::string, Route> const BAKED = {
+    };
+    std::string key;
+    Route best;
+
+    std::filesystem::path file() { return Mod::get()->getSaveDir() / "routes" / (key + ".txt"); }
+    double end(Route const& r) { return r.empty() ? -1.0 : r.back().t; }
+
+    void load(PlayLayer* pl) {
+        if (!pl || !pl->m_level) return;
+        int const id = pl->m_level->m_levelID.value();
+        std::string now = std::to_string(id);
+        if (id == 0) { // local levels have no id: use the name
+            now = "local-";
+            for (char c : std::string(pl->m_level->m_levelName))
+                if (std::isalnum(static_cast<unsigned char>(c))) now += c;
+        }
+        if (now == key) return;
+        key = now;
+        best.clear();
+        std::istringstream in(utils::file::readString(file().string()).unwrapOr(""));
+        double t;
+        int code;
+        while (in >> t >> code) best.push_back({t, (code & 1) != 0, (code & 2) != 0});
+        auto it = BAKED.find(key);
+        if (it != BAKED.end() && end(it->second) > end(best)) best = it->second;
+    }
+}
+
+namespace learned {
+    void keep(PlayLayer* pl) {
+        if (!pl || recorder::busy()) return; // noclip passes prove nothing
+        load(pl);
+        if (end(macro::run) <= end(best)) return;
+        best = macro::run;
+        std::string out;
+        for (auto const& c : best) out += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
+        (void)utils::file::createDirectoryAll(file().parent_path().string());
+        (void)utils::file::writeString(file().string(), out);
+    }
+
+    bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out) {
+        load(pl);
+        out.clear();
+        if (end(best) <= start) return false;
+        bool want = false;
+        for (auto const& c : best)
+            if (c.p2 == (side == 1) && c.t < start - tickSec * 0.5) want = c.down;
+        if (want != held) out.push_back(0);
+        bool down = want;
+        for (auto const& c : best) {
+            if (c.p2 != (side == 1) || c.t < start - tickSec * 0.5 || c.down == down) continue;
+            int const tick = std::max(0, static_cast<int>(std::lround((c.t - start) / tickSec)));
+            if (tick >= ticks) break;
+            out.push_back(tick);
+            down = c.down;
+        }
+        return true;
+    }
+
+    std::string bakeText(PlayLayer* pl) {
+        load(pl);
+        if (!pl || best.empty()) return "";
+        std::string out = fmt::format("\n--- bake: paste into BAKED in learned.cpp ---\n    {{\"{}\", {{", key);
+        for (auto const& c : best) out += fmt::format("{{{:.6f},{},{}}},", c.t, c.down, c.p2);
+        return out + "}},\n";
+    }
+}
