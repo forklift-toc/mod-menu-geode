@@ -146,6 +146,13 @@ static bool g_trajOn = false;
 static int g_trajLen = 90;
 static PlayerObject* g_fakePlayer = nullptr;
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
+// tree search: saved states a prediction can resume from and write to (-1 = none)
+static constexpr int SIM_SLOTS = 96;
+static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
+static bool g_saved = false;
+void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
+int predictResumeTick() { return g_startedAt; }
+bool predictSaved() { return g_saved; }
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
 static bool g_simulating = false;
@@ -2307,12 +2314,22 @@ struct SimRun {
     }
 };
 
+struct SimSlot {
+    Ref<PlayerObject> player;
+    SimRun run;
+    bool held = false;
+    int tick = 0;
+    size_t edge = 0;
+    char live = 1; // could a press do something on the last tick
+};
+
 class $modify(TrajectoryPlayLayer, PlayLayer) {
     struct Fields {
         Ref<PlayerObject> fake;    // preview lines
         Ref<PlayerObject> botFake; // bot and logger predictions
         Ref<PlayerObject> snapFake; // drift test: resumes from a saved state
         SimRun run;                // the preview's state between frames
+        std::vector<SimSlot> slots; // tree search saved states
         Ref<PlayerCheckpoint> cp;
         Ref<CCDrawNode> lines[4]; // hold/release for each player
         int turn = 0;
@@ -2761,9 +2778,20 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
         float const dir = src->m_isGoingLeft ? -1.f : 1.f;
-        this->trajStart(fake, src, held);
+        auto& slots = m_fields->slots;
+        if (slots.empty()) slots.resize(SIM_SLOTS);
+        SimSlot* from = g_resumeSlot >= 0 ? &slots[g_resumeSlot] : nullptr;
+        g_saved = false;
+        g_startedAt = from ? from->tick : 0;
+        if (from) { // carry on from a saved state, the same copy the drift test checks
+            held = from->held;
+            this->trajStart(fake, from->player.data(), held);
+            from->run.load();
+            g_fakePlayer = fake;
+        } else this->trajStart(fake, src, held);
         g_simulating = true;
         size_t pos = 0;
+        while (pos < flips.size() && flips[pos] < g_startedAt) pos++;
         g_ringsMet.clear();
         g_ringTicks.clear();
         g_xs.clear();
@@ -2771,6 +2799,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_vys.clear();
         g_states.clear();
         g_live.clear();
+        if (from && from->tick > 0) { // keep tick numbers lined up after resuming
+            g_live.assign(from->tick, 0);
+            g_live.back() = from->live;
+        }
         g_predicting = true;
         // portals ahead that would change the player's current state
         g_missTick = -1;
@@ -2801,8 +2833,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             edges.emplace_back(dir > 0.f ? r.getMaxX() : -r.getMinX(), o);
         }
         std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
-        size_t nextEdge = 0;
-        int i = 0;
+        size_t nextEdge = from ? from->edge : 0;
+        int i = g_startedAt;
         for (; i < ticks; i++) {
             if (i == g_splitAt) {
                 // copy the state into a different player and carry on with that one,
@@ -2945,6 +2977,27 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         g_predicting = false;
         if (path) path->push_back(fake->getPosition());
+        if (g_saveSlot >= 0 && !g_fakeDead && !g_fakeStop) {
+            auto& to = slots[g_saveSlot];
+            if (!to.player) {
+                if (auto p = PlayerObject::create(1, 1, this, m_objectLayer, true)) {
+                    p->setVisible(false);
+                    m_objectLayer->addChild(p);
+                    to.player = p;
+                }
+            }
+            if (to.player) {
+                to.run.save();
+                this->trajStart(to.player.data(), fake, held);
+                to.run.load();
+                to.held = held;
+                to.tick = i;
+                to.edge = nextEdge;
+                to.live = g_live.empty() ? 1 : g_live.back();
+                g_saved = true;
+            }
+        }
+        g_resumeSlot = g_saveSlot = -1;
         if (y) *y = fake->getPositionY();
         if (vy) *vy = static_cast<float>(fake->m_yVelocity);
         // report the game mode to the search
