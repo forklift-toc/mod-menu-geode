@@ -95,6 +95,12 @@ namespace jumpinput {
     }
 }
 
+// spots where the simulation was wrong, saved per level (lessons.cpp)
+namespace lessons {
+    void add(PlayLayer* pl, PlayerObject* p, GameObject* killer);
+    int hit(PlayLayer* pl); // index in the last prediction that reaches one, or -1
+}
+
 // farthest route per level (learned.cpp)
 namespace learned {
     void keep(PlayLayer* pl);
