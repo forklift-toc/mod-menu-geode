@@ -1,3 +1,5 @@
+
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -395,6 +397,36 @@ namespace {
         c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
     }
 
+    // The sim can call a live player dead on the spot. Searching from there is
+    // pointless, so play a short stretch for real: first as is, then clicking
+    bool tryBlind(PlayLayer* pl, Lane& c) {
+        if (chunks.back().split) return false;
+        int const k = bot::tickScale();
+        int const len = 24 * k;
+        for (auto const& flips : {std::vector<int>{}, std::vector<int>{0}}) {
+            bool stopped = false;
+            points.clear();
+            simulating = true;
+            int const got = predictPlan(pl, len, flips, nullptr, nullptr, nullptr, &stopped);
+            simulating = false;
+            if (stopped || got >= 3 * k) return false; // the sim can work from here
+        }
+        std::vector<int> flips;
+        if (repeats(c.fails, flips, len) >= 0) flips = {0};
+        if (repeats(c.fails, flips, len) >= 0) return false; // both really die
+        c.plan = flips;
+        c.commit = commit = len;
+        tickNo = 0;
+        pos[0] = pos[1] = 0;
+        simX.clear();
+        simY.clear();
+        mismatched = false;
+        blind = true;
+        note(fmt::format("BLIND try, {} | {}", flips.empty() ? "no click" : "click", where(pl)));
+        phase = PLAY;
+        return true;
+    }
+
     // grow one branch
     void advance(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
@@ -404,6 +436,7 @@ namespace {
             c.dec = 12 * k;
             note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
         }
+        if (c.sims == 0 && c.todo.size() == 1 && tryBlind(pl, c)) return;
         if (!c.tried) { // the remembered route first
             c.tried = true;
             std::vector<int> known;
