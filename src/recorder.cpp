@@ -14,6 +14,8 @@ namespace {
 
     std::unordered_map<GameObject*, std::vector<Sample>> timeline;
     bool pending = false, recording = false, finished = false;
+    // this attempt used noclip, so it proves nothing, even after Stop
+    bool noclipped = false;
     int lastTime = 0, checked = 0, wrong = 0;
     float worst = 0.f;
 
@@ -101,6 +103,7 @@ namespace {
 
 namespace recorder {
     bool busy() { return pending || recording; }
+    bool tainted() { return noclipped; }
 }
 
 class $modify(RecPause, PauseLayer) {
@@ -141,6 +144,7 @@ class $modify(RecPlayLayer, PlayLayer) {
         if (pending) {
             pending = false;
             recording = true;
+            noclipped = true;
             this->resetLevelFromStart();
             return;
         }
@@ -172,6 +176,13 @@ class $modify(RecPlayLayer, PlayLayer) {
         else if (finished) label->setString(fmt::format("Check: {} compared, {} off, worst {:.1f}", checked, wrong, worst).c_str());
     }
 
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        // only a restart with no checkpoints left is a clean attempt again
+        if (!pending && !recording && (!m_checkpointArray || m_checkpointArray->count() == 0))
+            noclipped = false;
+    }
+
     void levelComplete() {
         if (recording) ::stopRecording(this);
         PlayLayer::levelComplete();
@@ -180,5 +191,6 @@ class $modify(RecPlayLayer, PlayLayer) {
     void onQuit() {
         forget();
         PlayLayer::onQuit();
+        noclipped = false; // cleared last, so the route saver still sees it
     }
 };
