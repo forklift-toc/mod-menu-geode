@@ -12,7 +12,11 @@ namespace {
     std::filesystem::path routeFile() {
         return std::filesystem::path(Mod::get()->getSaveDir().string()) / "routes" / (key + ".txt");
     }
-    double lastTime(Route const& r) { return r.empty() ? -1.0 : r.back().t; }
+    double lastTime(Route const& r) { // a route with no presses is worth nothing
+        for (auto const& c : r)
+            if (c.down) return r.back().t;
+        return -1.0;
+    }
 
     void load(PlayLayer* pl) {
         if (!pl || !pl->m_level) return;
@@ -68,7 +72,7 @@ namespace learned {
 
     std::string bakeText(PlayLayer* pl) {
         load(pl);
-        if (!pl || best.empty()) return "";
+        if (!pl || lastTime(best) < 0.0) return "";
         std::string out = fmt::format("\n--- bake: paste into BAKED in learned.cpp ---\n    {{\"{}\", {{", key);
         for (auto const& c : best) out += fmt::format("{{{:.6f},{},{}}},", c.t, c.down, c.p2);
         return out + "}},\n";
