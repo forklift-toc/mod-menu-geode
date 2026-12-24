@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -46,6 +47,7 @@ namespace {
         std::vector<int> plan;
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
+        bool replayOnly = false;     // saved states proved wrong here
     };
     struct Chunk {
         Lane lane[2];
@@ -169,8 +171,15 @@ namespace {
         simulating = false;
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
+            auto& l = chunks.back().lane[cur];
+            l.replayOnly = true;
+            while (l.todo.size() > 1 && l.todo.back().tick >= got) l.todo.pop_back();
+            l.seen.clear();
+            forget(chunks.back());
             return;
         }
+        // unknown ahead: don't play far past what was checked
+        if (stopped && got < end) upTo = std::min(upTo, std::max(got, 24 * bot::tickScale()));
         if (cur == 0) { // the mismatch check follows player 1
             simX = predictXs();
             simY = predictYs();
@@ -301,8 +310,8 @@ namespace {
         simulating = true;
         int const depth = static_cast<int>(c.todo.size());
         bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
-        int const resume = dual ? -1 : n.slot;
-        predictResume(resume, !dual && depth < SLOTS ? depth : -1);
+        int const resume = dual || c.replayOnly ? -1 : n.slot;
+        predictResume(resume, !dual && !c.replayOnly && depth < SLOTS ? depth : -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         int const slot = predictSaved() ? depth : resume;
@@ -331,7 +340,8 @@ namespace {
         if (got < end && !stopped) return drawFrom(drawAt, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
         drawFrom(drawAt, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
         // unknown ahead: walk up to it for real and look again
-        if (stopped) return found(pl, flips, std::clamp(got, 1, ahead), got);
+        // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
+        if (stopped) return found(pl, flips, std::clamp(got, 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
