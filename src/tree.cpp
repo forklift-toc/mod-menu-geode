@@ -383,6 +383,10 @@ class $modify(TreePlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         if (phase == OFF) return;
         if (phase == ARM || chunks.empty()) { phase = MARK; return; }
+        // a full restart removed our checkpoint: the saved route no longer lines up
+        CCObject* mine = chunks.back().cp.data();
+        if (mine && (!m_checkpointArray || !m_checkpointArray->containsObject(mine)))
+            return stop(this, "Tree: level restarted, search stopped");
         setHold(this, chunks.back().startHeld);
         phase = SEARCH;
     }
@@ -451,7 +455,7 @@ class $modify(TreeScheduler, CCScheduler) {
             while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(12))
                 advance(pl);
             // don't grind forever during a rescue: give the live bot another go
-            if (helping && phase != OFF && total >= RESCUE_TRIES) handBack(pl);
+            if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
