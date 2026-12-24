@@ -75,14 +75,14 @@ namespace {
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
 
-    // entries into something the sim can't see that then killed the real player
-    struct Exit { float x = 0.f, y = 0.f; bool up = false; };
-    Exit approach;
+    // places where walking into something the sim can't see killed the real player
+    struct Exit { float x = 0.f, y = 0.f; };
+    bool blind = false; // the route being played ends somewhere unsimulated
     std::vector<Exit> bad;
 
-    bool isBad(Exit const& e) {
+    bool isBad(float x, float y) {
         for (auto const& b : bad)
-            if (b.up == e.up && std::abs(b.x - e.x) < 30.f && std::abs(b.y - e.y) < 20.f) return true;
+            if (std::abs(b.x - x) < 30.f && std::abs(b.y - y) < 20.f) return true;
         return false;
     }
 
@@ -203,13 +203,9 @@ namespace {
             return;
             }
         }
-        if (stopped && predictYs().size() > 1) {
-            auto const& ys = predictYs();
-            Exit const e{predictXs().back(), ys.back(), ys.back() > ys[ys.size() - 2]};
-            if (isBad(e)) return; // died this way before: find another way in
-            // a chunk that starts right at the portal keeps the earlier entry
-            if (got > 24 * bot::tickScale()) approach = e;
-        }
+        // died there before: find another way in
+        if (stopped && predictYs().size() > 1 && isBad(predictXs().back(), predictYs().back())) return;
+        blind = stopped || upTo > end; // walking past what was checked
         // unknown ahead: don't play far past what was checked
         if (stopped && got < end) upTo = std::min(upTo, std::max(got, 24 * bot::tickScale()));
         if (cur == 0) { // the mismatch check follows player 1
@@ -293,7 +289,7 @@ namespace {
         pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
         bad.clear();
-        approach = {};
+        blind = false;
         if (treeLabel) treeLabel->removeFromParent();
         treeLabel = CCLabelBMFont::create("", "chatFont.fnt");
         treeLabel->setScale(0.6f);
@@ -476,10 +472,10 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
         phase = DEAD;
-        float const past = m_player1->getPositionX() - approach.x;
-        if (approach.x > 0.f && past > -30.f && past < 90.f && !isBad(approach)) {
-            bad.push_back(approach);
-            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", approach.x, approach.y));
+        float const x = m_player1->getPositionX(), y = m_player1->getPositionY();
+        if (blind && !isBad(x, y)) {
+            bad.push_back({x, y});
+            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", x, y));
         }
         auto& ch = chunks.back();
         cur = ch.split && player == m_player2 ? 1 : 0;
