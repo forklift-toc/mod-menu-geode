@@ -1,3 +1,4 @@
+
 // The "Basics" tab: No Mirror, No Hide Trigger, Show Triggers
 #include "shared.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -55,6 +56,8 @@ class $modify(BasicsTriggers, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        // undo a mirror that got past the hook (or was on before No Mirror was)
+        if (hbGet("no-mirror") && m_gameState.m_isFlipped) this->toggleFlipped(false, true);
         if (m_fields->marks) m_fields->marks->setVisible(hbGet("show-triggers"));
     }
 };
