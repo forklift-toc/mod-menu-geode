@@ -28,6 +28,7 @@ namespace {
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
+    constexpr int STALL = 600;       // tries without getting farther before jumping back
 
     using Key = std::tuple<int, long, long, long, int, bool>;
     struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; };
@@ -37,6 +38,8 @@ namespace {
         Ref<CheckpointObject> cp;
         bool startHeld = false;
         int dec = 0, sims = 0;       // ticks between splits (0 = not set yet)
+        int best = 0, stale = 0;     // farthest tick reached, tries since then
+        int jumps = 0;               // jumps back since the last progress
     };
 
     enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK }; // ARM, MARK: rescue starting
@@ -116,6 +119,7 @@ namespace {
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
+            c.best = c.stale = c.jumps = 0;
             c.seen.clear();
             c.todo = {root(c.startHeld)};
             return;
@@ -160,6 +164,13 @@ namespace {
         int const chunk = CHUNK * k, ahead = COMMIT * k;
         if (!c.dec) c.dec = 12 * k;
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
+        // Depth first keeps changing only the latest decisions. If that gets no
+        // farther, drop the last second (more each time) to change earlier ones
+        if (c.stale >= STALL) {
+            c.stale = 0;
+            int const target = c.best - 240 * k * ++c.jumps;
+            while (c.todo.size() > 1 && c.todo.back().tick > target) c.todo.pop_back();
+        }
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
         bool const flip = n.next++ == 1;
@@ -183,6 +194,7 @@ namespace {
         int const slot = predictSaved() ? depth : resume;
         int const drawAt = std::max(0, from - predictResumeTick());
         c.sims++;
+        c.stale++;
         total++;
         int const miss = predictMissed();
         if (miss >= 0 && miss < got) { got = miss; stopped = false; }
@@ -209,7 +221,13 @@ namespace {
         float const cell = flies && c.dec > k ? 4.f : 0.5f;
         Key key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : 2.f)),
                 std::lround(predictOther().x * 2.f), flags, down};
-        if (c.seen.insert(key).second) c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
+        if (c.seen.insert(key).second) {
+            if (end > c.best) {
+                c.best = end;
+                c.stale = c.jumps = 0;
+            }
+            c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
+        }
     }
 }
 
