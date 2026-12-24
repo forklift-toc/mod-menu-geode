@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -32,7 +33,7 @@ std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
 
 namespace {
-    constexpr int CHUNK = 720;       // searched ahead, in 1/240 s (3 s)
+    constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
     constexpr int COMMIT = 180;      // played before the next search (0.75 s)
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
@@ -371,19 +372,29 @@ namespace {
     // for each orb the last simulation touched, queue a press at every tick across it
     void queueOrbs(Lane& l, std::vector<int> const& flips) {
         int const k = bot::tickScale();
-        for (int ring : predictRings()) {
-            for (int t = ring - 3 * k; t <= ring + 24 * k; t += k) {
-                if (t < 0 || l.orbSeen.size() >= MAX_ORB_PLANS) continue;
-                std::vector<int> f;
-                for (int x : flips) if (x < t - k) f.push_back(x);
-                if (l.startHeld != (f.size() % 2 == 1)) { // holding: let go first
-                    if (t < k) continue;
-                    f.push_back(t - k);
-                }
-                f.push_back(t);
-                f.push_back(t + 4 * k);
-                if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
+        auto press = [&](int t) {
+            if (t < 0 || l.orbSeen.size() >= MAX_ORB_PLANS) return;
+            std::vector<int> f;
+            for (int x : flips) if (x < t - k) f.push_back(x);
+            if (l.startHeld != (f.size() % 2 == 1)) { // holding: let go first
+                if (t < k) return;
+                f.push_back(t - k);
             }
+            f.push_back(t);
+            f.push_back(t + 4 * k);
+            if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
+        };
+        for (int ring : predictRings())
+            for (int t = ring - 3 * k; t <= ring + 24 * k; t += k) press(t);
+        // frame perfects: press on the exact step of a landing or of leaving a block
+        auto const& st = predictStates();
+        int const base = predictResumeTick();
+        for (size_t i = 1; i < st.size(); i++) {
+            bool const was = st[i - 1] & 1, now = st[i] & 1;
+            if (was == now) continue;
+            int const t = base + static_cast<int>(i);
+            if (now) { press(t); press(t + 1); }               // landed
+            else { press(t - 1); press(t - 2); press(t - k); } // edge jump
         }
     }
 
@@ -538,8 +549,8 @@ namespace {
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
-        // flying: 2 s of safety is enough to move on
-        if (flies && end >= 480 * k) return found(pl, flips, COMMIT * k, end);
+        // flying: 1 s of safety is enough to move on
+        if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         float const cell = flies && c.dec > k ? 4.f : 0.5f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
@@ -592,6 +603,19 @@ class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            auto& ch = chunks.back();
+            // the button can be lost after a respawn: match what the sim assumed
+            if (tickNo == 0) {
+                if (jumpinput::holding(pl->m_player1) != held[0]) setHold(pl, 0, held[0]);
+                if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
+            }
+            for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
+                auto const& plan = ch.lane[side].plan;
+                while (pos[side] < plan.size() && plan[pos[side]] <= tickNo) {
+                    setHold(pl, side, !held[side]);
+                    pos[side]++;
+                }
+            }
             // the first place the real player leaves the simulated route
             size_t const i = static_cast<size_t>(tickNo);
             if (logging() && !mismatched && i < simY.size() && i < simVy.size() && i < simState.size()) {
@@ -605,19 +629,6 @@ class $modify(TreePlayer, PlayerObject) {
                     mismatched = true;
                     note(fmt::format("MISMATCH tick {} x {:.1f}", tickNo, getPositionX()));
                     for (auto const& line : recent) note(line);
-                }
-            }
-            auto& ch = chunks.back();
-            // the button can be lost after a respawn: match what the sim assumed
-            if (tickNo == 0) {
-                if (jumpinput::holding(pl->m_player1) != held[0]) setHold(pl, 0, held[0]);
-                if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
-            }
-            for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
-                auto const& plan = ch.lane[side].plan;
-                while (pos[side] < plan.size() && plan[pos[side]] <= tickNo) {
-                    setHold(pl, side, !held[side]);
-                    pos[side]++;
                 }
             }
             tickNo++;
