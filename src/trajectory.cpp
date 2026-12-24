@@ -1,3 +1,4 @@
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -799,6 +800,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> portals; // mode, gravity and size portals
         bool dualsFound = false;
         int scanned = 0; // how far the level read has got
+        std::vector<GameObject*> rounds; // hazards with a circle hitbox (saws)
         Ref<CCDrawNode> boxes;
         std::deque<TrailBox> trail;   // finite trail: one box per physics step
         // Infinite Trail: boxes are drawn once into their own node and never
@@ -873,6 +875,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (!obj) continue;
             if (obj->m_objectID == 286 || obj->m_objectID == 287) m_fields->duals.push_back(obj);
             if (wantedIds.count(obj->m_objectID)) m_fields->portals.push_back(obj);
+            if (obj->m_objectRadius > 0.f && (obj->m_objectType == GameObjectType::Hazard
+                || obj->m_objectType == GameObjectType::AnimatedHazard)) m_fields->rounds.push_back(obj);
         }
         m_fields->dualsFound = m_fields->scanned >= total;
     }
@@ -1291,6 +1295,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         std::sort(edges.begin(), edges.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
         size_t nextEdge = from ? from->edge : 0;
+        // saws close enough to matter for this run
+        std::vector<GameObject*> saws;
+        for (auto o : m_fields->rounds)
+            if (std::abs(o->getPositionX() - startX) < 1500.f) saws.push_back(o);
         int i = g_startedAt;
         SimRun twin;
         bool twinOn = false, twinHeld = false;
@@ -1477,6 +1485,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                         g_fakeStop = true;
                     } else g_fakeDead = true;
                 }
+            }
+            // still saws: don't rely on the game's collision call to report them
+            auto const body2 = fake->getObjectRect();
+            for (auto o : saws) {
+                if (o->m_isNoTouch || o->m_isGroupDisabled || bot::isMover(o)) continue;
+                if (std::abs(o->getPositionX() - fake->getPositionX()) > roundRadius(o) + 60.f) continue;
+                if (touches(body2, o)) g_fakeDead = true;
             }
             // no longer stops at triggers: keep looking, so portals past them are seen
             // only a cube in open air ignores a press
@@ -1747,7 +1762,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
 // run each plan straight through, then again moving to a saved copy halfway,
 // and compare every tick
 std::string driftTest(PlayLayer* pl) {
-    constexpr int TICKS = 480, SPLIT = 240;
+    constexpr int TICKS = 480, SPLIT = 12;
     std::string out;
     for (int gap : {0, 60, 25}) { // no clicks, slow taps, fast taps
         std::vector<int> flips;
