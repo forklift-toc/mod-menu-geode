@@ -152,6 +152,28 @@ namespace {
         return true;
     }
 
+    // Objects without a group can't be moved by triggers, so they are sorted by
+    // x once per level. Grouped ones can be anywhere and are always checked
+    std::vector<std::pair<float, GameObject*>> fixedObjs;
+    std::vector<GameObject*> groupedObjs;
+    PlayLayer* indexed = nullptr;
+    unsigned int indexedCount = 0;
+
+    void indexObjects(PlayLayer* pl) {
+        if (indexed == pl && indexedCount == pl->m_objects->count()) return;
+        indexed = pl;
+        indexedCount = pl->m_objects->count();
+        fixedObjs.clear();
+        groupedObjs.clear();
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj) continue;
+            if (obj->m_objectType == GameObjectType::Decoration && !obj->m_isTrigger && !worldTrigger(obj->m_objectID)) continue;
+            if (obj->m_groupCount > 0) groupedObjs.push_back(obj);
+            else fixedObjs.emplace_back(obj->getPositionX(), obj);
+        }
+        std::sort(fixedObjs.begin(), fixedObjs.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+    }
+
     void forgetMovers() {
         close.clear();
         trig.clear();
@@ -202,16 +224,23 @@ namespace {
             rescan = 9;
             close.clear();
             trig.clear();
-            for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
-                if (!obj) continue;
-                float dx = (obj->getPositionX() - x) * (pl->m_player1->m_isGoingLeft ? -1.f : 1.f);
+            indexObjects(pl);
+            float const dir = pl->m_player1->m_isGoingLeft ? -1.f : 1.f;
+            auto consider = [&](GameObject* obj) {
+                float dx = (obj->getPositionX() - x) * dir;
                 if (obj->m_isTrigger || worldTrigger(obj->m_objectID)) {
                     if (dx > 0.f && dx < 700.f && worldTrigger(obj->m_objectID)) trig.push_back(obj);
-                    continue;
+                    return;
                 }
-                if (obj->m_objectType == GameObjectType::Decoration) continue;
+                if (obj->m_objectType == GameObjectType::Decoration) return;
                 if (dx > -100.f && dx < 1200.f) close.push_back(obj);
-            }
+            };
+            // wide enough for both travel directions
+            float const lo = x - 1200.f, hi = x + 1200.f;
+            auto it = std::lower_bound(fixedObjs.begin(), fixedObjs.end(), lo,
+                [](auto const& entry, float v) { return entry.first < v; });
+            for (; it != fixedObjs.end() && it->first <= hi; ++it) consider(it->second);
+            for (auto obj : groupedObjs) consider(obj);
         }
         moving.clear();
         movingSet.clear();
@@ -275,34 +304,35 @@ namespace {
     std::vector<Fail> fails;  // click histories that really killed the player
     int stuck = 0;            // deaths since the last real progress
 
-    // would these clicks repeat a death? Compares everything before the death spot
-    bool repeats(std::vector<Click> const& plan, Fail const& f) {
+    // would this plan repeat a death? Walks the clicks already made, then the
+    // planned flips, without copying either
+    bool repeats(std::vector<int> const& flips, int limit, bool held, Fail const& f) {
         size_t n = 0;
-        for (auto const& c : plan) {
-            if (c.t >= f.t) continue;
-            if (n >= f.clicks.size() || c.down != f.clicks[n].down || std::abs(c.t - f.clicks[n].t) > tickSec() * 0.6) return false;
+        auto matches = [&](double t, bool down) {
+            if (t >= f.t) return true;
+            if (n >= f.clicks.size() || down != f.clicks[n].down || std::abs(t - f.clicks[n].t) > tickSec() * 0.6) return false;
             n++;
+            return true;
+        };
+        for (auto const& c : clicksMade[g_side])
+            if (!matches(c.t, c.down)) return false;
+        bool down = held;
+        for (int t : flips) {
+            down = !down;
+            if (t >= 0 && t < limit && !matches(planStart + t * tickSec(), down)) return false;
         }
         return n == f.clicks.size();
     }
 
     // tick where a predicted path would walk into a remembered death (-1 = none)
     int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
-        if (xs.empty()) return -1;
+        int const size = static_cast<int>(xs.size());
         int hit = -1;
-        if (fails.empty()) return hit;
-        // the clicks are the same for every remembered death: build them once
-        auto plan = clicksMade[g_side];
-        bool down = held;
-        for (int t : flips) {
-            down = !down;
-            if (t >= 0 && t < static_cast<int>(xs.size())) plan.push_back({planStart + t * tickSec(), down});
-        }
         for (auto const& f : fails) {
             int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
-            if (i <= 0 || i >= static_cast<int>(xs.size())) continue;
-            if (f.side != g_side || !repeats(plan, f)) continue;
-            if (hit < 0 || i < hit) hit = i;
+            if (i <= 0 || i >= size || f.side != g_side) continue;
+            if (hit >= 0 && i >= hit) continue;
+            if (repeats(flips, size, held, f)) hit = i;
         }
         return hit;
     }
@@ -984,7 +1014,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!s.on || !alive || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         float x = player->getPositionX();
         double const died = planStart + s.off * tickSec();
-        if (logged < MAX_LOGGED && m_objects && std::abs(x - lastLoggedX) > 1.f) {
+        if (Mod::get()->getSettingValue<bool>("drift-logger") && logged < MAX_LOGGED && m_objects && std::abs(x - lastLoggedX) > 1.f) {
             deathLog += recon(this, player, obj);
             lastLoggedX = x;
             logged++;
@@ -1071,6 +1101,9 @@ class $modify(BotPlayLayer, PlayLayer) {
         for (auto& f : framePerfects) f.clear();
         q.active = false;
         forgetMovers();
+        fixedObjs.clear();
+        groupedObjs.clear();
+        indexed = nullptr;
         tracks.clear();
         trackCount = 0;
         mine.clear();
