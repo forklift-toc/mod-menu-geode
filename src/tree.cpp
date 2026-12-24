@@ -230,7 +230,8 @@ namespace {
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
-        ch.lane[cur].checked = end;
+        // only the ticks that survived the replay may be carried forward
+        ch.lane[cur].checked = std::min(got, end);
         // 2-player dual: the other player needs a route too before playing
         if (ch.split && !ch.lane[1 - cur].commit) {
             cur = 1 - cur;
@@ -637,9 +638,11 @@ class $modify(TreePlayLayer, PlayLayer) {
         for (int side = 0; side < 2; side++) {
             auto const& done = chunks.back().lane[side];
             auto& l = next.lane[side];
-            l.carryLen = done.checked - commit;
+            // a frame runs several ticks, so we can be past commit: count from
+            // where the player really is, or clicks shift and get pressed twice
+            l.carryLen = done.checked - tickNo;
             for (int f : done.plan)
-                if (f >= commit && f < done.checked) l.carry.push_back(f - commit);
+                if (f >= tickNo && f < done.checked) l.carry.push_back(f - tickNo);
         }
         chunks.push_back(std::move(next));
         phase = SEARCH;
