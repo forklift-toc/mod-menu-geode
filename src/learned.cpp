@@ -39,9 +39,14 @@ namespace {
     }
 }
 
+namespace recorder {
+    bool tainted(); // defined in recorder.cpp
+}
+
 namespace learned {
     void keep(PlayLayer* pl) {
-        if (!pl || recorder::busy()) return; // noclip passes prove nothing
+        if (!pl || recorder::busy() || recorder::tainted()) return; // noclip passes prove nothing
+        if (pl->m_startPosObject) return; // StartPos times don't match a full run
         load(pl);
         if (lastTime(macro::run) <= lastTime(best)) return;
         best = macro::run;
@@ -52,8 +57,9 @@ namespace learned {
     }
 
     bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out) {
-        load(pl);
         out.clear();
+        if (!pl || pl->m_startPosObject) return false;
+        load(pl);
         if (lastTime(best) <= start) return false;
         bool want = false;
         for (auto const& c : best)
