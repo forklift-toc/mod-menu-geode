@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -33,7 +32,7 @@ std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
 
 namespace {
-    constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
+    constexpr int CHUNK = 720;       // searched ahead, in 1/240 s (3 s)
     constexpr int COMMIT = 180;      // played before the next search (0.75 s)
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
@@ -55,7 +54,7 @@ namespace {
         std::vector<int> plan;
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
-        bool replayOnly = true;      // saved states drift from a full replay
+        bool replayOnly = false;     // set once saved states prove wrong here
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
@@ -296,6 +295,7 @@ namespace {
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.best = c.stale = c.jumps = 0;
+            c.replayOnly = true; // finer retry: exact full replays, no saved states
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
@@ -421,8 +421,7 @@ namespace {
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
         avoid(pl, c, got, stopped);
 
-        if (got < end && !stopped) return drawFrom(0, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
-        drawFrom(0, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
+        if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
         if (stopped) return found(pl, flips, std::clamp(got - 120 * k, 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
@@ -473,7 +472,8 @@ namespace {
             c.todo.push_back(std::move(c.shelf.back()));
             c.shelf.pop_back();
         }
-        if (!c.orbs.empty() && c.sims < MAX_SIMS) return tryOrb(pl, c);
+        // take turns: orb presses must not starve the normal search
+        if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
@@ -504,7 +504,6 @@ namespace {
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         int const slot = predictSaved() ? depth : resume;
-        int const drawAt = std::max(0, from - predictResumeTick());
         c.sims++;
         c.stale++;
         total++;
@@ -531,8 +530,7 @@ namespace {
             if (useless) n.next = 2;
         }
 
-        if (got < end && !stopped) return drawFrom(drawAt, ccc4f(1.f, 0.2f, 0.2f, 0.35f), 0.3f);
-        drawFrom(drawAt, ccc4f(0.2f, 1.f, 0.3f, 0.35f), 0.3f);
+        if (got < end && !stopped) return;
         // unknown ahead: walk up to it for real and look again
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
@@ -540,8 +538,8 @@ namespace {
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
-        // flying: 1 s of safety is enough to move on
-        if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
+        // flying: 2 s of safety is enough to move on
+        if (flies && end >= 480 * k) return found(pl, flips, COMMIT * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         float const cell = flies && c.dec > k ? 4.f : 0.5f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
@@ -742,7 +740,7 @@ class $modify(TreeScheduler, CCScheduler) {
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(12))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(8))
                 advance(pl);
             // don't grind forever during a rescue: give the live bot another go
             if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
