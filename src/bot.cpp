@@ -1,3 +1,4 @@
+
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -869,6 +870,20 @@ namespace bot {
     }
     int side() { return g_side; }
     int tickScale() { return stepsPer240(); }
+    void resume(PlayLayer* pl) {
+        s = State();
+        s.lane[0].held = jumpinput::holding(pl->m_player1);
+        s.off = REPLAN * stepsPer240(); // search right away
+        s.on = true;
+        q.active = false;
+        g_side = 0;
+        for (auto& c : clicksMade) c.clear();
+        fails.clear(); // recorded before the rescue, they no longer line up
+        stuck = same = 0;
+        spot = 0.0;
+        lastSave = 0.f;
+        mine.clear();
+    }
     bool framePerfect(double time, bool player2) {
         for (double t : framePerfects[player2 ? 1 : 0]) {
             if (std::abs(t - time) < tickSec() * 0.6) return true;
@@ -876,7 +891,7 @@ namespace bot {
         return false;
     }
     bool isOn() { return s.on || brute::isOn(); }
-    char const* text() { return s.on || brute::isOn() ? "Live Bot: ON" : "Live Bot: OFF"; }
+    char const* text() { return s.on || brute::isOn() || tree::rescuing() ? "Live Bot: ON" : "Live Bot: OFF"; }
     char const* boostText() {
         return Mod::get()->getSavedValue<bool>("bot-boost", false) ? "Deep Search: ON" : "Deep Search: OFF";
     }
@@ -890,6 +905,8 @@ namespace bot {
     void toggleSpread() { Mod::get()->setSavedValue<bool>("bot-spread", !spreadOn()); }
 
     void toggle() {
+        // tapping Live Bot during a rescue switches everything off
+        if (tree::rescuing()) return tree::toggle();
         if (tree::isOn()) tree::toggle();
         // noclip is on while recording, so no bot may start then
         if (!isOn() && recorder::busy()) {
@@ -986,6 +1003,13 @@ class $modify(BotPlayLayer, PlayLayer) {
             spot = 0.0; // count progress afresh from the older checkpoint
             same = 0;
             lastSave = 0.f;
+        }
+        // 3 deaths without progress: let tree search get through this spot
+        if (stuck >= 3 && !bot::split(this)) {
+            s.on = false;
+            q.active = false;
+            jumpinput::setHold(this, false);
+            tree::rescue(this, m_gameState.m_levelTime);
         }
     }
 
