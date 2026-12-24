@@ -476,11 +476,11 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         case 2926: p->flipGravity(!p->m_isUpsideDown, true); break;
         case 99: p->togglePlayerScale(false, true); break;
         case 101: p->togglePlayerScale(true, true); break;
-        case 200: p->updateTimeMod(0.7f, true); break;
-        case 201: p->updateTimeMod(0.9f, true); break;
-        case 202: p->updateTimeMod(1.1f, true); break;
-        case 203: p->updateTimeMod(1.3f, true); break;
-        case 1334: p->updateTimeMod(1.6f, true); break;
+        case 200: p->m_playerSpeed = 0.7f; break;
+        case 201: p->m_playerSpeed = 0.9f; break;
+        case 202: p->m_playerSpeed = 1.1f; break;
+        case 203: p->m_playerSpeed = 1.3f; break;
+        case 1334: p->m_playerSpeed = 1.6f; break;
         case 45: case 46: break; // mirror: no effect on physics
         // classic teleport: move to the height of the linked exit
         case 747:
@@ -651,7 +651,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // speed portals hit by the hidden player must not change the real game speed
     void updateTimeMod(float speed, bool players, bool noEffects) {
         if (g_simulating) {
-            if (g_fakePlayer) g_fakePlayer->updateTimeMod(speed, true);
+            if (g_fakePlayer) g_fakePlayer->m_playerSpeed = speed;
             return;
         }
         GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
@@ -933,8 +933,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isOnGround = src->m_isOnGround;
         fake->m_yVelocity = src->m_yVelocity;
         fake->m_vehicleSize = src->m_vehicleSize;
-        // sets every speed-dependent value, not just the label
-        fake->updateTimeMod(src->m_playerSpeed, true);
+        fake->m_playerSpeed = src->m_playerSpeed;
         fake->m_gravityMod = src->m_gravityMod;
         fake->m_isDashing = src->m_isDashing;
         fake->m_dashX = src->m_dashX;
@@ -1383,11 +1382,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
             }
             auto body = fake->getObjectRect();
+            bool gone = false; // player 2 reached the exit portal
             for (auto portal : m_fields->duals) {
                 if ((portal->getPositionX() - startX) * dir <= 0.f || !body.intersectsRect(portal->getObjectRect())) continue;
                 bool const entry = portal->m_objectID == 286;
                 if (twinOn) {
-                    if (!entry) { g_stopWhy = "dual portal"; g_fakeStop = true; }
+                    // exit: player 2 is removed, player 1 carries on alone
+                    if (!entry) twinOn = false;
+                } else if (!entry && m_gameState.m_isDualMode && !bot::split(this)) {
+                    if (src == m_player2) gone = true;
                 } else if (entry && !m_gameState.m_isDualMode && !bot::split(this)) {
                     // make player 2: same place, gravity and y velocity mirrored
                     SimRun main;
@@ -1414,6 +1417,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     g_fakeStop = true;
                 }
             }
+            if (gone && !g_fakeDead) break; // nothing left to check for player 2
             if (path && i % 6 == 0) path->push_back(fake->getPosition());
             // moving objects: check where they are now and where they will be, going by how
             // fast they have been moving (the game only collides with them where they are now)
@@ -1768,4 +1772,4 @@ std::string driftTest(PlayLayer* pl) {
 void refreshTrajectory(PlayLayer* pl) {
     static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
 }
- 
+  
