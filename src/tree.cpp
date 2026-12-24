@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -217,6 +216,12 @@ namespace {
         simulating = false;
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
+            if (logging()) { // same clicks again: a different number means state leaks
+                simulating = true;
+                int const again = predictPlan(pl, end, flips);
+                simulating = false;
+                note(fmt::format("REPLAY again: {}/{}", again, end));
+            }
             auto& l = chunks.back().lane[cur];
             int const k = bot::tickScale();
             if (!l.playedPart && got >= 180 * k) { // the start is fine: go that far
@@ -561,6 +566,7 @@ namespace tree {
         if (bot::isOn()) bot::toggle();
 
         makeDrawing(pl);
+        note("BUILD replay-2");
 
         cur = 0;
         chunks = {newChunk(pl, false, false)};
