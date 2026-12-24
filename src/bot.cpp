@@ -209,7 +209,7 @@ namespace {
                     continue;
                 }
                 if (obj->m_objectType == GameObjectType::Decoration) continue;
-                if (dx > -100.f && dx < 600.f) close.push_back(obj);
+                if (dx > -100.f && dx < 1200.f) close.push_back(obj);
             }
         }
         moving.clear();
@@ -836,6 +836,7 @@ namespace {
 
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
+    void lookForMovers(PlayLayer* pl) { findMovers(pl); }
     bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
     CCPoint shift(Mover const& m, float, int ticks) {
         CCPoint then;
