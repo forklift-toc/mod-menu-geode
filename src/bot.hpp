@@ -35,6 +35,8 @@ namespace bot {
     bool isMover(GameObject* obj);
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
+    // did the search find only one safe tick for the press made at this level time?
+    bool framePerfect(double time, bool player2);
     char const* text();
     char const* boostText();
     void toggleBoost();
