@@ -2,6 +2,7 @@
 // Saved per level and used by both the live bot and Tree Search.
 #include "bot.hpp"
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -15,12 +16,19 @@ std::vector<float> const& predictYs();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
 
+namespace recorder {
+    bool tainted(); // defined in recorder.cpp
+}
+
 namespace {
     struct Lesson { float x, y, vy; int flipped, killer, count; std::string mode; };
     constexpr size_t MAX_LESSONS = 500; // oldest are dropped first
 
     std::vector<Lesson> list;
     std::string key;
+    size_t stamp = 0; // fingerprint of the level the lessons belong to
+    std::vector<std::pair<float, float>> testing; // spots the real player is going through
+    int forgotten = 0;
     int fresh = 0, repeated = 0, avoided = 0; // this visit, for the recon log
 
     std::filesystem::path file() {
@@ -39,7 +47,13 @@ namespace {
         if (now == key) return;
         key = now;
         list.clear();
+        testing.clear();
+        stamp = std::hash<std::string>{}(std::string(pl->m_level->m_levelString));
         std::istringstream in(utils::file::readString(file().string()).unwrapOr(""));
+        std::string tag;
+        size_t saved = 0;
+        // the level was edited since: its old lessons no longer apply
+        if (!(in >> tag >> saved) || tag != "level" || saved != stamp) return;
         Lesson l;
         while (in >> l.x >> l.y >> l.vy >> l.flipped >> l.killer >> l.count >> l.mode) list.push_back(l);
     }
@@ -49,7 +63,7 @@ namespace {
     }
 
     void save() {
-        std::string out;
+        std::string out = fmt::format("level {}\n", stamp);
         for (auto const& l : list) out += line(l);
         (void)utils::file::createDirectoryAll(file().parent_path().string());
         (void)utils::file::writeString(file().string(), out);
@@ -62,6 +76,7 @@ namespace lessons {
         // a moving killer won't be in the same place next time
         if (killer && (killer == pl->m_anticheatSpike || bot::isMover(killer))) return;
         load(pl);
+        testing.clear(); // died: nothing on the way here was proven safe
         float const x = p->getPositionX(), y = p->getPositionY();
         float const vy = static_cast<float>(p->m_yVelocity);
         int const flipped = p->m_isUpsideDown ? 1 : 0;
@@ -107,18 +122,55 @@ namespace lessons {
     }
 }
 
+// The real player is the test: getting through a lesson's spot and living on
+// for two more blocks counts against it, until it is forgotten
+class $modify(LessonPlayer, PlayerObject) {
+    void update(float dt) {
+        PlayerObject::update(dt);
+        auto pl = PlayLayer::get();
+        if (!pl || pl->m_player1 != this || dt <= 0.f || m_isDead || recorder::busy() || recorder::tainted()) return;
+        load(pl);
+        float const x = getPositionX(), y = getPositionY(), vy = static_cast<float>(m_yVelocity);
+        int const flipped = m_isUpsideDown ? 1 : 0;
+        for (auto const& l : list) {
+            if (l.flipped != flipped || std::abs(l.x - x) >= 6.f || std::abs(l.y - y) >= 6.f || std::abs(l.vy - vy) >= 1.5f) continue;
+            std::pair<float, float> const spot{l.x, l.y};
+            if (std::find(testing.begin(), testing.end(), spot) == testing.end()) testing.push_back(spot);
+        }
+        float const dir = m_isGoingLeft ? -1.f : 1.f;
+        bool changed = false;
+        std::erase_if(testing, [&](std::pair<float, float> const& spot) {
+            if ((x - spot.first) * dir < 60.f) return false;
+            for (auto it = list.begin(); it != list.end(); ++it) {
+                if (it->x != spot.first || it->y != spot.second) continue;
+                if (--it->count <= 0) { list.erase(it); forgotten++; }
+                changed = true;
+                break;
+            }
+            return true;
+        });
+        if (changed) save();
+    }
+};
+
 class $modify(LessonLayer, PlayLayer) {
+    void resetLevel() {
+        testing.clear();
+        PlayLayer::resetLevel();
+    }
+
     void onQuit() {
-        if (Mod::get()->getSettingValue<bool>("drift-logger") && (fresh || repeated || avoided)) {
+        if (Mod::get()->getSettingValue<bool>("drift-logger") && (fresh || repeated || avoided || forgotten)) {
             std::string out = fmt::format(
-                "=== LESSONS level {} | {} saved | new {} | repeated {} | paths avoided {} ===\n"
-                "x y yvel flipped killer times mode\n", key, list.size(), fresh, repeated, avoided);
+                "=== LESSONS level {} | {} saved | new {} | repeated {} | paths avoided {} | forgotten {} ===\n"
+                "x y yvel flipped killer times mode\n", key, list.size(), fresh, repeated, avoided, forgotten);
             for (auto const& l : list) out += line(l);
             copyOnQuit(out);
         }
-        fresh = repeated = avoided = 0;
+        fresh = repeated = avoided = forgotten = 0;
         key.clear(); // read the file again next time
         list.clear();
+        testing.clear();
         PlayLayer::onQuit();
     }
 };
