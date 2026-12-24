@@ -34,7 +34,7 @@ namespace {
     constexpr int MAX_LINES = 1500;
     constexpr int STALL = 600;       // tries without getting farther before jumping back
 
-    using Key = std::tuple<int, long, long, long, long, int, bool>;
+    using Key = std::tuple<int, long, long, long, long, int, bool, long>;
     struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; };
     struct Lane { // one player's search. Lane 1 is only used in 2-player dual
         std::vector<Node> todo;
@@ -391,7 +391,9 @@ namespace {
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         float const cell = flies && c.dec > k ? 4.f : 0.5f;
         Key key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : 2.f)),
-                std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down};
+                std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down,
+                // same tick and height but a different x is a different speed alignment
+                predictXs().empty() ? 0L : std::lround(predictXs().back() * 4.f)};
         if (c.seen.insert(key).second) {
             if (end > c.best) {
                 c.best = end;
