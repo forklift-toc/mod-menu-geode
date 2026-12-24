@@ -1298,7 +1298,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // saws close enough to matter for this run
         std::vector<GameObject*> saws;
         for (auto o : m_fields->rounds)
-            if (std::abs(o->getPositionX() - startX) < 1500.f) saws.push_back(o);
+            if (std::abs(o->getPositionX() - startX) < 3000.f) saws.push_back(o);
         int i = g_startedAt;
         SimRun twin;
         bool twinOn = false, twinHeld = false;
