@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -357,6 +358,7 @@ namespace macro {
         int down;
         while (in >> t >> down) playing.push_back({t, (down & 1) != 0, (down & 2) != 0});
         if (bot::isOn()) bot::toggle();
+        if (tree::isOn()) tree::toggle();
         recording = false;
         pl->resetLevelFromStart();
         next = 0;
@@ -1242,6 +1244,14 @@ protected:
         auto drift = this->makeBtn("Drift Test", menu_selector(ModMenuWindow::onDriftTest), 0.6f);
         m_buttonMenu->addChildAtPosition(drift, Anchor::Center, {cx + 130.f, 72.f});
         m_tabs[t].nodes.push_back(drift);
+        auto search = this->makeBtn(tree::text(), menu_selector(ModMenuWindow::onTree), 0.6f);
+        m_buttonMenu->addChildAtPosition(search, Anchor::Center, {cx + 130.f, 48.f});
+        m_tabs[t].nodes.push_back(search);
+    }
+
+    void onTree(CCObject* sender) {
+        tree::toggle();
+        relabel(sender, tree::text());
     }
 
     void onDriftTest(CCObject*) {
@@ -2953,7 +2963,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void updateTrajectory() {
         // no preview while the bot runs: they share the hidden player
-        if (!g_trajOn || bot::isOn() || !this->trajReady() || m_player1->m_isDead) {
+        if (!g_trajOn || bot::isOn() || tree::isOn() || !this->trajReady() || m_player1->m_isDead) {
             if (!m_fields->linesClear) {
                 this->clearLines();
                 m_fields->linesClear = true;
