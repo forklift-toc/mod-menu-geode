@@ -24,6 +24,7 @@ std::vector<int> const& predictRings();
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictSaved();
+int predictClick();
 char const* predictWhy();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
@@ -49,7 +50,7 @@ namespace {
         std::vector<int> plan;
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
-        bool replayOnly = false;     // saved states proved wrong here
+        bool replayOnly = true;      // saved states drift from a full replay
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedBest = false, playedPart = false; // each tried once
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
@@ -307,6 +308,8 @@ namespace {
     }
 
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
+        // a fresh press and a used up one look alike until the next orb: keep both
+        flags |= predictClick() << 8;
         return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : 2.f)),
             std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down,
             // same tick and height but a different x is a different speed alignment
