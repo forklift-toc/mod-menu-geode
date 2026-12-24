@@ -1,3 +1,4 @@
+
 #include "shared.hpp"
 
 // ---------------------------------------------------------------
@@ -67,6 +68,7 @@ protected:
         this->buildHitboxTab();
         this->buildPathTab();
         this->buildMacroTab();
+        this->buildBasicsTab();
         this->selectTab(std::clamp(Mod::get()->getSavedValue<int>("last-tab", 0), 0, static_cast<int>(m_tabs.size()) - 1));
         return true;
     }
@@ -111,7 +113,7 @@ protected:
         auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ModMenuWindow::onTab));
         btn->setTag(i);
         m_buttonMenu->addChildAtPosition(
-            btn, Anchor::Center, {-W / 2 + 8.f + TAB_W / 2, 70.f - i * 34.f}
+            btn, Anchor::Center, {-W / 2 + 8.f + TAB_W / 2, 74.f - i * 29.f}
         );
         m_tabs.push_back({name, {}, spr});
         return i;
@@ -651,6 +653,30 @@ protected:
         m_confirmDelete = !m_confirmDelete;
         if (m_confirmDelete) return macro::say("Tap Delete again to delete " + macro::name);
         macro::remove();
+    }
+
+    // ---------- the "Basics" tab (hooks are in basics.cpp) ----------
+    static constexpr char const* BASIC_KEYS[] = {"no-mirror", "no-hide", "show-triggers"};
+    static constexpr char const* BASIC_NAMES[] = {"No Mirror", "No Hide Trigger", "Show Triggers"};
+
+    static std::string basicText(int i) {
+        return fmt::format("{}: {}", BASIC_NAMES[i], hbGet(BASIC_KEYS[i]) ? "ON" : "OFF");
+    }
+
+    void buildBasicsTab() {
+        int t = this->addTab("Basics");
+        for (int i = 0; i < 3; i++) {
+            auto btn = this->makeBtn(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic), 0.6f);
+            btn->setTag(i);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {51.f, 50.f - i * 40.f});
+            m_tabs[t].nodes.push_back(btn);
+        }
+    }
+
+    void onBasic(CCObject* sender) {
+        int const i = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<bool>(BASIC_KEYS[i], !hbGet(BASIC_KEYS[i]));
+        relabel(sender, basicText(i).c_str());
     }
 
     // ---------- the "Pathfinder" tab ----------
