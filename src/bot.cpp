@@ -299,7 +299,7 @@ namespace {
     // Best first, and it can stop after any path and carry on next frame.
     // best-first queue and result cache
     // ---- memory of real deaths ------------------------------------
-    struct Click { double t; bool down; }; // t = level time
+    struct Click { double t; bool down; bool respawn = false; }; // t = level time
     struct Fail { std::vector<Click> clicks; double t; int side; };
     double planStart = 0.0; // level time of tick 0 of the current plan
     double tickSec() { return stepDt / 60.0; }
@@ -311,19 +311,23 @@ namespace {
     // planned flips, without copying either
     bool repeats(std::vector<int> const& flips, int limit, bool held, Fail const& f) {
         size_t n = 0;
+        // the automatic release on respawn isn't a click: ignore it on both sides
+        auto skip = [&] { while (n < f.clicks.size() && f.clicks[n].respawn) n++; };
         auto matches = [&](double t, bool down) {
             if (t >= f.t) return true;
+            skip();
             if (n >= f.clicks.size() || down != f.clicks[n].down || std::abs(t - f.clicks[n].t) > tickSec() * 0.6) return false;
             n++;
             return true;
         };
         for (auto const& c : clicksMade[g_side])
-            if (!matches(c.t, c.down)) return false;
+            if (!c.respawn && !matches(c.t, c.down)) return false;
         bool down = held;
         for (int t : flips) {
             down = !down;
             if (t >= 0 && t < limit && !matches(planStart + t * tickSec(), down)) return false;
         }
+        skip();
         return n == f.clicks.size();
     }
 
@@ -1074,7 +1078,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         double const now = m_gameState.m_levelTime - tickSec() * 0.5;
         for (auto& c : clicksMade) {
             while (!c.empty() && c.back().t >= now) c.pop_back();
-            if (!c.empty() && c.back().down) c.push_back({now - tickSec(), false}); // the respawn lets go
+            if (!c.empty() && c.back().down) c.push_back({now - tickSec(), false, true}); // the respawn lets go
         }
         for (auto& f : framePerfects) std::erase_if(f, [now](double t) { return t >= now; });
         q.active = false;
