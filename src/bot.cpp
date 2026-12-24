@@ -345,6 +345,7 @@ namespace {
         GameObject* skipped = nullptr;
         int missTick = 0;
         int quietDeath = 0; // where doing nothing dies
+        std::vector<char> quietLive; // ticks where a press could do something
         double spent = 0.0, budget = 500.0;
         std::deque<std::vector<int>> orbs; // clicks on orbs a plan passed through
         std::set<std::vector<int>> orbSeen;
@@ -356,14 +357,15 @@ namespace {
     void queueOrbs(std::vector<int> const& flips) {
         for (int ring : predictRings()) {
             // every tick across the orb (only every other one until we get stuck)
-            for (int late = -3; late <= 24; late += stuck >= 2 ? 1 : 2) {
+            int const k = stepsPer240();
+            for (int late = -3 * k; late <= 24 * k; late += (stuck >= 2 ? 1 : 2) * k) {
                 int const t = ring + late;
                 if (t < 0 || q.orbSeen.size() >= (stuck >= 2 ? 1600u : 600u)) continue;
                 std::vector<int> f;
                 for (int x : flips) if (x < t - 1) f.push_back(x);
                 if (cur().held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
                 f.push_back(t);
-                f.push_back(t + 4);
+                f.push_back(t + 4 * k);
                 if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
             }
         }
@@ -582,7 +584,13 @@ namespace {
             return false;
         }
         auto const flips = q.list[q.at++];
+        // a press in open air does nothing: same as not clicking, which already died
+        if (q.phase == SINGLE && !cur().held &&
+            !useful(q.quietLive, flips[0] - 1, q.hold == 0 ? 4 * stepsPer240() : 0, horizon())) {
+            return takeWindow();
+        }
         Eval e = eval(pl, flips, horizon());
+        if (q.phase == QUIET && q.at == 1) q.quietLive = predictLive();
         // cube in mid-air that dies before landing or touching an orb: no click
         // can change that, so don't burn thousands of simulations on it
         if (q.phase == QUIET && q.at == 1 && !e.stopped && e.got < horizon() && !subject(pl)->m_isOnGround) {
@@ -859,6 +867,7 @@ namespace bot {
         clearSwarm(PlayLayer::get());
     }
     int side() { return g_side; }
+    int tickScale() { return stepsPer240(); }
     bool framePerfect(double time, bool player2) {
         for (double t : framePerfects[player2 ? 1 : 0]) {
             if (std::abs(t - time) < tickSec() * 0.6) return true;
