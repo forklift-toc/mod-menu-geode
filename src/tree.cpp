@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -45,6 +46,7 @@ namespace {
     std::vector<int> plan;
     std::vector<CCPoint> points;
     Ref<CCDrawNode> treeDraw;
+    Ref<CCLabelBMFont> treeLabel;
     int tickNo = 0, commit = 0, lines = 0, total = 0;
     size_t pos = 0;
     bool held = false, simulating = false;
@@ -173,7 +175,13 @@ namespace {
         // unknown ahead: walk up to it for real and look again
         if (stopped) return found(pl, flips, std::clamp(got, 1, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
-        Key key{end, std::lround(y * 2.f), std::lround(vy * 2.f),
+        int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
+        bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
+        // flying: 1 s of safety is enough to move on
+        if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
+        // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
+        float const cell = flies && c.dec > k ? 4.f : 0.5f;
+        Key key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : 2.f)),
                 std::lround(predictOther().x * 2.f), flags, down};
         if (c.seen.insert(key).second) c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
     }
@@ -197,6 +205,12 @@ namespace tree {
         treeDraw = CCDrawNode::create();
         pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
+        if (treeLabel) treeLabel->removeFromParent();
+        treeLabel = CCLabelBMFont::create("", "chatFont.fnt");
+        treeLabel->setScale(0.6f);
+        auto const win = CCDirector::get()->getWinSize();
+        treeLabel->setPosition({win.width / 2, win.height - 60.f});
+        pl->addChild(treeLabel, 1000);
 
         chunks = {Chunk{}};
         chunks.back().todo = {root(false)};
@@ -269,6 +283,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         phase = OFF;
         chunks.clear();
         treeDraw = nullptr;
+        treeLabel = nullptr;
         PlayLayer::onQuit();
     }
 };
@@ -289,6 +304,11 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(12))
                 advance(pl);
+        }
+        // show progress, so a long search doesn't look like a freeze
+        if (pl && treeLabel) {
+            treeLabel->setVisible(phase == SEARCH);
+            if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries", total).c_str());
         }
         CCScheduler::update(dt);
     }
