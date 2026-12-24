@@ -19,6 +19,7 @@ static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
+static std::vector<RingObject*> g_touching; // orbs the hidden player overlapped on the last tick
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
@@ -534,6 +535,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
             g_onRing = true;
+            if (object) g_touching.push_back(object);
             // remember where orbs are, clicked or not
             if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
             // orbs touched on the same tick share one click
@@ -736,6 +738,7 @@ struct SimRun {
     std::set<GameObject*> used;
     int ringClickTick = -1, srcMode = 0;
     char const* why = "";
+    std::vector<RingObject*> touching;
     float corrFloor = 0.f, corrHeight = 0.f;
     void save() {
         player = g_fakePlayer; src = g_src;
@@ -743,6 +746,7 @@ struct SimRun {
         used = g_used;
         ringClickTick = g_ringClickTick; srcMode = g_srcMode;
         why = g_stopWhy;
+        touching = g_touching;
         corrFloor = g_corrFloor; corrHeight = g_corrHeight;
     }
     void load() const {
@@ -751,6 +755,7 @@ struct SimRun {
         g_used = used;
         g_ringClickTick = ringClickTick; g_srcMode = srcMode;
         g_stopWhy = why;
+        g_touching = touching;
         g_corrFloor = corrFloor; g_corrHeight = corrHeight;
     }
 };
@@ -961,6 +966,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->setVisible(false);
         if (fake->m_touchingRings) fake->m_touchingRings->removeAllObjects();
         fake->m_touchedRings.clear();
+        // orbs the source is already inside: a press fires them at once
+        g_touching.clear();
+        if (src->m_touchingRings)
+            for (auto ring : CCArrayExt<RingObject*>(src->m_touchingRings)) g_touching.push_back(ring);
         // set the input state directly, so click counters see nothing
         fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
         // if already holding, keep the real buffer state (no free new click)
@@ -1290,10 +1299,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             bool pressed = false;
             bool const wasGround = fake->m_isOnGround, wasFlipped = fake->m_isUpsideDown;
+            g_simTick = i;
+            auto const inside = std::move(g_touching);
+            g_touching.clear();
             while (pos < flips.size() && flips[pos] <= i) {
                 held = !held;
                 pressed = held;
-                if (held) fake->pushButton(PlayerButton::Jump);
+                if (held) {
+                    fake->pushButton(PlayerButton::Jump);
+                    // like the game: an orb we are already in fires before the player moves
+                    g_fakeHold = true;
+                    for (auto ring : inside) this->playerTouchedRing(fake, ring);
+                }
                 else fake->releaseButton(PlayerButton::Jump);
                 pos++;
             }
