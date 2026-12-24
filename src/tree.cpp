@@ -35,7 +35,6 @@ namespace {
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
-    constexpr int GIVE_UP = 600;     // tries stuck early before going back a chunk
     constexpr int STALL = 600;       // tries without getting farther before jumping back
     constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
 
@@ -280,11 +279,11 @@ namespace {
     }
 
     // nothing left in this chunk
-    void exhausted(PlayLayer* pl, bool trapped) {
+    void exhausted(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
-        if (c.dec > k && !trapped) { // try again with finer timing, down to 1/240 s
+        if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.best = c.stale = c.jumps = 0;
@@ -453,8 +452,9 @@ namespace {
             c.tried = true;
             std::vector<int> known;
             bool const h = jumpinput::holding(cur ? pl->m_player2 : pl->m_player1);
-            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, 0.25 / k / 60.0, ahead, known)) {
-                found(pl, known, ahead, ahead);
+            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, 0.25 / k / 60.0, chunk, known)) {
+                // check a full chunk, play only half: never commit up to the edge of what was checked
+                found(pl, known, ahead, chunk);
                 return;
             }
         }
@@ -470,9 +470,7 @@ namespace {
             c.shelf.pop_back();
         }
         if (!c.orbs.empty() && c.sims < MAX_SIMS) return tryOrb(pl, c);
-        // can't even get through the part it would play: the mistake is earlier
-        bool const trapped = chunks.size() > 1 && c.sims >= GIVE_UP && c.best < ahead;
-        if (trapped || c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl, trapped);
+        if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
