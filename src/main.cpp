@@ -1072,7 +1072,10 @@ protected:
         m_macroName->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
         m_macroName->setMaxCharCount(20);
         m_macroName->setString(macro::name);
-        m_macroName->setCallback([](std::string const& s) { if (!s.empty()) macro::name = s; });
+        m_macroName->setCallback([this](std::string const& s) {
+            m_confirmDelete = false; // a different name needs its own confirmation
+            if (!s.empty()) macro::name = s;
+        });
         m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 32.f});
         m_tabs[t].nodes.push_back(m_macroName);
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
@@ -1579,11 +1582,11 @@ public:
 static FloatingIcon* s_icon = nullptr;
 
 // defaults to ON if the setting doesn't exist, so the icon always shows
-static bool iconWanted() {
+// The setting only hides it in the editor: it is the only way to open the menu
+static bool iconWanted(CCNode* scene) {
     auto mod = Mod::get();
-    return mod->hasSetting("show-group-button")
-        ? mod->getSettingValue<bool>("show-group-button")
-        : true;
+    if (!mod->hasSetting("show-group-button") || mod->getSettingValue<bool>("show-group-button")) return true;
+    return !scene || !scene->getChildByType<LevelEditorLayer>(0);
 }
 
 static void attachIcon(CCScene* scene) {
@@ -1601,12 +1604,12 @@ static void ensureIcon(CCScene* scene) {
         s_icon->setID("floating-icon"_spr);
 
         if (Mod::get()->hasSetting("show-group-button")) {
-            listenForSettingChanges<bool>("show-group-button", [](bool on) {
-                if (s_icon) s_icon->setVisible(on);
+            listenForSettingChanges<bool>("show-group-button", [](bool) {
+                if (s_icon) s_icon->setVisible(iconWanted(s_icon->getParent()));
             });
         }
     }
-    s_icon->setVisible(iconWanted());
+    s_icon->setVisible(iconWanted(scene));
     attachIcon(scene);
 }
 
@@ -3405,3 +3408,4 @@ class $modify(SpeedScheduler, CCScheduler) {
         CCScheduler::update(dt * pitch);
     }
 };
+ 
