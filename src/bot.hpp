@@ -92,6 +92,14 @@ namespace jumpinput {
     }
 }
 
+// Tree search: branches over the whole level
+namespace tree {
+    bool isOn();
+    void toggle(); // needs practice mode to switch on
+    char const* text();
+    std::vector<cocos2d::CCPoint>* trace();
+}
+
 // Trial and error: plays the real game in practice mode, no simulation
 namespace brute {
     bool isOn();
