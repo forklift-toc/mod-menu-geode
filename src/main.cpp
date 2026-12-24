@@ -3536,4 +3536,3 @@ class $modify(SpeedScheduler, CCScheduler) {
         CCScheduler::update(dt * pitch);
     }
 };
- 
