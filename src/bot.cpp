@@ -1146,6 +1146,7 @@ class $modify(BotPlayLayer, PlayLayer) {
             q.active = false;
             forgetMovers();
             jumpinput::setHold(this, false);
+            if (bot::split(this)) jumpinput::setSide(this, 1, false);
         }
         if (s.on && !q.active) findMovers(this);
         // check much more often when something nearby is moving
