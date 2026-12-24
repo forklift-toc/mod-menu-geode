@@ -452,7 +452,8 @@ namespace {
         branches.clear();
         planStart = pl->m_gameState.m_levelTime;
         q.active = true;
-        q.budget = (deepOn() ? 4000.0 : 1200.0) * (1 + std::min(stuck, 6) / 2);
+        // one short hitch at most: play the best found and learn from dying
+        q.budget = deepOn() ? 50.0 : 20.0;
         clearSwarm(pl);
         // no new input first, then letting go, then the rest of the old plan
         q.list.push_back({});
@@ -1046,24 +1047,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.off < s.lane[side].life) lessons::add(this, player, obj); // the sim said this was safe
         if (died > spot + 0.1) { spot = died; same = 0; stuck = 0; }
         else stuck++;
-        // stuck: the mistake is probably before the last checkpoint
-        // back up even if the newest checkpoint isn't one the bot placed
-        auto points = m_checkpointArray;
-        if (++same >= 3 && points && points->count() > 0) {
-            if (!mine.empty() && points->lastObject() == static_cast<cocos2d::CCObject*>(mine.back())) mine.pop_back();
-            this->removeCheckpoint(false);
-            spot = 0.0; // count progress afresh from the older checkpoint
-            same = 0;
-            lastSave = 0.f;
-        }
-        // 3 deaths without progress: let tree search get through this spot
-        if (stuck >= 3) {
-            s.on = false;
-            q.active = false;
-            jumpinput::setHold(this, false);
-            if (bot::split(this)) jumpinput::setSide(this, 1, false);
-            tree::rescue(this, m_gameState.m_levelTime);
-        }
+        // no rescue: just respawn and try again, avoiding recorded deaths
     }
 
     void resetLevel() {
@@ -1205,15 +1189,11 @@ class $modify(BotHold, GJBaseGameLayer) {
 // a checkpoint can be placed within a few ticks of the end of a segment.
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
-        // spread on: the level waits while the search runs a bit each frame,
-        // so the screen and menu stay responsive
+        // finish the check within this frame, then let the level run.
+        // (a 2-player dual runs one short search per player)
         auto pl = PlayLayer::get();
-        if (s.on && q.active && pl && !pl->m_isPaused) {
-            // 12 ms of search per frame (was 6)
-            // spread off: bigger slices, so it finishes sooner but never hangs
-            step(pl, spreadOn() ? 12.0 : 100.0);
-            CCScheduler::update(dt); // menus and animations (BotHold skips the level)
-            return;
+        if (s.on && pl && !pl->m_isPaused) {
+            while (q.active) step(pl, q.budget);
         }
         int n = updatesPerFrame();
         if (n <= 1) {
