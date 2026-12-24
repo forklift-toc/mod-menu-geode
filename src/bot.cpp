@@ -159,6 +159,8 @@ namespace {
     PlayLayer* indexed = nullptr;
     unsigned int indexedCount = 0;
 
+    bool worldTrigger(int id); // defined below
+
     void indexObjects(PlayLayer* pl) {
         if (indexed == pl && indexedCount == pl->m_objects->count()) return;
         indexed = pl;
