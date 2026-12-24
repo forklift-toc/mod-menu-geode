@@ -109,7 +109,12 @@ class $modify(MacroLevel, PlayLayer) {
         macro::next = 0;
         while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
     }
+    void levelComplete() {
+        learned::keep(this);
+        PlayLayer::levelComplete();
+    }
     void onQuit() {
+        if (m_player1 && !m_player1->m_isDead) learned::keep(this);
         if (macro::recording) macro::save();
         macro::recording = macro::replaying = false;
         macro::run.clear();
