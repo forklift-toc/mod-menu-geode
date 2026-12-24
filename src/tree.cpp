@@ -331,7 +331,8 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
-            int const target = c.best - 90 * k * ++c.jumps;
+            // never back past halfway: in short stretches this emptied the whole tree
+            int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
             while (c.todo.size() > 1 && c.todo.back().tick > target) drop(c);
         }
         auto& n = c.todo.back();
