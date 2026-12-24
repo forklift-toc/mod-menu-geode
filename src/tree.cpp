@@ -54,6 +54,9 @@ namespace {
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedBest = false, playedPart = false; // each tried once
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
+        int checked = 0;             // how far the chosen route was simulated
+        std::vector<int> carry;      // rest of the last route, checked but not played
+        int carryLen = 0;
         std::set<std::vector<int>> orbSeen;
     };
     // a branch dropped before it was fully searched must be allowed back
@@ -226,6 +229,7 @@ namespace {
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
+        ch.lane[cur].checked = end;
         // 2-player dual: the other player needs a route too before playing
         if (ch.split && !ch.lane[1 - cur].commit) {
             cur = 1 - cur;
@@ -275,10 +279,12 @@ namespace {
         auto& prev = chunks.back();
         cur = 0;
         for (auto& l : prev.lane) {
+            int const played = l.commit;
             l.commit = 0;
             l.orbs.clear();
             if (l.todo.empty()) continue;
-            int const target = l.todo.back().tick - 90 * k * ++l.jumps;
+            // changes after the played part would lead to this same dead end
+            int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
             while (l.todo.size() > 1 && l.todo.back().tick > target) drop(l);
             l.stale = 0;
         }
@@ -390,6 +396,12 @@ namespace {
         if (!c.dec) {
             c.dec = 12 * k;
             note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
+        }
+        if (c.carryLen >= 24 * k) { // what the last search already checked
+            int const len = c.carryLen;
+            c.carryLen = 0;
+            auto const rest = c.carry;
+            return found(pl, rest, std::min(ahead, len), len);
         }
         if (!c.tried) { // the remembered route first
             c.tried = true;
@@ -616,6 +628,13 @@ class $modify(TreePlayLayer, PlayLayer) {
         cur = 0;
         auto next = newChunk(this, held[0], held[1]);
         next.cp = markCheckpoint();
+        for (int side = 0; side < 2; side++) {
+            auto const& done = chunks.back().lane[side];
+            auto& l = next.lane[side];
+            l.carryLen = done.checked - commit;
+            for (int f : done.plan)
+                if (f >= commit && f < done.checked) l.carry.push_back(f - commit);
+        }
         chunks.push_back(std::move(next));
         phase = SEARCH;
     }
