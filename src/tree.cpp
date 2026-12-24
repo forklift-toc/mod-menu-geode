@@ -35,7 +35,7 @@ namespace {
     constexpr int STALL = 600;       // tries without getting farther before jumping back
 
     using Key = std::tuple<int, long, long, long, long, int, bool>;
-    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; };
+    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; };
     struct Lane { // one player's search. Lane 1 is only used in 2-player dual
         std::vector<Node> todo;
         std::set<Key> seen;          // twin branches are only searched once
@@ -50,6 +50,11 @@ namespace {
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedBest = false, playedPart = false; // each tried once
     };
+    // a branch dropped before it was fully searched must be allowed back
+    void drop(Lane& l) {
+        l.seen.erase(l.todo.back().key);
+        l.todo.pop_back();
+    }
     struct Chunk {
         Lane lane[2];
         Ref<CheckpointObject> cp;
@@ -174,11 +179,11 @@ namespace {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
             auto& l = chunks.back().lane[cur];
             int const k = bot::tickScale();
-            if (!l.playedPart && got >= 120 * k) { // the start is fine: go that far
+            if (!l.playedPart && got >= 180 * k) { // the start is fine: go that far
                 l.playedPart = true;
                 l.replayOnly = true;
                 forget(chunks.back());
-                upTo = std::min(upTo, got - 60 * k);
+                upTo = std::min(upTo, got - 120 * k);
             } else {
             l.replayOnly = true;
             while (l.todo.size() > 1 && l.todo.back().tick >= got) l.todo.pop_back();
@@ -251,7 +256,7 @@ namespace {
             l.commit = 0;
             if (l.todo.empty()) continue;
             int const target = l.todo.back().tick - 90 * k * ++l.jumps;
-            while (l.todo.size() > 1 && l.todo.back().tick > target) l.todo.pop_back();
+            while (l.todo.size() > 1 && l.todo.back().tick > target) drop(l);
             l.stale = 0;
         }
         forget(prev);
@@ -307,7 +312,7 @@ namespace {
         if (c.stale >= STALL) {
             c.stale = 0;
             int const target = c.best - 90 * k * ++c.jumps;
-            while (c.todo.size() > 1 && c.todo.back().tick > target) c.todo.pop_back();
+            while (c.todo.size() > 1 && c.todo.back().tick > target) drop(c);
         }
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
@@ -372,7 +377,7 @@ namespace {
                 c.bestFlips = flips;
                 c.stale = c.jumps = 0;
             }
-            c.todo.push_back(Node{std::move(flips), end, down, 0, slot});
+            c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key});
         }
     }
 }
@@ -423,6 +428,11 @@ class $modify(TreePlayer, PlayerObject) {
                 note(fmt::format("MISMATCH tick {} sim x {:.1f} y {:.1f} | real {}", tickNo, simX[i], simY[i], where(pl)));
             }
             auto& ch = chunks.back();
+            // the button can be lost after a respawn: match what the sim assumed
+            if (tickNo == 0) {
+                if (jumpinput::holding(pl->m_player1) != held[0]) setHold(pl, 0, held[0]);
+                if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
+            }
             for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
                 auto const& plan = ch.lane[side].plan;
                 while (pos[side] < plan.size() && plan[pos[side]] <= tickNo) {
@@ -446,8 +456,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         auto& ch = chunks.back();
         cur = ch.split && player == m_player2 ? 1 : 0;
         ch.lane[cur].commit = 0; // the other player's route is kept
-        auto& todo = ch.lane[cur].todo;
-        while (todo.size() > 1 && todo.back().tick >= tickNo) todo.pop_back();
+        auto& lane = ch.lane[cur];
+        while (lane.todo.size() > 1 && lane.todo.back().tick >= tickNo) drop(lane);
         forget(chunks.back());
         trim(this);
     }
