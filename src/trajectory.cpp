@@ -480,11 +480,11 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         case 2926: p->flipGravity(!p->m_isUpsideDown, true); break;
         case 99: p->togglePlayerScale(false, true); break;
         case 101: p->togglePlayerScale(true, true); break;
-        case 200: p->m_playerSpeed = 0.7f; break;
-        case 201: p->m_playerSpeed = 0.9f; break;
-        case 202: p->m_playerSpeed = 1.1f; break;
-        case 203: p->m_playerSpeed = 1.3f; break;
-        case 1334: p->m_playerSpeed = 1.6f; break;
+        case 200: p->updateTimeMod(0.7f, true); break;
+        case 201: p->updateTimeMod(0.9f, true); break;
+        case 202: p->updateTimeMod(1.1f, true); break;
+        case 203: p->updateTimeMod(1.3f, true); break;
+        case 1334: p->updateTimeMod(1.6f, true); break;
         case 45: case 46: break; // mirror: no effect on physics
         // classic teleport: move to the height of the linked exit
         case 747:
@@ -655,7 +655,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // speed portals hit by the hidden player must not change the real game speed
     void updateTimeMod(float speed, bool players, bool noEffects) {
         if (g_simulating) {
-            if (g_fakePlayer) g_fakePlayer->m_playerSpeed = speed;
+            if (g_fakePlayer) g_fakePlayer->updateTimeMod(speed, true);
             return;
         }
         GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
@@ -937,7 +937,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isOnGround = src->m_isOnGround;
         fake->m_yVelocity = src->m_yVelocity;
         fake->m_vehicleSize = src->m_vehicleSize;
-        fake->m_playerSpeed = src->m_playerSpeed;
+        // sets every speed-dependent value, not just the label
+        fake->updateTimeMod(src->m_playerSpeed, true);
         fake->m_gravityMod = src->m_gravityMod;
         fake->m_isDashing = src->m_isDashing;
         fake->m_dashX = src->m_dashX;
