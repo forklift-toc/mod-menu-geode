@@ -92,6 +92,9 @@ namespace {
     bool helping = false;            // rescuing the live bot
     double goal = 0.0;               // level time to reach before handing back
     Phase phase = OFF;
+    // respawn at a new checkpoint before searching it. A respawned player is not
+    // quite the live one, and every retry starts from the respawned one
+    bool reload = false;
     std::vector<Chunk> chunks;
     std::vector<CCPoint> points;
     Ref<CCDrawNode> treeDraw;
@@ -178,6 +181,7 @@ namespace {
     void stop(PlayLayer* pl, char const* why) {
         phase = OFF;
         helping = false;
+        reload = false;
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) {
             setHold(pl, 0, false);
@@ -669,6 +673,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         next.cp = markCheckpoint();
         chunks.push_back(std::move(next));
         phase = SEARCH;
+        reload = true; // done by the scheduler, outside this update
     }
 
     void levelComplete() {
@@ -678,6 +683,7 @@ class $modify(TreePlayLayer, PlayLayer) {
 
     void onQuit() {
         phase = OFF;
+        reload = false;
         helping = false;
         saveLog();
         chunks.clear();
@@ -698,6 +704,11 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        if (reload && phase == SEARCH && pl && !pl->m_isPaused) {
+            reload = false;
+            phase = DEAD;
+            pl->resetLevel(); // switches back to SEARCH
+        }
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
