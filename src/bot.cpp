@@ -419,6 +419,11 @@ namespace {
         if (miss >= 0 && miss < e.got) e.got = miss;
         int const known = knownDeath(flips, predictXs(), cur().held);
         if (known >= 0 && known < e.got) { e.got = known; e.stopped = false; }
+        // ignored when stuck, so a wrong lesson can't block the only route
+        if (stuck < 2) {
+            int const learnt = lessons::hit(pl);
+            if (learnt >= 0 && learnt < e.got) { e.got = learnt; e.stopped = false; }
+        }
         if (branches.size() < MAX_BRANCHES)
             branches.push_back({flips, e.got, e.y, e.vy, predictWhy(), q.phase == TREE});
         q.sims++;
@@ -1038,6 +1043,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (fails.size() >= 300) fails.erase(fails.begin());
         int const side = bot::split(this) && player == m_player2 ? 1 : 0;
         fails.push_back({clicksMade[side], died, side});
+        if (s.off < s.lane[side].life) lessons::add(this, player, obj); // the sim said this was safe
         if (died > spot + 0.1) { spot = died; same = 0; stuck = 0; }
         else stuck++;
         // stuck: the mistake is probably before the last checkpoint
