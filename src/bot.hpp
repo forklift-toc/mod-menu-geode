@@ -33,6 +33,7 @@ namespace bot {
     bool known(Mover const& m, int ticks); // is its position that far ahead trustworthy?
     std::vector<Mover> const& movers();               // moving objects near the player
     bool isMover(GameObject* obj);
+    void lookForMovers(PlayLayer* pl); // for callers other than the live bot
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
     // did the search find only one safe tick for the press made at this level time?
