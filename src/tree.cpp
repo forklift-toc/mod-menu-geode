@@ -102,7 +102,6 @@ namespace {
     bool helping = false;            // rescuing the live bot
     double goal = 0.0;               // level time to reach before handing back
     Phase phase = OFF;
-    bool reload = false; // respawn first: search from the state retries start from
     std::vector<Chunk> chunks;
     std::vector<CCPoint> points;
     Ref<CCDrawNode> treeDraw;
@@ -189,7 +188,6 @@ namespace {
     void stop(PlayLayer* pl, char const* why) {
         phase = OFF;
         helping = false;
-        reload = false;
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) {
             setHold(pl, 0, false);
@@ -314,6 +312,13 @@ namespace {
         for (auto& l : prev.lane) {
             int const played = l.commit;
             l.commit = 0;
+            // playing these clicks led into the dead end: never commit them again
+            if (played > 0) {
+                Fail trap{{}, played + margin()};
+                for (int f : l.plan)
+                    if (f < played) trap.flips.push_back(f);
+                l.fails.push_back(std::move(trap));
+            }
             l.orbs.clear();
             if (l.todo.empty()) continue;
             // changes after the played part would lead to this same dead end
@@ -694,7 +699,6 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         chunks.push_back(std::move(next));
         phase = SEARCH;
-        reload = true; // done by the scheduler, outside this update
     }
 
     void levelComplete() {
@@ -705,7 +709,6 @@ class $modify(TreePlayLayer, PlayLayer) {
     void onQuit() {
         phase = OFF;
         helping = false;
-        reload = false;
         saveLog();
         chunks.clear();
         treeDraw = nullptr;
@@ -725,11 +728,6 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (reload && phase == SEARCH && pl && !pl->m_isPaused) {
-            reload = false;
-            phase = DEAD;
-            pl->resetLevel(); // switches back to SEARCH
-        }
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
