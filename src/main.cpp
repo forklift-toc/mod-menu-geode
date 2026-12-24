@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -1220,38 +1219,43 @@ protected:
         static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text);
     }
 
+    CCMenuItemSpriteExtra* m_botBtn = nullptr;
+    CCMenuItemSpriteExtra* m_treeBtn = nullptr;
+
+    // turning one bot on turns the other off, so update both labels
+    void refreshBots() {
+        relabel(m_botBtn, bot::text());
+        relabel(m_treeBtn, tree::text());
+    }
+
     void buildPathTab() {
         int t = this->addTab("Pathfinder");
-        float cx = 51.f;
-        auto add = [&](char const* text, SEL_MenuHandler cb, float y) {
-            auto btn = this->makeBtn(text, cb, 0.6f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, y});
+        float cx = 51.f, left = cx - 75.f, right = cx + 75.f;
+        auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
+            auto btn = this->makeBtn(text, cb, 0.5f);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
             m_tabs[t].nodes.push_back(btn);
+            return btn;
         };
-        add(trackText(), menu_selector(ModMenuWindow::onTracker), 72.f);
-        add(bot::text(), menu_selector(ModMenuWindow::onBot), 48.f);
+        m_botBtn = add(bot::text(), menu_selector(ModMenuWindow::onBot), left, 72.f);
+        m_treeBtn = add(tree::text(), menu_selector(ModMenuWindow::onTree), right, 72.f);
         auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, 22.f, label, bot::speed(),
+        m_speedIn = this->numberRow(t, 42.f, label, bot::speed(),
             menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
                 bot::setSpeed(v);
             });
-        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), -4.f);
-        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), -28.f);
-        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), -52.f);
-        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), -76.f);
-
-        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), -100.f);
-        auto drift = this->makeBtn("Drift Test", menu_selector(ModMenuWindow::onDriftTest), 0.6f);
-        m_buttonMenu->addChildAtPosition(drift, Anchor::Center, {cx + 130.f, 72.f});
-        m_tabs[t].nodes.push_back(drift);
-        auto search = this->makeBtn(tree::text(), menu_selector(ModMenuWindow::onTree), 0.6f);
-        m_buttonMenu->addChildAtPosition(search, Anchor::Center, {cx + 130.f, 48.f});
-        m_tabs[t].nodes.push_back(search);
+        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), left, 12.f);
+        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), right, 12.f);
+        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), left, -16.f);
+        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), right, -16.f);
+        add(trackText(), menu_selector(ModMenuWindow::onTracker), left, -44.f);
+        add("Drift Test", menu_selector(ModMenuWindow::onDriftTest), right, -44.f);
+        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), cx, -72.f);
     }
 
-    void onTree(CCObject* sender) {
+    void onTree(CCObject*) {
         tree::toggle();
-        relabel(sender, tree::text());
+        this->refreshBots();
     }
 
     void onDriftTest(CCObject*) {
@@ -1281,9 +1285,9 @@ protected:
         relabel(sender, trackText());
     }
 
-    void onBot(CCObject* sender) {
+    void onBot(CCObject*) {
         bot::toggle();
-        relabel(sender, bot::text());
+        this->refreshBots();
     }
 
     void onSpeed(CCObject* sender) {
@@ -3479,3 +3483,4 @@ class $modify(SpeedScheduler, CCScheduler) {
         CCScheduler::update(dt * pitch);
     }
 };
+ 
