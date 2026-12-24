@@ -27,8 +27,8 @@ std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 
 namespace {
-    constexpr int CHUNK = 960;       // searched ahead, in 1/240 s (4 s)
-    constexpr int COMMIT = 480;      // played before the next search (2 s)
+    constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
+    constexpr int COMMIT = 180;      // played before the next search (0.75 s)
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
     constexpr int MAX_SIMS = 20000;  // per chunk and step size
     constexpr int MAX_LINES = 1500;
@@ -250,7 +250,7 @@ namespace {
         for (auto& l : prev.lane) {
             l.commit = 0;
             if (l.todo.empty()) continue;
-            int const target = l.todo.back().tick - 240 * k * ++l.jumps;
+            int const target = l.todo.back().tick - 90 * k * ++l.jumps;
             while (l.todo.size() > 1 && l.todo.back().tick > target) l.todo.pop_back();
             l.stale = 0;
         }
@@ -296,7 +296,7 @@ namespace {
             }
         }
         // long search: stop waiting for a full route and play half of the best one
-        if (!c.playedBest && c.sims >= 300 && c.best >= 240 * k) {
+        if (!c.playedBest && c.sims >= 80 && c.best >= 120 * k) {
             c.playedBest = true;
             auto const route = c.bestFlips;
             return found(pl, route, c.best / 2, c.best);
@@ -306,7 +306,7 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
-            int const target = c.best - 240 * k * ++c.jumps;
+            int const target = c.best - 90 * k * ++c.jumps;
             while (c.todo.size() > 1 && c.todo.back().tick > target) c.todo.pop_back();
         }
         auto& n = c.todo.back();
