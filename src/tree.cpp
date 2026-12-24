@@ -54,7 +54,7 @@ namespace {
         bool tried = false;          // remembered route already tried
         bool replayOnly = true;      // saved states drift from a full replay
         std::vector<int> bestFlips;  // clicks of the farthest branch
-        bool playedBest = false, playedPart = false; // each tried once
+        bool playedPart = false;     // tried once
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
@@ -457,12 +457,6 @@ namespace {
                 found(pl, known, ahead, chunk);
                 return;
             }
-        }
-        // long search: stop waiting for a full route and play half of the best one
-        if (!c.playedBest && c.sims >= 80 && c.best >= 120 * k) {
-            c.playedBest = true;
-            auto const route = c.bestFlips;
-            return found(pl, route, c.best / 2, c.best);
         }
         // everything newer is used up: go back to what a jump set aside
         if (c.todo.empty() && !c.shelf.empty()) {
