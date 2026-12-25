@@ -203,6 +203,19 @@ namespace {
         while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
     }
 
+    // special blocks, pads and gravity portals next to a problem, for the log
+    void noteNearby(PlayLayer* pl, PlayerObject* p) {
+        if (!logging() || !pl->m_objects) return;
+        static std::set<int> const ids = {1755, 1813, 1829, 1859, 2866, 35, 67, 140, 1332, 3005, 10, 11, 2926};
+        int shown = 0;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!ids.count(o->m_objectID) || std::abs(o->getPositionX() - p->getPositionX()) > 60.f
+                || std::abs(o->getPositionY() - p->getPositionY()) > 60.f) continue;
+            note(fmt::format("  near {} at x {:.1f} y {:.1f}", o->m_objectID, o->getPositionX(), o->getPositionY()));
+            if (++shown >= 12) break;
+        }
+    }
+
     std::string where(PlayLayer* pl) {
         auto p = pl->m_player1;
         char const* mode = p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
@@ -612,8 +625,10 @@ namespace {
     void tryOrb(PlayLayer* pl, Lane& c) {
         int const k = bot::tickScale();
         int const chunk = horizon(), ahead = COMMIT * k;
-        auto flips = std::move(c.orbs.front());
-        c.orbs.pop_front();
+        // whole level: newest first, those are at the frontier
+        auto flips = std::move(whole ? c.orbs.back() : c.orbs.front());
+        if (whole) c.orbs.pop_back();
+        else c.orbs.pop_front();
         // a plan that ends holding has no release after its press
         bool const holds = c.startHeld != (flips.size() % 2 == 1);
         int const press = flips[flips.size() - (holds ? 1 : 2)];
@@ -720,6 +735,19 @@ namespace {
         if (c.todo.empty() && !c.shelf.empty()) {
             c.todo.push_back(std::move(c.shelf.back()));
             c.shelf.pop_back();
+        }
+        // whole level: a press that ends behind the deepest branch can't add anything,
+        // but simulating it that far costs thousands of ticks. Drop it unsimulated
+        // (and forget it, so it can be queued again after a jump back)
+        if (whole && !c.todo.empty()) {
+            int const deepest = c.todo.back().tick;
+            while (!c.orbs.empty()) {
+                auto const& f = c.orbs.back();
+                int const press = f[f.size() - (c.startHeld != (f.size() % 2 == 1) ? 1 : 2)];
+                if (std::max(press + 48 * k, f.back() + 24 * k) > deepest) break;
+                c.orbSeen.erase(f);
+                c.orbs.pop_back();
+            }
         }
         // take turns: orb presses must not starve the normal search
         if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
@@ -907,6 +935,7 @@ class $modify(TreePlayer, PlayerObject) {
                             for (auto ring : CCArrayExt<RingObject*>(m_touchingRings))
                                 note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
                                     ring->getPositionX(), ring->getPositionY(), +ring->m_isMultiActivate, +bot::isMover(ring)));
+                        noteNearby(pl, this);
                         for (auto const& line : recent) note(line);
                         after = 8;
                     }
@@ -956,6 +985,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
+        noteNearby(this, player);
         // the killer is reported far from where we died: it follows the player
         if (obj) {
             auto const box = obj->getObjectRect();
