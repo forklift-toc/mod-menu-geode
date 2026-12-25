@@ -70,6 +70,7 @@ namespace {
         bool tried = false;          // remembered route already tried
         bool replayOnly = false;     // set once saved states prove wrong here
         int rejects = 0;             // routes the full replay refused
+        int coarse = 0, refinedAt = 0; // step to return to, once past a tight spot
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
         int farPlayed = 0;           // length of the last far branch handed to the game
@@ -146,8 +147,9 @@ namespace {
     double reached = 0.0, reachedAt = 0.0;    // farthest level time searched, and when
     long long simTicks = 0;                   // ticks really simulated, for the log
     int orbTries = 0;
+    int rescues = 0;                          // stuck routes played since the last progress
     void progress(double time) {
-        if (time > reached + 0.1) { reached = time; reachedAt = searchSec; }
+        if (time > reached + 0.1) { reached = time; reachedAt = searchSec; rescues = 0; }
     }
     std::chrono::steady_clock::time_point sliceStart;
     bool slicing = false;
@@ -546,6 +548,7 @@ namespace {
         lines = total = 0;
         searchSec = 0.0;
         reached = reachedAt = 0.0;
+        rescues = 0;
         simTicks = 0;
         orbTries = 0;
         relearn = false;
@@ -758,6 +761,16 @@ namespace {
             c.stale = 0;
             if (playFarthest(pl, c)) return;
             c.dry++;
+            // a whole level tree never runs out, so the finer step in exhausted()
+            // never comes: halve it here when stalls repeat (tight ship gaps)
+            if (whole && c.dry >= 2 && c.dec > 2 * k) {
+                if (!c.coarse) c.coarse = c.dec;
+                c.dec = std::max(2 * k, c.dec / 2);
+                c.refinedAt = c.best;
+                c.dry = 0;
+                c.seen.clear();
+                note(fmt::format("FINER step {} at tick {}", c.dec, c.best));
+            }
             // never back past halfway: in short stretches this emptied the whole tree
             int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
             while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
@@ -846,6 +859,11 @@ namespace {
         float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 1.f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.5f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
         if (c.seen.insert(key).second) {
+            // past the tight spot: back to the fast step
+            if (c.coarse && end > c.refinedAt + CHUNK * k) {
+                c.dec = c.coarse;
+                c.coarse = 0;
+            }
             if (end > c.best) {
                 c.best = end;
                 c.bestFlips = flips;
@@ -1180,8 +1198,15 @@ class $modify(TreeScheduler, CCScheduler) {
             // don't grind forever during a rescue: give the live bot another go
             if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
             // an impossible part: stop instead of backtracking for minutes
-            else if (!helping && phase == SEARCH && searchSec - reachedAt > GIVE_UP)
-                stop(pl, "Tree: stuck, search stopped");
+            else if (!helping && phase == SEARCH && searchSec - reachedAt > GIVE_UP) {
+                // play what was found first: from a later checkpoint the tight
+                // part is a small search. Stop only if there is nothing new to play
+                auto& c = chunks.back().lane[cur];
+                int const before = c.farPlayed;
+                bool const played = rescues < 6 && playFarthest(pl, c);
+                if (!played && c.farPlayed == before) stop(pl, "Tree: stuck, search stopped");
+                else { rescues++; reachedAt = searchSec; }
+            }
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
