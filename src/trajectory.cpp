@@ -1,8 +1,12 @@
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
 static int g_killer = 0; // object id that ended the last prediction (0 = unknown)
 int predictKiller() { return g_killer; }
+static std::set<GameObject*> g_slow; // gravity portals seen to flip a step late
+static std::set<GameObject*> g_late; // of those, touched and waiting
+static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
@@ -11,6 +15,12 @@ static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
+void predictForgetPortals() { g_slow.clear(); g_flips.clear(); }
+bool predictLate(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) return g_slow.insert(obj).second;
+    return false;
+}
 bool predictSaved() { return g_saved; }
 // could the hidden player still fire an orb with the press it is holding?
 int predictClick() {
@@ -653,7 +663,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 if (id == 10 || id == 11 || id == 2926)
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
-                if (touches(box, obj) && g_used.insert(obj).second) usePortal(player, obj);
+                if (touches(box, obj) && !g_used.count(obj)) {
+                    if (g_slow.count(obj) && g_late.insert(obj).second) continue;
+                    g_used.insert(obj);
+                    if (g_predicting && (id == 10 || id == 11 || id == 2926)) g_flips.push_back({g_simTick, obj});
+                    usePortal(player, obj);
+                }
                 continue;
             }
             // D block: the wave may slide here instead of dying
@@ -755,7 +770,7 @@ static bool touches(CCRect const& r, GameObject* obj) {
 struct SimRun {
     PlayerObject *player = nullptr, *src = nullptr;
     bool dead = false, stop = false, hold = false;
-    std::set<GameObject*> used;
+    std::set<GameObject*> used, late;
     int ringClickTick = -1, srcMode = 0;
     char const* why = "";
     std::vector<RingObject*> touching;
@@ -763,7 +778,7 @@ struct SimRun {
     void save() {
         player = g_fakePlayer; src = g_src;
         dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
-        used = g_used;
+        used = g_used; late = g_late;
         ringClickTick = g_ringClickTick; srcMode = g_srcMode;
         why = g_stopWhy;
         touching = g_touching;
@@ -772,7 +787,7 @@ struct SimRun {
     void load() const {
         g_fakePlayer = player; g_src = src;
         g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
-        g_used = used;
+        g_used = used; g_late = late;
         g_ringClickTick = ringClickTick; g_srcMode = srcMode;
         g_stopWhy = why;
         g_touching = touching;
@@ -924,6 +939,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_killer = 0;
         g_fakeHold = hold;
         g_used.clear();
+        g_late.clear();
         g_ringClickTick = -1;
         g_stopWhy = "";
         g_corrHeight = 0.f;
@@ -1276,6 +1292,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_vys.clear();
         g_states.clear();
         g_live.clear();
+        g_flips.clear();
         if (from && from->tick > 0) { // keep tick numbers lined up after resuming
             g_live.assign(from->tick, 0);
             g_live.back() = from->live;
@@ -1461,7 +1478,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 CCPoint move = bot::shift(m, fake->getPositionX(), i + 1);
                 // at rest: the game's own collision handles it, with its real shape and
                 // D block sliding. The box check below knows neither
-                if (std::abs(m.vel.x) < 1.f && std::abs(m.vel.y) < 1.f &&
+                bool const hidden = type != GameObjectType::Slope && bot::isMover(m.obj);
+                if (!hidden && std::abs(m.vel.x) < 1.f && std::abs(m.vel.y) < 1.f &&
                     std::abs(move.x) < 1.f && std::abs(move.y) < 1.f) continue;
                 if ((hazard || solid) && !bot::known(m, i + 1) &&
                     std::abs(m.obj->getPositionX() - fake->getPositionX()) < 90.f) {
