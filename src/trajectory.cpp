@@ -1,4 +1,3 @@
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -492,7 +491,7 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
             if (auto out = static_cast<TeleportPortalObject*>(portal)->m_orangePortal) {
                 p->setPosition({p->getPositionX(), out->getPositionY()});
                 p->m_position.y = out->getPositionY();
-                p->m_isOnGround = false;
+                // the game keeps the ground flag through a teleport
             } else { g_stopWhy = "teleport"; g_fakeStop = true; }
             break;
         case 749: break; // exit portal: does nothing by itself
