@@ -315,6 +315,8 @@ namespace {
         int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
         got = std::min(got, end);
+        // safe well past the part we'll play: good enough
+        if (got < end && !stopped && got >= upTo + 120 * bot::tickScale()) end = got;
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
             auto& l = chunks.back().lane[cur];
@@ -945,7 +947,8 @@ class $modify(TreePlayer, PlayerObject) {
                 int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
                 // wrong height or gravity: the rest of this route was checked from
                 // a state that never happens
-                if (std::abs(y - simY[i]) > 2.f || ((state ^ simState[i]) & 2)) drifted = true;
+                if (std::abs(y - simY[i]) > 2.f || ((state ^ simState[i]) & 2)
+                    || (m_isShip && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.5f)) drifted = true;
                 if (logging() && (!mismatched || after > 0)) {
                     float const vy = static_cast<float>(m_yVelocity);
                     recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
