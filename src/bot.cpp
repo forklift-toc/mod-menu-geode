@@ -944,6 +944,7 @@ namespace bot {
     }
     int side() { return tree::isOn() ? tree::side() : g_side; }
     int tickScale() { return stepsPer240(); }
+    double stepSeconds() { return tickSec(); }
     void resume(PlayLayer* pl) {
         s = State();
         s.lane[0].held = jumpinput::holding(pl->m_player1);
