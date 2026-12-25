@@ -1,3 +1,4 @@
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -1372,7 +1373,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 // any other trigger keep looking, or hazards behind it stay hidden
                 int const id = t->m_objectID;
                 if (id != 2066 && id != 1935 && id != 3022) continue;
-                if ((t->getPositionX() - startX) * dir > 0.f &&
+                if ((t->getPositionX() - startX) * dir > 3.f &&
                     (fake->getPositionX() - t->getPositionX()) * dir >= 0.f) {
                     g_stopWhy = "trigger";
                     g_fakeStop = true;
