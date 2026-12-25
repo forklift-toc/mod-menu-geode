@@ -415,7 +415,14 @@ namespace {
                 if (cur().held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
                 f.push_back(t);
                 // a dash lasts only while held: try keeping it first
-                if (predictDashAt(ring) && q.orbSeen.insert(f).second) q.orbs.push_back(f);
+                if (predictDashAt(ring)) {
+                    if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
+                    for (int len : {8, 16, 24, 32, 48, 64, 96}) {
+                        auto g = f;
+                        g.push_back(t + len * k);
+                        if (q.orbSeen.insert(g).second) q.orbs.push_back(std::move(g));
+                    }
+                }
                 f.push_back(t + 4 * k);
                 if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
             }
