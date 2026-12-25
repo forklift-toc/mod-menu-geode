@@ -117,9 +117,11 @@ namespace {
         l.todo.pop_back();
     }
     // where the player was when a chunk started
-    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; };
+    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; };
     bool same(Spot const& a, Spot const& b) {
-        return std::abs(a.x - b.x) < 3.f && std::abs(a.y - b.y) < 3.f && std::abs(a.vy - b.vy) < 0.6f
+        // wave and ship: a fraction of a unit or of speed decides the next gap
+        return std::abs(a.x - b.x) < 3.f && std::abs(a.y - b.y) < (a.flies ? 0.4f : 3.f)
+            && std::abs(a.vy - b.vy) < (a.flies ? 0.1f : 0.6f)
             && a.state == b.state && a.held == b.held;
     }
     struct Chunk {
@@ -877,7 +879,7 @@ namespace {
         if (!whole && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 1.f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.5f;
+        float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
         if (c.seen.insert(key).second) {
             // past the tight spot: back to the fast step
@@ -1045,7 +1047,9 @@ class $modify(TreePlayer, PlayerObject) {
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
                 int const now = static_cast<int>(i) + offset;
                 if (firstOff < 0) firstOff = now;
-                if (firstOff >= now - 2) { // the difference starts at that orb
+                // blame the orb only if the game carried on as if nothing fired
+                if (firstOff >= now - 2 && i >= 2
+                    && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 2]) < 1.f) {
                     if (int const why = predictOrbMissed(now - 2, this)) {
                         relearn = !realRun;
                         note(fmt::format("LEARNED {} at x {:.1f}",
@@ -1184,7 +1188,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         next.cp = markCheckpoint();
         next.start = {m_player1->getPositionX(), m_player1->getPositionY(),
             static_cast<float>(m_player1->m_yVelocity),
-            (m_player1->m_isOnGround ? 1 : 0) | (m_player1->m_isUpsideDown ? 2 : 0), held[0]};
+            (m_player1->m_isOnGround ? 1 : 0) | (m_player1->m_isUpsideDown ? 2 : 0), held[0],
+            m_player1->m_isShip || m_player1->m_isDart};
         for (int side = 0; side < 2; side++) {
             auto const& done = chunks.back().lane[side];
             auto& l = next.lane[side];
