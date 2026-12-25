@@ -619,9 +619,11 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
         if (g_nativeCall) { GJBaseGameLayer::bumpPlayer(player, object); return; }
         if (g_fakePlayer && player == g_fakePlayer) {
-            if (!object || !g_used.insert(object).second) return;
+            // proven not to fire in the real game
+            if (!object || (g_predicting && g_ghost.count(object)) || !g_used.insert(object).second) return;
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (!nativeBoost(this, player, object, false) && !applyBoost(player, object)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
+            else if (g_predicting) g_fired.push_back({g_simTick, object}); // checked like orbs
             return;
         }
         if (!player || !object) { GJBaseGameLayer::bumpPlayer(player, object); return; }
