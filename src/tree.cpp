@@ -185,6 +185,8 @@ namespace {
     bool whole = false;               // setting: search on to the end of the level before playing
     int offset = 0;                   // ticks of the replayed route already played
     int firstOff = -1;                // route tick where the real y velocity first differed
+    int lateAt = -1, lateTick = 0;    // a mode portal is slow: still measuring by how much
+    float lateVy = 0;
     bool realRun = false;             // playing without the sim's approval
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
@@ -960,6 +962,18 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                 }
             }
+            // count the steps until the game takes a slow mode portal, and learn them all at once
+            if (lateAt >= 0) {
+                float const vy = static_cast<float>(m_yVelocity);
+                if (tickNo <= lateAt || tickNo - lateAt > 30) lateAt = -1;
+                else if (std::abs(vy - lateVy) > 1.f) {
+                    for (int n = tickNo - lateAt - 1; n > 0; n--) predictLate(lateTick);
+                    note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
+                    lateAt = -1;
+                    relearn = !realRun;
+                }
+                else lateVy = vy;
+            }
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
                 && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
@@ -975,8 +989,12 @@ class $modify(TreePlayer, PlayerObject) {
             else if (i > 0 && i < simVy.size()
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
-                && predictLate(static_cast<int>(i) - 1 + offset))
+                && predictLate(static_cast<int>(i) - 1 + offset)) {
                 note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
+                lateAt = tickNo;
+                lateTick = static_cast<int>(i) - 1 + offset;
+                lateVy = static_cast<float>(m_yVelocity);
+            }
             // the sim fired an orb 2 ticks ago and the game didn't
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
                 int const now = static_cast<int>(i) + offset;
