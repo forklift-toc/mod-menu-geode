@@ -52,6 +52,7 @@ namespace {
         int dec = 0, sims = 0;       // ticks between splits (0 = not set yet)
         int best = 0, stale = 0;     // farthest tick reached, tries since then
         int jumps = 0;               // jumps back since the last progress
+        int dry = 0;                 // stalls in a row (backtracking doesn't count)
         std::vector<int> plan;
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
@@ -149,6 +150,7 @@ namespace {
     std::deque<std::string> recent;  // last ticks, sim against real
     std::map<std::string, int> fates; // why branches ended, since the last chunk event
     int farthest = 0;
+    float farX = 0.f, farY = 0.f; // where the farthest branch ended
 
     bool logging() { return Mod::get()->getSettingValue<bool>("drift-logger"); }
 
@@ -169,7 +171,7 @@ namespace {
 
 
     std::string fateText() {
-        std::string out = fmt::format("farthest {} |", farthest);
+        std::string out = fmt::format("farthest {} at x {:.1f} y {:.1f} |", farthest, farX, farY);
         for (auto const& [why, n] : fates) out += fmt::format(" {}={}", why, n);
         fates.clear();
         farthest = 0;
@@ -322,7 +324,7 @@ namespace {
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
-            c.best = c.stale = c.jumps = 0;
+            c.best = c.stale = c.jumps = c.dry = 0;
             c.replayOnly = true; // finer retry: exact full replays, no saved states
             c.seen.clear();
             c.orbs.clear();
@@ -379,7 +381,7 @@ namespace {
             // changes after the played part would lead to this same dead end
             int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
             while (l.todo.size() > 1 && l.todo.back().tick > target) shelve(l);
-            l.stale = 0;
+            l.stale = l.dry = 0;
         }
         forget(prev);
         phase = DEAD;
@@ -480,7 +482,7 @@ namespace {
 
         if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, pl->m_player1->m_isShip ? 0 : got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
@@ -489,7 +491,7 @@ namespace {
         if (end > c.best) {
             c.best = end;
             c.bestFlips = flips;
-            c.stale = c.jumps = 0;
+            c.stale = c.jumps = c.dry = 0;
         }
         c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
     }
@@ -538,10 +540,13 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
+            c.dry++;
             // never back past halfway: in short stretches this emptied the whole tree
             int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
             while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
         }
+        // finest step and still no farther after many jumps: the mistake is earlier
+        if (c.dec <= k && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
         bool const flip = n.next++ == 1;
@@ -575,7 +580,11 @@ namespace {
         avoid(pl, c, got, stopped);
 
         if (logging()) {
-            farthest = std::max(farthest, got);
+            if (got > farthest && !predictXs().empty()) {
+                farthest = got;
+                farX = predictXs().back();
+                farY = predictYs().back();
+            }
             char const* why = predictWhy();
             fates[got >= end && !stopped ? std::string("survived") : why[0] ? std::string(why)
                 : fmt::format("hit{}", predictKiller())]++;
@@ -594,7 +603,7 @@ namespace {
         // unknown ahead: walk up to it for real and look again
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, pl->m_player1->m_isShip ? 0 : got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
@@ -608,7 +617,7 @@ namespace {
             if (end > c.best) {
                 c.best = end;
                 c.bestFlips = flips;
-                c.stale = c.jumps = 0;
+                c.stale = c.jumps = c.dry = 0;
             }
             c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key});
         }
