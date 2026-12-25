@@ -28,6 +28,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
 void predictKillZone(float x, float y, bool floor);
@@ -67,6 +68,7 @@ namespace {
         int commit = 0;              // 0 = no route yet
         bool tried = false;          // remembered route already tried
         bool replayOnly = false;     // set once saved states prove wrong here
+        int rejects = 0;             // routes the full replay refused
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
         int farPlayed = 0;           // length of the last far branch handed to the game
@@ -282,11 +284,11 @@ namespace {
             int const k = bot::tickScale();
             if (!l.playedPart && got >= 180 * k) { // the start is fine: go that far
                 l.playedPart = true;
-                l.replayOnly = true;
+                l.replayOnly = !whole || ++l.rejects > 8;
                 forget(chunks.back());
                 upTo = std::min(upTo, got - 120 * k);
             } else {
-            l.replayOnly = true;
+            l.replayOnly = !whole || ++l.rejects > 8;
             while (l.todo.size() > 1 && l.todo.back().tick >= got) l.todo.pop_back();
             l.seen.clear();
             forget(chunks.back());
@@ -382,7 +384,9 @@ namespace {
         auto list = pl->m_checkpointArray;
         CCObject* mine = chunks.back().cp.data();
         if (!list || !mine || !list->containsObject(mine)) return;
-        while (list->lastObject() != mine) pl->removeCheckpoint(false);
+        int strays = 0;
+        while (list->lastObject() != mine) { pl->removeCheckpoint(false); strays++; }
+        if (strays) note(fmt::format("TRIMMED {} extra checkpoints after chunk {}", strays, chunks.size()));
     }
 
     // A branch that lasts 3/4 of the chunk is good enough to play the first half
@@ -881,6 +885,13 @@ class $modify(TreePlayer, PlayerObject) {
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
                 && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
+            // the game flipped gravity one tick before the sim did: that portal is early
+            else if (i + 1 < simState.size() && ((simState[i + 1] ^ simState[i]) & 2)
+                && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
+                && predictEarly(static_cast<int>(i) + offset)) {
+                relearn = !realRun;
+                note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
+            }
             // the sim changed speed at a mode portal and the game still has the old one
             else if (i > 0 && i < simVy.size()
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
@@ -952,6 +963,9 @@ class $modify(TreePlayLayer, PlayLayer) {
                 if (p) p->m_pendingCheckpoint = nullptr;
             }
         }
+        // the game loads the LAST checkpoint. Any made after ours (auto checkpoints
+        // during a long play) would start the search from the wrong place
+        if (phase != OFF && phase != ARM && !chunks.empty()) trim(this);
         PlayLayer::resetLevel();
         if (phase == OFF) return;
         if (phase == ARM || chunks.empty()) { phase = MARK; return; }
@@ -963,6 +977,11 @@ class $modify(TreePlayLayer, PlayLayer) {
                 m_checkpointArray ? m_checkpointArray->count() : 0, chunks.size()));
             return stop(this, "Tree: level restarted, search stopped");
         }
+        // shows if the game respawned us somewhere other than this chunk's start
+        auto const& at = chunks.back().start;
+        if (std::abs(m_player1->getPositionX() - at.x) > 3.f || std::abs(m_player1->getPositionY() - at.y) > 3.f)
+            note(fmt::format("RESPAWN off: x {:.1f} y {:.1f}, chunk {} starts x {:.1f} y {:.1f}",
+                m_player1->getPositionX(), m_player1->getPositionY(), chunks.size(), at.x, at.y));
         setHold(this, 0, chunks.back().lane[0].startHeld);
         setHold(this, 1, chunks.back().lane[1].startHeld);
         phase = SEARCH;
@@ -979,6 +998,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             held[1] = bot::split(this) && jumpinput::holding(m_player2);
             auto first = newChunk(this, held[0], held[1]);
             first.cp = markCheckpoint();
+            first.start.x = m_player1->getPositionX();
+            first.start.y = m_player1->getPositionY();
             chunks.push_back(std::move(first));
             phase = SEARCH;
             return;
