@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -264,8 +265,8 @@ namespace {
             return;
             }
         }
-        // the sim checked nothing: a wave can't walk into that blind
-        if (end <= 0 && pl->m_player1->m_isDart) return;
+        // the sim checked nothing: never walk into that blind
+        if (end <= 0) return;
         // these clicks already killed the real player: never play them again
         if (repeats(chunks.back().lane[cur].fails, flips, std::max(got, upTo)) >= 0) return;
         // died there before: find another way in
@@ -451,9 +452,16 @@ namespace {
                 f.push_back(t - k);
             }
             f.push_back(t);
-            // a dash lasts only while held: try keeping it first, the search
-            // picks when to let go
-            if (dash && l.orbSeen.insert(f).second) l.orbs.push_back(f);
+            // a dash lasts only while held: keep holding first, then let go
+            // after different lengths
+            if (dash) {
+                if (l.orbSeen.insert(f).second) l.orbs.push_back(f);
+                for (int len : {8, 16, 24, 32, 48, 64, 96}) {
+                    auto g = f;
+                    g.push_back(t + len * k);
+                    if (l.orbSeen.insert(g).second) l.orbs.push_back(std::move(g));
+                }
+            }
             f.push_back(t + 4 * k);
             if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
         };
@@ -485,9 +493,11 @@ namespace {
         int const chunk = CHUNK * k, ahead = COMMIT * k;
         auto flips = std::move(c.orbs.front());
         c.orbs.pop_front();
-        int const press = flips[flips.size() - 2];
+        // a plan that ends holding has no release after its press
+        bool const holds = c.startHeld != (flips.size() % 2 == 1);
+        int const press = flips[flips.size() - (holds ? 1 : 2)];
         int const deepest = c.todo.empty() ? 0 : c.todo.back().tick;
-        int const end = std::min(std::max(press + 48 * k, deepest), chunk);
+        int const end = std::min(std::max({press + 48 * k, flips.back() + 24 * k, deepest}), chunk);
 
         float y = 0.f, vy = 0.f;
         int flags = 0;
@@ -499,7 +509,9 @@ namespace {
         c.sims++;
         total++;
         int const miss = predictMissed();
-        if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+        // flying past a portal isn't a death: the finest pass allows it, or a portal
+        // on another path blocks the only route
+        if (miss >= 0 && miss < got && c.dec > k) { got = miss; stopped = false; }
         // the game already proved these clicks die, whatever the sim says
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
@@ -598,7 +610,9 @@ namespace {
         c.stale++;
         total++;
         int const miss = predictMissed();
-        if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+        // flying past a portal isn't a death: the finest pass allows it, or a portal
+        // on another path blocks the only route
+        if (miss >= 0 && miss < got && c.dec > k) { got = miss; stopped = false; }
         if (got < chunk) queueOrbs(c, flips);
         // the game already proved these clicks die, whatever the sim says
         int const dies = repeats(c.fails, flips, got);
