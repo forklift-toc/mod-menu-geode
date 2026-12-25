@@ -460,7 +460,7 @@ namespace {
 
         if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(got - 120 * k, 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
@@ -573,7 +573,7 @@ namespace {
         // unknown ahead: walk up to it for real and look again
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(got - 120 * k, 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
