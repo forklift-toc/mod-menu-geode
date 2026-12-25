@@ -1180,7 +1180,14 @@ class $modify(TreeScheduler, CCScheduler) {
                 l.carryLen = l.trustLen = 0;
                 l.commit = l.dec = l.sims = l.best = l.stale = l.jumps = l.dry = 0;
                 l.tried = true; // the remembered route was checked with the old guess
+                // records from the old guess must not block routes found now
+                l.farPlayed = l.coarse = l.refinedAt = l.rejects = 0;
+                l.bestFlips.clear();
+                l.playedPart = l.replayOnly = false;
             }
+            reached = ch.time;
+            reachedAt = searchSec;
+            rescues = 0;
             cur = 0;
             trim(pl);
             phase = DEAD;
