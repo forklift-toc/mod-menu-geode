@@ -1,11 +1,12 @@
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
 static int g_killer = 0; // object id that ended the last prediction (0 = unknown)
 int predictKiller() { return g_killer; }
-static std::set<GameObject*> g_slow; // gravity portals seen to flip a step late
-static std::set<GameObject*> g_late; // of those, touched and waiting
+static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
+static std::multiset<GameObject*> g_late; // one entry per step already waited
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
@@ -35,7 +36,12 @@ int predictOrbMissed(int tick, PlayerObject* real) {
 }
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
-        if (t == tick) return g_slow.insert(obj).second;
+        if (t == tick) {
+            int& wait = g_slow[obj];
+            if (wait >= 2) return false;
+            wait++;
+            return true;
+        }
     return false;
 }
 bool predictSaved() { return g_saved; }
@@ -398,6 +404,10 @@ static void keepInCorridor(PlayerObject* p) {
     float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
     // far outside in one tick means the limits are wrong: drop them
     if (y > high + 20.f || y < low - 20.f) { g_corrHeight = 0.f; return; }
+    bool const down = p->m_isUpsideDown;
+    bool const resting = p->m_isOnGround && (down ? y >= high - 0.01f && p->m_yVelocity > 0.0
+        : y <= low + 0.01f && p->m_yVelocity < 0.0);
+    if (resting) p->m_yVelocity = 0;
     if (y >= low && y <= high) return;
     bool bottom = y < low;
     float to = bottom ? low : high;
@@ -522,7 +532,14 @@ static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObjec
     if (!Mod::get()->getSettingValue<bool>("native-orbs") || teleports(obj->m_objectID)) return false;
     double oldY = p->m_yVelocity;
     bool oldFlip = p->m_isUpsideDown, oldDash = p->m_isDashing;
-    if (ring) p->ringJump(static_cast<RingObject*>(obj), false);
+    if (ring) {
+        p->ringJump(static_cast<RingObject*>(obj), false);
+        // gravity orbs: the hidden player can get the speed but not the flip
+        loadBoosts();
+        auto it = g_learned.find(boostKey(p, obj));
+        if (it != g_learned.end() && it->second.flips && p->m_isUpsideDown == oldFlip)
+            return applyBoost(p, obj);
+    }
     else {
         g_nativeCall = true;
         layer->GJBaseGameLayer::bumpPlayer(p, obj);
@@ -548,7 +565,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (g_used.count(object)) return;
             // toggled off, or proven missing in the real game
             if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && g_ghost.count(object))) return;
-            if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 1) return;
+            if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 0) return;
             // the real player already used this one, so it will not fire again
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (shared) player->m_stateRingJump = true;
@@ -649,9 +666,14 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
                 if (touches(box, obj) && !g_used.count(obj)) {
-                    if (g_slow.count(obj) && g_late.insert(obj).second) continue;
+                    auto const slow = g_slow.find(obj);
+                    if (slow != g_slow.end() && static_cast<int>(g_late.count(obj)) < slow->second) {
+                        g_late.insert(obj);
+                        continue;
+                    }
                     g_used.insert(obj);
-                    if (g_predicting && (id == 10 || id == 11 || id == 2926)) g_flips.push_back({g_simTick, obj});
+                    static std::set<int> const timed = {10, 11, 12, 13, 47, 111, 660, 745, 1331, 1933, 2926};
+                    if (g_predicting && timed.count(id)) g_flips.push_back({g_simTick, obj});
                     usePortal(player, obj);
                 }
                 continue;
@@ -755,7 +777,8 @@ static bool touches(CCRect const& r, GameObject* obj) {
 struct SimRun {
     PlayerObject *player = nullptr, *src = nullptr;
     bool dead = false, stop = false, hold = false;
-    std::set<GameObject*> used, late;
+    std::set<GameObject*> used;
+    std::multiset<GameObject*> late;
     int ringClickTick = -1, srcMode = 0;
     char const* why = "";
     std::vector<RingObject*> touching;
