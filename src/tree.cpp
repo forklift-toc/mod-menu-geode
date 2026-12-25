@@ -21,6 +21,7 @@ int predictMissed();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 std::vector<int> const& predictRings();
+bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
@@ -47,7 +48,8 @@ namespace {
     using Key = std::tuple<int, long, long, long, long, int, bool, long>;
     struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; };
     // a real death: the clicks that led to it, and when it happened
-    struct Fail { std::vector<int> flips; int tick; };
+    // skip: clicks this close to the death don't count (-1 = margin())
+    struct Fail { std::vector<int> flips; int tick; int skip = -1; };
     struct Lane { // one player's search. Lane 1 is only used in 2-player dual
         std::vector<Node> todo;
         std::set<Key> seen;          // twin branches are only searched once
@@ -87,7 +89,7 @@ namespace {
     int repeats(std::vector<Fail> const& fails, std::vector<int> const& flips, int reach) {
         int hit = -1;
         for (auto const& f : fails) {
-            int const cut = f.tick - margin();
+            int const cut = f.tick - (f.skip < 0 ? margin() : f.skip);
             if (cut <= 0 || reach < f.tick || (hit >= 0 && f.tick >= hit)) continue;
             auto const a = std::lower_bound(flips.begin(), flips.end(), cut);
             auto const b = std::lower_bound(f.flips.begin(), f.flips.end(), cut);
@@ -262,6 +264,8 @@ namespace {
             return;
             }
         }
+        // the sim checked nothing: a wave can't walk into that blind
+        if (end <= 0 && pl->m_player1->m_isDart) return;
         // these clicks already killed the real player: never play them again
         if (repeats(chunks.back().lane[cur].fails, flips, std::max(got, upTo)) >= 0) return;
         // died there before: find another way in
@@ -438,7 +442,7 @@ namespace {
     // for each orb the last simulation touched, queue a press at every tick across it
     void queueOrbs(Lane& l, std::vector<int> const& flips) {
         int const k = bot::tickScale();
-        auto press = [&](int t) {
+        auto press = [&](int t, bool dash = false) {
             if (t < 0 || l.orbSeen.size() >= MAX_ORB_PLANS) return;
             std::vector<int> f;
             for (int x : flips) if (x < t - k) f.push_back(x);
@@ -447,11 +451,14 @@ namespace {
                 f.push_back(t - k);
             }
             f.push_back(t);
+            // a dash lasts only while held: try keeping it first, the search
+            // picks when to let go
+            if (dash && l.orbSeen.insert(f).second) l.orbs.push_back(f);
             f.push_back(t + 4 * k);
             if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
         };
         for (int ring : predictRings())
-            for (int t = ring - 3 * k; t <= ring + 24 * k; t += k) press(t);
+            for (int t = ring - 3 * k; t <= ring + 24 * k; t += k) press(t, predictDashAt(ring));
         // frame perfects: press on the exact step of a landing or of leaving a block
         auto const& st = predictStates();
         int const base = predictResumeTick();
@@ -744,7 +751,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         cur = ch.split && player == m_player2 ? 1 : 0;
         ch.lane[cur].commit = 0; // the other player's route is kept
         auto& lane = ch.lane[cur];
-        Fail fail{{}, tickNo};
+        // a wave turns at once, so even a click on the last tick can save it
+        Fail fail{{}, tickNo, player->m_isDart ? 0 : -1};
         for (int f : lane.plan)
             if (f < tickNo) fail.flips.push_back(f);
         lane.fails.push_back(std::move(fail));
