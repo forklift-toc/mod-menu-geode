@@ -46,7 +46,7 @@ bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
         if (t == tick) {
             int& wait = g_slow[obj];
-            if (wait >= 2) return false;
+            if (wait >= 30) return false;
             wait++;
             return true;
         }
