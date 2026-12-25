@@ -445,10 +445,10 @@ namespace {
     // A branch that lasts 3/4 of the chunk is good enough to play the first half
     // of: the next search starts from a new state and often gets through at once.
     // If it was a trap, the dead end is remembered and these clicks are not reused
-    bool playFarthest(PlayLayer* pl, Lane& c) {
+    bool playFarthest(PlayLayer* pl, Lane& c, int least = CHUNK * 3 / 4) {
         int const k = bot::tickScale();
         // again only when at least 0.5 s farther than the last one played
-        if (chunks.back().split || c.best < std::max(CHUNK * k * 3 / 4, c.farPlayed + 120 * k)) return false;
+        if (chunks.back().split || c.best < std::max(least * k, c.farPlayed + 120 * k)) return false;
         c.farPlayed = c.best;
         auto const flips = c.bestFlips; // found() may change the lane
         note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
@@ -463,12 +463,13 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
-        if (playFarthest(pl, c)) return;
+        // about to throw this search away: play the start of a long route first
+        if (playFarthest(pl, c, CHUNK / 2)) return;
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
-            c.replayOnly = !whole; // finer retry: exact replays (too slow on a whole level)
+            c.replayOnly = c.replayOnly || !whole; // finer retry: exact replays (too slow on a whole level)
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
