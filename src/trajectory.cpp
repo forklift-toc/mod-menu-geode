@@ -9,6 +9,7 @@ static std::set<GameObject*> g_late; // of those, touched and waiting
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
+static std::set<GameObject*> g_ghost; // orbs the game doesn't have where the sim does
 static std::vector<std::pair<int, GameObject*>> g_fired; // tick and orb, last prediction
 static int g_pressTick = -1000;
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
@@ -20,11 +21,17 @@ static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
-void predictForgetPortals() { g_slow.clear(); g_flips.clear(); g_fresh.clear(); g_fired.clear(); }
-bool predictOrbMissed(int tick) {
-    for (auto const& [t, obj] : g_fired)
-        if (t == tick) return g_fresh.insert(obj).second;
-    return false;
+void predictForgetPortals() { g_slow.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); }
+// 0 = nothing new, 1 = the real player touches it but ignored the held click,
+// 2 = the real player isn't touching it at all (toggled off or moved away)
+int predictOrbMissed(int tick, PlayerObject* real) {
+    for (auto const& [t, obj] : g_fired) {
+        if (t != tick) continue;
+        bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
+        if (touching) return g_fresh.insert(obj).second ? 1 : 0;
+        return g_ghost.insert(obj).second ? 2 : 0;
+    }
+    return 0;
 }
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
@@ -539,6 +546,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             if (g_used.count(object)) return;
+            // toggled off, or proven missing in the real game
+            if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && g_ghost.count(object))) return;
             if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 1) return;
             // the real player already used this one, so it will not fire again
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
