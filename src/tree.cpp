@@ -26,6 +26,7 @@ int predictResumeTick();
 bool predictSaved();
 int predictClick();
 char const* predictWhy();
+int predictKiller();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictVys();
@@ -576,7 +577,8 @@ namespace {
         if (logging()) {
             farthest = std::max(farthest, got);
             char const* why = predictWhy();
-            fates[got >= end && !stopped ? "survived" : why[0] ? why : "died"]++;
+            fates[got >= end && !stopped ? std::string("survived") : why[0] ? std::string(why)
+                : fmt::format("hit{}", predictKiller())]++;
         }
 
         // nothing in this stretch reacts to a press, so don't split here
