@@ -17,6 +17,7 @@ static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from e
 static std::set<GameObject*> g_ghost; // orbs the game doesn't have where the sim does
 static std::vector<std::pair<int, GameObject*>> g_fired; // tick and orb, last prediction
 static int g_pressTick = -1000;
+static GameObject* g_padNear = nullptr; // closest blue pad to the hidden player this tick
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
@@ -721,6 +722,15 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             // F block: a head hit flips gravity. S block: ends a dash
             if (id == 2866 && touches(player->getObjectRect(), obj)) player->m_stateFlipGravity = 1;
             if (id == 1829 && player->m_isDashing && touches(player->getObjectRect(), obj)) player->stopDashing();
+            // blue pads can flip without bumpPlayer: remember them so a miss can be learned
+            if (id == 67 && g_predicting) {
+                if (g_ghost.count(obj)) continue; // the real game didn't fire this one
+                auto const gap = [&](GameObject* o) {
+                    return std::abs(o->getPositionX() - player->getPositionX())
+                        + std::abs(o->getPositionY() - player->getPositionY());
+                };
+                if (gap(obj) < 60.f && (!g_padNear || gap(obj) < gap(g_padNear))) g_padNear = obj;
+            }
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
@@ -1453,7 +1463,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // spider: if the press did not teleport the hidden player, do it here
             if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
                 fake->spiderTestJump(false);
+            g_padNear = nullptr;
+            bool const before = fake->m_isUpsideDown;
             collideFake(this, fake, g_realDt);
+            // gravity flipped and no portal or orb claimed it: it was the pad
+            if (g_padNear && fake->m_isUpsideDown != before
+                && (g_fired.empty() || g_fired.back().first != i)
+                && (g_flips.empty() || g_flips.back().first != i))
+                g_fired.push_back({i, g_padNear});
             fake->updateSpecial(g_realDt);
             fake->updateRotation(g_realDt);
             keepInCorridor(fake);
