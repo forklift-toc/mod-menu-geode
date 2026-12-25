@@ -42,6 +42,7 @@ std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
+std::vector<char> const& predictMinis();
 
 namespace {
     constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
@@ -188,7 +189,7 @@ namespace {
     int firstOff = -1;                // route tick where the real y velocity first differed
     int lateAt = -1, lateTick = 0;    // a mode portal is slow: still measuring by how much
     float lateVy = 0;
-    int lateUp = -1;                  // gravity the game should end up with, -1 = mode portal
+    int lateUp = -1;                  // -1 = mode portal, 0/1 = gravity, 2/3 = size the game should end up with
     bool realRun = false;             // playing without the sim's approval
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
@@ -196,6 +197,7 @@ namespace {
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
+    std::vector<char> simMini;
     std::deque<std::string> recent;  // last ticks, sim against real
     std::map<std::string, int> fates; // why branches ended, since the last chunk event
     int farthest = 0;
@@ -361,6 +363,7 @@ namespace {
             simY = predictYs();
             simVy = predictVys();
             simState = predictStates();
+            simMini = predictMinis();
             recent.clear();
             mismatched = false;
             drifted = false;
@@ -402,6 +405,7 @@ namespace {
         simY = predictYs();
         simVy = predictVys();
         simState = predictStates();
+        simMini = predictMinis();
         recent.clear();
         mismatched = drifted = blind = false;
         after = offset = 0;
@@ -968,7 +972,9 @@ class $modify(TreePlayer, PlayerObject) {
             if (lateAt >= 0) {
                 float const vy = static_cast<float>(m_yVelocity);
                 if (tickNo <= lateAt || tickNo - lateAt > 30) lateAt = -1;
-                else if (lateUp < 0 ? std::abs(vy - lateVy) > 1.f : static_cast<int>(m_isUpsideDown) == lateUp) {
+                else if (lateUp < 0 ? std::abs(vy - lateVy) > 1.f
+                    : lateUp < 2 ? static_cast<int>(m_isUpsideDown) == lateUp
+                    : static_cast<int>(m_vehicleSize < 1.f) == lateUp - 2) {
                     for (int n = tickNo - lateAt - 1; n > 0; n--) predictLate(lateTick);
                     note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
                     lateAt = -1;
@@ -1001,6 +1007,20 @@ class $modify(TreePlayer, PlayerObject) {
                 lateTick = static_cast<int>(i) - 1 + offset;
                 lateUp = -1;
                 lateVy = static_cast<float>(m_yVelocity);
+            }
+            // size portals (mini / big): late and early, like gravity
+            bool const mini = m_vehicleSize < 1.f;
+            if (i > 0 && i < simMini.size() && simMini[i] != simMini[i - 1]
+                && static_cast<bool>(simMini[i]) != mini && predictLate(static_cast<int>(i) - 1 + offset)) {
+                note(fmt::format("LEARNED late size portal at x {:.1f}", getPositionX()));
+                lateAt = tickNo;
+                lateTick = static_cast<int>(i) - 1 + offset;
+                lateUp = 2 + simMini[i];
+            }
+            else if (i + 1 < simMini.size() && simMini[i + 1] != simMini[i]
+                && static_cast<bool>(simMini[i + 1]) == mini && predictEarly(static_cast<int>(i) + offset)) {
+                relearn = !realRun;
+                note(fmt::format("LEARNED early size portal at x {:.1f}", getPositionX()));
             }
             // the sim fired an orb 2 ticks ago and the game didn't
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
@@ -1156,6 +1176,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             cut(simY);
             cut(simVy);
             cut(simState);
+            cut(simMini);
             offset += tickNo;
             tickNo = 0;
             pos[0] = pos[1] = 0;
