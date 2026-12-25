@@ -1309,7 +1309,7 @@ class $modify(TreeScheduler, CCScheduler) {
                 // part is a small search. Stop only if there is nothing new to play
                 auto& c = chunks.back().lane[cur];
                 int const before = c.farPlayed;
-                bool const played = rescues < 6 && playFarthest(pl, c);
+                bool const played = rescues < 6 && playFarthest(pl, c, CHUNK / 2);
                 if (!played && c.farPlayed == before) stop(pl, "Tree: stuck, search stopped");
                 else { rescues++; reachedAt = searchSec; }
             }
