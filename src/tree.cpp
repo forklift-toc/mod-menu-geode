@@ -162,6 +162,7 @@ namespace {
     std::string treeLog;
     std::vector<float> simX, simY;    // what the sim expects for the route being played
     bool mismatched = false;
+    bool drifted = false;             // real player clearly left the route: don't reuse its rest
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
@@ -257,8 +258,11 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
-        int const got = predictPlan(pl, end, flips, nullptr, nullptr, nullptr, &stopped);
+        // one tick past the end: a stop on tick "end" (where the branch found it)
+        // is not seen by a replay that is only "end" ticks long
+        int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
+        got = std::min(got, end);
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
             auto& l = chunks.back().lane[cur];
@@ -309,6 +313,7 @@ namespace {
             simState = predictStates();
             recent.clear();
             mismatched = false;
+            drifted = false;
             after = 0;
         }
         std::string clicks;
@@ -398,6 +403,7 @@ namespace {
             simVy.clear();
             simState.clear();
             blind = false;
+            drifted = false;
             note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, commit));
             phase = PLAY;
             return;
@@ -757,21 +763,31 @@ class $modify(TreePlayer, PlayerObject) {
             }
             // the first place the real player leaves the simulated route
             size_t const i = static_cast<size_t>(tickNo);
-            if (logging() && (!mismatched || after > 0) && i < simY.size() && i < simVy.size() && i < simState.size()) {
-                float const vy = static_cast<float>(m_yVelocity);
+            if (i < simY.size() && i < simVy.size() && i < simState.size()) {
+                float const y = getPositionY();
                 int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
-                recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
-                    tickNo, simY[i], simVy[i], simState[i], getPositionY(), vy, state, +jumpinput::holding(this)));
-                if (recent.size() > 12) recent.pop_front();
-                // catch the first difference, long before the positions drift apart
-                if (mismatched) { // shows if the game is a step late or never does it
-                    note(recent.back());
-                    after--;
-                } else if (std::abs(getPositionY() - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
-                    mismatched = true;
-                    note(fmt::format("MISMATCH tick {} x {:.1f}", tickNo, getPositionX()));
-                    for (auto const& line : recent) note(line);
-                    after = 8;
+                // wrong height or gravity: the rest of this route was checked from
+                // a state that never happens
+                if (std::abs(y - simY[i]) > 2.f || ((state ^ simState[i]) & 2)) drifted = true;
+                if (logging() && (!mismatched || after > 0)) {
+                    float const vy = static_cast<float>(m_yVelocity);
+                    recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
+                        tickNo, simY[i], simVy[i], simState[i], y, vy, state, +jumpinput::holding(this)));
+                    if (recent.size() > 12) recent.pop_front();
+                    // catch the first difference, long before the positions drift apart
+                    if (mismatched) { // shows if the game is a step late or never does it
+                        note(recent.back());
+                        after--;
+                    } else if (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
+                        mismatched = true;
+                        note(fmt::format("MISMATCH tick {} x {:.1f} dashing {}", tickNo, getPositionX(), +m_isDashing));
+                        if (m_touchingRings)
+                            for (auto ring : CCArrayExt<RingObject*>(m_touchingRings))
+                                note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
+                                    ring->getPositionX(), ring->getPositionY(), +ring->m_isMultiActivate, +bot::isMover(ring)));
+                        for (auto const& line : recent) note(line);
+                        after = 8;
+                    }
                 }
             }
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
@@ -868,9 +884,11 @@ class $modify(TreePlayLayer, PlayLayer) {
             auto& l = next.lane[side];
             // a frame runs several ticks, so we can be past commit: count from
             // where the player really is, or clicks shift and get pressed twice
-            l.carryLen = done.checked - tickNo;
+            // the simulation drifted: the unplayed rest can't be trusted
+            int const checked = drifted && side == 0 ? 0 : done.checked;
+            l.carryLen = checked - tickNo;
             for (int f : done.plan)
-                if (f >= tickNo && f < done.checked) l.carry.push_back(f - tickNo);
+                if (f >= tickNo && f < checked) l.carry.push_back(f - tickNo);
             l.trust = l.carry;
             l.trustLen = std::max(0, l.carryLen);
         }
@@ -911,7 +929,7 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             sliceStart = t0;
             slicing = true;
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(30))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
                 advance(pl);
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
