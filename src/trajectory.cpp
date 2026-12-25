@@ -414,8 +414,11 @@ static void keepInCorridor(PlayerObject* p) {
     float to = bottom ? low : high;
     p->setPosition({p->getPositionX(), to});
     p->m_position.y = to;
+    bool const landed = bottom != p->m_isUpsideDown;
+    // the game's own landing: without it a held ball or cube never reacts
+    if (landed) p->hitGround(nullptr, p->m_isUpsideDown);
     p->m_yVelocity = 0;
-    p->m_isOnGround = bottom != p->m_isUpsideDown;
+    p->m_isOnGround = landed;
 }
 
 // The game's floor and ceiling belong to the real player's mode. After the hidden
@@ -640,8 +643,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
             int id = obj->m_objectID;
             if (portals.count(id)) {
-                if (touches(player->getObjectRect(), obj) &&
-                    g_used.insert(obj).second) usePortal(player, obj);
+                auto box = player->getObjectRect();
+                // the game flips a step later than a bare edge touch
+                if (id == 10 || id == 11 || id == 2926)
+                    box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
+                                 box.size.width - 0.1f, box.size.height - 0.1f);
+                if (touches(box, obj) && g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
             // D block: the wave may slide here instead of dying
