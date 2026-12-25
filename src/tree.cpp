@@ -151,6 +151,7 @@ namespace {
     double reached = 0.0, reachedAt = 0.0;    // farthest level time searched, and when
     long long simTicks = 0;                   // ticks really simulated, for the log
     int orbTries = 0;
+    unsigned variety = 0;                     // grows on every step back to an earlier chunk
     int rescues = 0;                          // stuck routes played since the last progress
     int extensions = 0;                       // extra time given for finer steps, same span
     void progress(double time) {
@@ -525,6 +526,7 @@ namespace {
         Spot const failed = chunks.back().start;
         chunks.pop_back();
         chunks.back().dead.push_back(failed);
+        variety++;
         // a chunk that only moved a few ticks holds no real choice: go back past it
         while (chunks.size() > 1 && chunks.back().lane[0].commit < 48 * k) {
             trim(pl);
@@ -575,6 +577,7 @@ namespace {
         rescues = 0;
         simTicks = 0;
         orbTries = 0;
+        variety = 0;
         relearn = false;
         bad.clear();
         blind = false;
@@ -803,7 +806,10 @@ namespace {
         if (c.dec <= k && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
-        bool const flip = n.next++ == 1;
+        // after failures, try some splits press-first, so the search doesn't
+        // keep walking into the same path. Both choices are still tried
+        bool const swap = variety && ((static_cast<unsigned>(n.tick) * 2654435761u + variety * 40503u * 65537u) >> 16) % 4 == 0;
+        bool const flip = (n.next++ == 1) != swap;
         auto flips = n.flips;
         if (flip) flips.push_back(n.tick);
         bool const down = n.held != flip;
