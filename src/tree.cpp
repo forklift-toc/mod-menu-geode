@@ -459,4 +459,343 @@ namespace {
         avoid(pl, c, got, stopped);
 
         if (got < end && !stopped) return;
-        // unknown ahead: stop short of it, so the next searc
+        // unknown ahead: stop short of it, so the next search has room to react
+        if (stopped) return found(pl, flips, std::clamp(got - 120 * k, 24 * k, ahead), got);
+        if (end >= chunk) return found(pl, flips, ahead, end);
+        if (end <= deepest) return; // nothing new reached
+        bool const down = c.startHeld != (flips.size() % 2 == 1);
+        Key const key = makeKey(end, y, vy, 0.5f, flags, down);
+        if (!c.seen.insert(key).second) return;
+        if (end > c.best) {
+            c.best = end;
+            c.bestFlips = flips;
+            c.stale = c.jumps = 0;
+        }
+        c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
+    }
+
+    // grow one branch
+    void advance(PlayLayer* pl) {
+        auto& c = chunks.back().lane[cur];
+        int const k = bot::tickScale();
+        int const chunk = CHUNK * k, ahead = COMMIT * k;
+        if (!c.dec) {
+            c.dec = 12 * k;
+            note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
+        }
+        // Start from what the last search already checked, but don't play it yet:
+        // search on from shortly before its end, so there is room to steer
+        if (c.carryLen >= 120 * k) {
+            int const from = c.carryLen - 60 * k;
+            c.carryLen = 0;
+            std::vector<int> flips;
+            for (int f : c.carry)
+                if (f < from) flips.push_back(f);
+            bool const down = c.startHeld != (flips.size() % 2 == 1);
+            c.todo.push_back(Node{std::move(flips), from, down});
+        }
+        if (!c.tried) { // the remembered route first
+            c.tried = true;
+            std::vector<int> known;
+            bool const h = jumpinput::holding(cur ? pl->m_player2 : pl->m_player1);
+            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, 0.25 / k / 60.0, chunk, known)) {
+                // check a full chunk, play only half: never commit up to the edge of what was checked
+                found(pl, known, ahead, chunk);
+                // a stale remembered route failing says nothing about saved states
+                if (phase == SEARCH) c.replayOnly = false;
+                return;
+            }
+        }
+        // everything newer is used up: go back to what a jump set aside
+        if (c.todo.empty() && !c.shelf.empty()) {
+            c.todo.push_back(std::move(c.shelf.back()));
+            c.shelf.pop_back();
+        }
+        // take turns: orb presses must not starve the normal search
+        if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
+        if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
+        // Depth first keeps changing only the latest decisions. If that gets no
+        // farther, drop the last second (more each time) to change earlier ones
+        if (c.stale >= STALL) {
+            c.stale = 0;
+            // never back past halfway: in short stretches this emptied the whole tree
+            int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
+            while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
+        }
+        auto& n = c.todo.back();
+        if (n.next > 1) { c.todo.pop_back(); return; }
+        bool const flip = n.next++ == 1;
+        auto flips = n.flips;
+        if (flip) flips.push_back(n.tick);
+        bool const down = n.held != flip;
+        int const from = n.tick;
+        int const end = std::min(from + c.dec, chunk);
+
+        float y = 0.f, vy = 0.f;
+        int flags = 0;
+        bool stopped = false;
+        points.clear();
+        simulating = true;
+        int const depth = static_cast<int>(c.todo.size());
+        bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
+        int const resume = dual || c.replayOnly ? -1 : n.slot;
+        predictResume(resume, !dual && !c.replayOnly && depth < SLOTS ? depth : -1);
+        int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
+        simulating = false;
+        int const slot = predictSaved() ? depth : resume;
+        c.sims++;
+        c.stale++;
+        total++;
+        int const miss = predictMissed();
+        if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+        if (got < chunk) queueOrbs(c, flips);
+        // the game already proved these clicks die, whatever the sim says
+        int const dies = repeats(c.fails, flips, got);
+        if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
+        avoid(pl, c, got, stopped);
+
+        if (logging()) {
+            farthest = std::max(farthest, got);
+            char const* why = predictWhy();
+            fates[got >= end && !stopped ? "survived" : why[0] ? why : "died"]++;
+        }
+
+        // nothing in this stretch reacts to a press, so don't split here
+        if (!flip && !n.held) {
+            auto const& live = predictLive();
+            bool useless = true;
+            for (int i = std::max(0, from - 1); i < end && i < static_cast<int>(live.size()); i++)
+                if (live[i]) useless = false;
+            if (useless) n.next = 2;
+        }
+
+        if (got < end && !stopped) return;
+        // unknown ahead: walk up to it for real and look again
+        // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
+        // unknown ahead: stop short of it, so the next search has room to react
+        if (stopped) return found(pl, flips, std::clamp(got - 120 * k, 24 * k, ahead), got);
+        if (end >= chunk) return found(pl, flips, ahead, end);
+        int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
+        bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
+        // flying: 1 s of safety is enough to move on
+        if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
+        // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
+        float const cell = flies && c.dec > k ? 4.f : 0.5f;
+        Key const key = makeKey(end, y, vy, cell, flags, down);
+        if (c.seen.insert(key).second) {
+            if (end > c.best) {
+                c.best = end;
+                c.bestFlips = flips;
+                c.stale = c.jumps = 0;
+            }
+            c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key});
+        }
+    }
+}
+
+namespace tree {
+    bool isOn() { return phase != OFF; }
+    std::vector<CCPoint>* trace() { return simulating ? &points : nullptr; }
+    char const* text() { return isOn() ? "Tree Search: ON" : "Tree Search: OFF"; }
+    bool rescuing() { return helping; }
+    int side() { return cur; }
+
+    void rescue(PlayLayer* pl, double diedAt) {
+        makeDrawing(pl);
+        chunks.clear();
+        helping = true;
+        cur = 0;
+        goal = diedAt + 1.0; // 1 s past where it kept dying
+        phase = ARM;         // starts after the respawn
+    }
+
+    void toggle() {
+        auto pl = PlayLayer::get();
+        if (isOn()) return stop(pl, nullptr);
+        if (recorder::busy()) return say("Stop recording first");
+        if (!pl || !pl->m_isPracticeMode) return say("Start practice mode first");
+        if (pl->m_level && pl->m_level->isPlatformer()) return say("Platformer levels are not supported");
+        if (bot::isOn()) bot::toggle();
+
+        makeDrawing(pl);
+
+        cur = 0;
+        chunks = {newChunk(pl, false, false)};
+        chunks.back().cp = pl->markCheckpoint();
+        phase = DEAD;
+        pl->resetLevel();
+    }
+}
+
+class $modify(TreePlayer, PlayerObject) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            auto& ch = chunks.back();
+            // the button can be lost after a respawn: match what the sim assumed
+            if (tickNo == 0) {
+                if (jumpinput::holding(pl->m_player1) != held[0]) setHold(pl, 0, held[0]);
+                if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
+            }
+            for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
+                auto const& plan = ch.lane[side].plan;
+                while (pos[side] < plan.size() && plan[pos[side]] <= tickNo) {
+                    setHold(pl, side, !held[side]);
+                    pos[side]++;
+                }
+            }
+            // the first place the real player leaves the simulated route
+            size_t const i = static_cast<size_t>(tickNo);
+            if (logging() && (!mismatched || after > 0) && i < simY.size() && i < simVy.size() && i < simState.size()) {
+                float const vy = static_cast<float>(m_yVelocity);
+                int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
+                recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
+                    tickNo, simY[i], simVy[i], simState[i], getPositionY(), vy, state, +jumpinput::holding(this)));
+                if (recent.size() > 12) recent.pop_front();
+                // catch the first difference, long before the positions drift apart
+                if (mismatched) { // shows if the game is a step late or never does it
+                    note(recent.back());
+                    after--;
+                } else if (std::abs(getPositionY() - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
+                    mismatched = true;
+                    note(fmt::format("MISMATCH tick {} x {:.1f}", tickNo, getPositionX()));
+                    for (auto const& line : recent) note(line);
+                    after = 8;
+                }
+            }
+            tickNo++;
+        }
+        PlayerObject::update(dt);
+    }
+};
+
+class $modify(TreePlayLayer, PlayLayer) {
+    // the real game died: the simulation was wrong, so try the next branch
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        PlayLayer::destroyPlayer(player, obj);
+        if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
+        note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
+        // died inside the part the sim had checked: remember it
+        if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
+        phase = DEAD;
+        float const x = m_player1->getPositionX(), y = m_player1->getPositionY();
+        if (blind && !isBad(x, y)) {
+            bad.push_back({x, y});
+            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", x, y));
+        }
+        auto& ch = chunks.back();
+        cur = ch.split && player == m_player2 ? 1 : 0;
+        ch.lane[cur].commit = 0; // the other player's route is kept
+        auto& lane = ch.lane[cur];
+        Fail fail{{}, tickNo};
+        for (int f : lane.plan)
+            if (f < tickNo) fail.flips.push_back(f);
+        lane.fails.push_back(std::move(fail));
+        while (lane.todo.size() > 1 && lane.todo.back().tick >= tickNo) drop(lane);
+        forget(chunks.back());
+        trim(this);
+    }
+
+    void resetLevel() {
+        if (phase != OFF) { // crash guard, see bot.cpp
+            for (auto p : {m_player1, m_player2}) {
+                if (p) p->m_pendingCheckpoint = nullptr;
+            }
+        }
+        PlayLayer::resetLevel();
+        if (phase == OFF) return;
+        if (phase == ARM || chunks.empty()) { phase = MARK; return; }
+        // a full restart removed our checkpoint: the saved route no longer lines up
+        CCObject* mine = chunks.back().cp.data();
+        if (mine && (!m_checkpointArray || !m_checkpointArray->containsObject(mine)))
+            return stop(this, "Tree: level restarted, search stopped");
+        setHold(this, 0, chunks.back().lane[0].startHeld);
+        setHold(this, 1, chunks.back().lane[1].startHeld);
+        phase = SEARCH;
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (phase == OFF) return;
+        if (!m_isPracticeMode) return stop(this, nullptr);
+        if (phase == MARK) {
+            if (m_player1->m_isDead) return;
+            held[0] = jumpinput::holding(m_player1);
+            held[1] = bot::split(this) && jumpinput::holding(m_player2);
+            auto first = newChunk(this, held[0], held[1]);
+            first.cp = markCheckpoint();
+            chunks.push_back(std::move(first));
+            phase = SEARCH;
+            return;
+        }
+        if (phase != PLAY) return;
+        bot::lookForMovers(this); // learn how things move as we play past them
+        if (tickNo < commit) return;
+        if (helping && m_gameState.m_levelTime >= goal) return handBack(this);
+        // survived: lock it in and search from here
+        note(fmt::format("COMMIT tick {} | {}", tickNo, where(this)));
+        fates.clear();
+        farthest = 0;
+        learned::keep(this);
+        cur = 0;
+        auto next = newChunk(this, held[0], held[1]);
+        next.cp = markCheckpoint();
+        next.start = {m_player1->getPositionX(), m_player1->getPositionY(),
+            static_cast<float>(m_player1->m_yVelocity),
+            (m_player1->m_isOnGround ? 1 : 0) | (m_player1->m_isUpsideDown ? 2 : 0), held[0]};
+        for (int side = 0; side < 2; side++) {
+            auto const& done = chunks.back().lane[side];
+            auto& l = next.lane[side];
+            // a frame runs several ticks, so we can be past commit: count from
+            // where the player really is, or clicks shift and get pressed twice
+            l.carryLen = done.checked - tickNo;
+            for (int f : done.plan)
+                if (f >= tickNo && f < done.checked) l.carry.push_back(f - tickNo);
+        }
+        chunks.push_back(std::move(next));
+        phase = SEARCH;
+    }
+
+    void levelComplete() {
+        if (phase != OFF) stop(this, "Tree: level complete");
+        PlayLayer::levelComplete();
+    }
+
+    void onQuit() {
+        phase = OFF;
+        helping = false;
+        saveLog();
+        chunks.clear();
+        treeDraw = nullptr;
+        treeLabel = nullptr;
+        PlayLayer::onQuit();
+    }
+};
+
+// hold the level still while searching
+class $modify(TreeHold, GJBaseGameLayer) {
+    void update(float dt) {
+        if (phase == SEARCH && static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) return;
+        GJBaseGameLayer::update(dt);
+    }
+};
+
+class $modify(TreeScheduler, CCScheduler) {
+    void update(float dt) {
+        auto pl = PlayLayer::get();
+        if (phase == SEARCH && pl && !pl->m_isPaused) {
+            bot::lookForMovers(pl); // recorded movements, also right after a respawn
+            auto const t0 = std::chrono::steady_clock::now();
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(8))
+                advance(pl);
+            // don't grind forever during a rescue: give the live bot another go
+            if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
+        }
+        // show progress, so a long search doesn't look like a freeze
+        if (pl && treeLabel) {
+            treeLabel->setVisible(phase == SEARCH);
+            if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries", total).c_str());
+        }
+        CCScheduler::update(dt);
+    }
+};
