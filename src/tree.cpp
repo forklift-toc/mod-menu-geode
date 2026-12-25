@@ -1,5 +1,4 @@
 
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -277,6 +276,8 @@ namespace {
             return;
             }
         }
+        // unknown ahead: walk only as far as the sim got, never past it
+        if (stopped) upTo = std::min(upTo, end);
         // the sim checked nothing: never walk into that blind
         if (end <= 0) return;
         // these clicks already killed the real player: never play them again
@@ -413,6 +414,14 @@ namespace {
         Spot const failed = chunks.back().start;
         chunks.pop_back();
         chunks.back().dead.push_back(failed);
+        // a chunk that only moved a few ticks holds no real choice: go back past it
+        while (chunks.size() > 1 && chunks.back().lane[0].commit < 48 * k) {
+            trim(pl);
+            if (list && list->count() > 0) pl->removeCheckpoint(false);
+            Spot const spot = chunks.back().start;
+            chunks.pop_back();
+            chunks.back().dead.push_back(spot);
+        }
         // another route that ends almost the same way hits the same dead end:
         // drop the last second of this chunk's choices too (more each time)
         auto& prev = chunks.back();
