@@ -68,6 +68,7 @@ namespace {
         int carryLen = 0;
         std::vector<int> trust;      // same, kept in case this search finds nothing
         int trustLen = 0;
+        int probes = 0;              // guesses already handed to the real game
         std::set<std::vector<int>> orbSeen;
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
@@ -337,12 +338,24 @@ namespace {
             c.todo = {root(c.startHeld)};
             return;
         }
-        // The last search said these clicks survive, this one says nothing does.
-        // One of them is wrong: let the real game decide before going back
-        if (c.trustLen > 0 && !chunks.back().split) {
-            c.plan = c.trust;
-            c.commit = c.checked = commit = c.trustLen;
-            c.trustLen = 0; // once only
+        // The sim says nothing survives, but it can be wrong (it has rejected
+        // stretches the real player then walked through). Before going back, let
+        // the real game try: the last search's route, then the farthest branch,
+        // then no new clicks at all
+        while (!chunks.back().split && c.probes < 3) {
+            int const kind = c.probes++;
+            std::vector<int> flips;
+            int len = COMMIT * k;
+            if (kind == 0) {
+                if (c.trustLen <= 0) continue;
+                flips = c.trust;
+                len = c.trustLen;
+            } else if (kind == 1) flips = c.bestFlips;
+            // these clicks already killed the real player
+            if (repeats(c.fails, flips, len) >= 0) continue;
+            c.plan = std::move(flips);
+            c.commit = commit = len;
+            c.checked = kind == 0 ? len : 0; // a guess is never carried forward
             tickNo = 0;
             pos[0] = pos[1] = 0;
             simX.clear();
@@ -350,7 +363,7 @@ namespace {
             simVy.clear();
             simState.clear();
             blind = false;
-            note(fmt::format("TRUST chunk {} playing {} ticks of the last route", chunks.size(), commit));
+            note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, commit));
             phase = PLAY;
             return;
         }
@@ -716,6 +729,9 @@ class $modify(TreePlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, obj);
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
+        if (obj) // a grouped or moving killer means the sim looked in the wrong place
+            note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
+                obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
         // died inside the part the sim had checked: remember it
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
         phase = DEAD;
