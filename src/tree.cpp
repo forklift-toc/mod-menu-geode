@@ -37,6 +37,7 @@ bool predictSaved();
 int predictClick();
 char const* predictWhy();
 int predictKiller();
+GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictVys();
@@ -124,6 +125,7 @@ namespace {
         Lane lane[2];
         Ref<CheckpointObject> cp;
         bool split = false;
+        double time = 0.0;       // level time at the start
     };
 
     enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK }; // ARM, MARK: rescue starting
@@ -140,6 +142,13 @@ namespace {
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
     double searchSec = 0.0; // time spent searching, not playing
+    constexpr double GIVE_UP = 15.0;          // search seconds without getting farther
+    double reached = 0.0, reachedAt = 0.0;    // farthest level time searched, and when
+    long long simTicks = 0;                   // ticks really simulated, for the log
+    int orbTries = 0;
+    void progress(double time) {
+        if (time > reached + 0.1) { reached = time; reachedAt = searchSec; }
+    }
     std::chrono::steady_clock::time_point sliceStart;
     bool slicing = false;
 
@@ -204,9 +213,13 @@ namespace {
     }
 
 
+    std::string farKill; // what ended the farthest branch in the sim
+
     std::string fateText() {
         std::string out = fmt::format("farthest {} at x {:.1f} y {:.1f} |", farthest, farX, farY);
         for (auto const& [why, n] : fates) out += fmt::format(" {}={}", why, n);
+        out += farKill;
+        farKill.clear();
         fates.clear();
         farthest = 0;
         return out;
@@ -230,6 +243,7 @@ namespace {
     Chunk newChunk(PlayLayer* pl, bool h0, bool h1) {
         Chunk c;
         c.split = bot::split(pl);
+        c.time = pl->m_gameState.m_levelTime;
         c.lane[0].startHeld = h0;
         c.lane[0].todo = {Node{{}, 0, h0}};
         c.lane[1].startHeld = h1;
@@ -247,6 +261,8 @@ namespace {
             setHold(pl, 1, false);
         }
         if (why) say(why);
+        note(fmt::format("COST {} ticks per try, {} orb tries, whole level {}",
+            total ? simTicks / total : 0, orbTries, +whole));
         note(fmt::format("STOP {} | total tries {} at {:.0f}/s over {:.1f}s | {}", why ? why : "off", total, rate(), searchSec, fateText()));
         saveLog();
     }
@@ -516,6 +532,9 @@ namespace {
         pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
         searchSec = 0.0;
+        reached = reachedAt = 0.0;
+        simTicks = 0;
+        orbTries = 0;
         relearn = false;
         bad.clear();
         blind = false;
@@ -625,6 +644,8 @@ namespace {
         simulating = false;
         c.sims++;
         total++;
+        orbTries++;
+        simTicks += std::max(0, got - predictResumeTick());
         int const miss = predictMissed();
         // flying past a portal isn't a death: the finest pass allows it, or a portal
         // on another path blocks the only route
@@ -646,6 +667,7 @@ namespace {
             c.best = end;
             c.bestFlips = flips;
             c.stale = c.jumps = c.dry = 0;
+            progress(chunks.back().time + end * bot::stepSeconds());
         }
         c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
     }
@@ -742,6 +764,7 @@ namespace {
         c.sims++;
         c.stale++;
         total++;
+        simTicks += std::max(0, got - predictResumeTick());
         int const miss = predictMissed();
         // flying past a portal isn't a death: the finest pass allows it, or a portal
         // on another path blocks the only route
@@ -757,6 +780,13 @@ namespace {
                 farthest = got;
                 farX = predictXs().back();
                 farY = predictYs().back();
+                farKill.clear();
+                if (auto o = predictKillObject()) {
+                    auto const r = o->getObjectRect();
+                    farKill = fmt::format(" | sim killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {} moving {}",
+                        o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height,
+                        static_cast<int>(o->m_groupCount), +bot::isMover(o));
+                }
             }
             char const* why = predictWhy();
             fates[got >= end && !stopped ? std::string("survived") : why[0] ? std::string(why)
@@ -792,6 +822,7 @@ namespace {
                 c.best = end;
                 c.bestFlips = flips;
                 c.stale = c.jumps = c.dry = 0;
+                progress(chunks.back().time + end * bot::stepSeconds());
             }
             c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key, stamp});
         }
@@ -1013,6 +1044,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         fates.clear();
         farthest = 0;
         learned::keep(this);
+        progress(m_gameState.m_levelTime);
         cur = 0;
         auto next = newChunk(this, held[0], held[1]);
         next.cp = markCheckpoint();
@@ -1111,12 +1143,15 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             sliceStart = t0;
             slicing = true;
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(25))
                 advance(pl);
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // don't grind forever during a rescue: give the live bot another go
             if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
+            // an impossible part: stop instead of backtracking for minutes
+            else if (!helping && phase == SEARCH && searchSec - reachedAt > GIVE_UP)
+                stop(pl, "Tree: stuck, search stopped");
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
