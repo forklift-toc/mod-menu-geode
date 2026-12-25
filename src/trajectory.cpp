@@ -716,6 +716,9 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             // H block: hitting it with the head is safe. J block: a held button doesn't jump again
             if (id == 1859 && touches(player->getObjectRect(), obj)) player->m_stateHitHead = 1;
             if (id == 1813 && touches(player->getObjectRect(), obj)) player->m_stateNoAutoJump = 1;
+            // F block: a head hit flips gravity. S block: ends a dash
+            if (id == 2866 && touches(player->getObjectRect(), obj)) player->m_stateFlipGravity = 1;
+            if (id == 1829 && player->m_isDashing && touches(player->getObjectRect(), obj)) player->stopDashing();
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
