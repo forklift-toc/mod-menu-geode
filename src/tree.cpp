@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -61,6 +62,8 @@ namespace {
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
         int carryLen = 0;
+        std::vector<int> trust;      // same, kept in case this search finds nothing
+        int trustLen = 0;
         std::set<std::vector<int>> orbSeen;
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
@@ -326,6 +329,23 @@ namespace {
             c.orbSeen.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
+            return;
+        }
+        // The last search said these clicks survive, this one says nothing does.
+        // One of them is wrong: let the real game decide before going back
+        if (c.trustLen > 0 && !chunks.back().split) {
+            c.plan = c.trust;
+            c.commit = c.checked = commit = c.trustLen;
+            c.trustLen = 0; // once only
+            tickNo = 0;
+            pos[0] = pos[1] = 0;
+            simX.clear();
+            simY.clear();
+            simVy.clear();
+            simState.clear();
+            blind = false;
+            note(fmt::format("TRUST chunk {} playing {} ticks of the last route", chunks.size(), commit));
+            phase = PLAY;
             return;
         }
         if (chunks.size() == 1) {
@@ -751,6 +771,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             l.carryLen = done.checked - tickNo;
             for (int f : done.plan)
                 if (f >= tickNo && f < done.checked) l.carry.push_back(f - tickNo);
+            l.trust = l.carry;
+            l.trustLen = std::max(0, l.carryLen);
         }
         chunks.push_back(std::move(next));
         phase = SEARCH;
