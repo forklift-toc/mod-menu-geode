@@ -1,6 +1,8 @@
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
+static int g_killer = 0; // object id that ended the last prediction (0 = unknown)
+int predictKiller() { return g_killer; }
 static std::set<GameObject*> g_late; // gravity portals a wave touched last step
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
@@ -836,6 +838,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (g_fakePlayer && player == g_fakePlayer) {
             // GD's anti-cheat spike at level start is not a real hazard
             if (obj && obj == m_anticheatSpike) return;
+            g_killer = obj ? obj->m_objectID : 0;
             g_fakeDead = true;
             return;
         }
@@ -914,6 +917,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
         g_fakeStop = false;
+        g_killer = 0;
         g_fakeHold = hold;
         g_used.clear();
         g_late.clear();
@@ -1492,7 +1496,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     if (type == GameObjectType::Slope) {
                         g_stopWhy = "moving slope";
                         g_fakeStop = true;
-                    } else g_fakeDead = true;
+                    } else { g_fakeDead = true; g_killer = m.obj->m_objectID; }
                 }
             }
             // still saws: don't rely on the game's collision call to report them
@@ -1500,7 +1504,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             for (auto o : saws) {
                 if (o->m_isNoTouch || o->m_isGroupDisabled || bot::isMover(o)) continue;
                 if (std::abs(o->getPositionX() - fake->getPositionX()) > roundRadius(o) + 60.f) continue;
-                if (touches(body2, o)) g_fakeDead = true;
+                if (touches(body2, o)) { g_fakeDead = true; g_killer = o->m_objectID; }
             }
             // no longer stops at triggers: keep looking, so portals past them are seen
             // only a cube in open air ignores a press
