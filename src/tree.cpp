@@ -27,6 +27,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+bool predictOrbMissed(int tick);
 void predictForgetPortals();
 void predictLenient(bool on);
 bool predictSaved();
@@ -48,7 +49,7 @@ namespace {
     constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
 
     using Key = std::tuple<int, long, long, long, long, int, bool, long>;
-    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; };
+    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; unsigned stamp = 0; };
     // a real death: the clicks that led to it, and when it happened
     // skip: clicks this close to the death don't count (-1 = margin())
     struct Fail { std::vector<int> flips; int tick; int skip = -1; };
@@ -163,6 +164,12 @@ namespace {
     std::vector<float> simX, simY;    // what the sim expects for the route being played
     bool mismatched = false;
     bool drifted = false;             // real player clearly left the route: don't reuse its rest
+    bool relearn = false;             // the sim was just corrected: search this chunk again
+    bool whole = false;               // setting: search on to the end of the level before playing
+    int offset = 0;                   // ticks of the replayed route already played
+    unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
+
+    int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
@@ -314,6 +321,7 @@ namespace {
             recent.clear();
             mismatched = false;
             drifted = false;
+            offset = 0;
             after = 0;
         }
         std::string clicks;
@@ -353,7 +361,9 @@ namespace {
         c.playedFar = true;
         auto const flips = c.bestFlips; // found() may change the lane
         note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
-        found(pl, flips, COMMIT * k, c.best);
+        auto p = pl->m_player1;
+        bool const flying = p->m_isDart || p->m_isShip || p->m_isBird || p->m_isSwing;
+        found(pl, flips, (flying ? COMMIT / 2 : COMMIT) * k, c.best);
         return phase != SEARCH;
     }
 
@@ -367,7 +377,7 @@ namespace {
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
-            c.replayOnly = true; // finer retry: exact full replays, no saved states
+            c.replayOnly = !whole; // finer retry: exact replays (too slow on a whole level)
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
@@ -381,6 +391,8 @@ namespace {
         // then no new clicks at all
         while (!chunks.back().split && c.probes < 3) {
             int const kind = c.probes++;
+            // nothing got even one step in: blind guesses only waste a death
+            if (kind > 0 && c.best == 0) continue;
             std::vector<int> flips;
             int len = COMMIT * k;
             if (kind == 0) {
@@ -404,6 +416,7 @@ namespace {
             simState.clear();
             blind = false;
             drifted = false;
+            offset = 0;
             note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, commit));
             phase = PLAY;
             return;
@@ -466,6 +479,7 @@ namespace {
         pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
         searchSec = 0.0;
+        relearn = false;
         bad.clear();
         blind = false;
         if (treeLabel) treeLabel->removeFromParent();
@@ -486,10 +500,12 @@ namespace {
     }
 
     // for each orb the last simulation touched, queue a press at every tick across it
-    void queueOrbs(Lane& l, std::vector<int> const& flips) {
+    void queueOrbs(Lane& l, std::vector<int> const& flips, int reach) {
         int const k = bot::tickScale();
+        int const first = whole ? reach - CHUNK * k : 0; // older spots were already tried
+        size_t const most = whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS;
         auto press = [&](int t, bool dash = false) {
-            if (t < 0 || l.orbSeen.size() >= MAX_ORB_PLANS) return;
+            if (t < 0 || t < first || l.orbSeen.size() >= most) return;
             std::vector<int> f;
             for (int x : flips) if (x < t - k) f.push_back(x);
             if (l.startHeld != (f.size() % 2 == 1)) { // holding: let go first
@@ -532,10 +548,14 @@ namespace {
         if (i >= 0 && predictResumeTick() + i < got) { got = predictResumeTick() + i; stopped = false; }
     }
 
+    bool pastEnd(PlayLayer* pl) {
+        return whole && !predictXs().empty() && predictXs().back() >= pl->m_levelLength;
+    }
+
     // one queued orb press, simulated from the checkpoint
     void tryOrb(PlayLayer* pl, Lane& c) {
         int const k = bot::tickScale();
-        int const chunk = CHUNK * k, ahead = COMMIT * k;
+        int const chunk = horizon(), ahead = COMMIT * k;
         auto flips = std::move(c.orbs.front());
         c.orbs.pop_front();
         // a plan that ends holding has no release after its press
@@ -565,7 +585,7 @@ namespace {
         if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
         if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
-        if (end >= chunk) return found(pl, flips, ahead, end);
+        if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
         Key const key = makeKey(end, y, vy, 0.5f, flags, down);
@@ -582,10 +602,13 @@ namespace {
     void advance(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
-        int const chunk = CHUNK * k, ahead = COMMIT * k;
+        int const chunk = horizon(), ahead = COMMIT * k;
         predictLenient(c.dec && c.dec <= k);
         if (!c.dec) {
-            c.dec = 12 * k;
+            // wave and ship need finer timing from the start (this also keeps
+            // the wave pass shallow enough to use saved states)
+            auto p = cur ? pl->m_player2 : pl->m_player1;
+            c.dec = (p->m_isDart ? 4 : p->m_isShip || p->m_isBird || p->m_isSwing ? 8 : 12) * k;
             note(fmt::format("SEARCH chunk {} tps {:.0f} from {}", chunks.size(), 1.0 / bot::stepSeconds(), where(pl)));
         }
         // Start from what the last search already checked, but don't play it yet:
@@ -603,9 +626,9 @@ namespace {
             c.tried = true;
             std::vector<int> known;
             bool const h = jumpinput::holding(cur ? pl->m_player2 : pl->m_player1);
-            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), chunk, known)) {
+            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), CHUNK * k, known)) {
                 // check a full chunk, play only half: never commit up to the edge of what was checked
-                found(pl, known, ahead, chunk);
+                found(pl, known, ahead, CHUNK * k);
                 // a stale remembered route failing says nothing about saved states
                 if (phase == SEARCH) c.replayOnly = false;
                 return;
@@ -647,11 +670,15 @@ namespace {
         simulating = true;
         int const depth = static_cast<int>(c.todo.size());
         bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
-        int const resume = dual || c.replayOnly ? -1 : n.slot;
-        predictResume(resume, !dual && !c.replayOnly && depth < SLOTS ? depth : -1);
+        bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
+        int const resume = dual || c.replayOnly || !fresh ? -1 : n.slot;
+        unsigned const parentStamp = n.stamp;
+        predictResume(resume, !dual && !c.replayOnly ? depth % SLOTS : -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
-        int const slot = predictSaved() ? depth : resume;
+        int const slot = predictSaved() ? depth % SLOTS : resume;
+        unsigned stamp = parentStamp;
+        if (predictSaved()) stamp = slotStamp[slot] = ++stampNo;
         c.sims++;
         c.stale++;
         total++;
@@ -659,7 +686,7 @@ namespace {
         // flying past a portal isn't a death: the finest pass allows it, or a portal
         // on another path blocks the only route
         if (miss >= 0 && miss < got && c.dec > k) { got = miss; stopped = false; }
-        if (got < chunk) queueOrbs(c, flips);
+        if (got < chunk) queueOrbs(c, flips, got);
         // the game already proved these clicks die, whatever the sim says
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
@@ -690,14 +717,15 @@ namespace {
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
         if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
-        if (end >= chunk) return found(pl, flips, ahead, end);
+        if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
-        // flying: 1 s of safety is enough to move on
-        if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
+        // flying: play 0.5 s once 1.25 s is safe, so a tight gap right after
+        // the checkpoint has already been seen
+        if (!whole && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flies ? 0.5f : c.dec > k ? 4.f : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.5f;
+        float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 1.f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.5f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
         if (c.seen.insert(key).second) {
             if (end > c.best) {
@@ -705,7 +733,7 @@ namespace {
                 c.bestFlips = flips;
                 c.stale = c.jumps = c.dry = 0;
             }
-            c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key});
+            c.todo.push_back(Node{std::move(flips), end, down, 0, slot, key, stamp});
         }
     }
 }
@@ -721,6 +749,7 @@ namespace tree {
         makeDrawing(pl);
         chunks.clear();
         helping = true;
+        whole = false;
         cur = 0;
         goal = diedAt + 1.0; // 1 s past where it kept dying
         phase = ARM;         // starts after the respawn
@@ -737,6 +766,8 @@ namespace tree {
         makeDrawing(pl);
 
         cur = 0;
+        relearn = false;
+        whole = Mod::get()->getSettingValue<bool>("tree-whole-level");
         chunks = {newChunk(pl, false, false)};
         chunks.back().cp = pl->markCheckpoint();
         phase = DEAD;
@@ -792,8 +823,14 @@ class $modify(TreePlayer, PlayerObject) {
             }
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
-                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1))
+                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
+            // the sim fired an orb 4 ticks ago and the game never did
+            if (i >= 4 && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 3.f
+                && predictOrbMissed(static_cast<int>(i) - 4 + offset)) {
+                relearn = true;
+                note(fmt::format("LEARNED orb needs a fresh click, x {:.1f}", getPositionX()));
+            }
             tickNo++;
         }
         PlayerObject::update(dt);
@@ -826,6 +863,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         for (int f : lane.plan)
             if (f < tickNo) fail.flips.push_back(f);
         lane.fails.push_back(std::move(fail));
+        lane.carryLen = 0; // that route is wrong from here on
         while (lane.todo.size() > 1 && lane.todo.back().tick >= tickNo) drop(lane);
         forget(chunks.back());
         trim(this);
@@ -864,7 +902,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             phase = SEARCH;
             return;
         }
-        if (phase != PLAY) return;
+        if (phase != PLAY || relearn) return; // relearn: the scheduler restarts the chunk
         bot::lookForMovers(this); // learn how things move as we play past them
         if (tickNo < commit) return;
         if (helping && m_gameState.m_levelTime >= goal) return handBack(this);
@@ -891,6 +929,28 @@ class $modify(TreePlayLayer, PlayLayer) {
                 if (f >= tickNo && f < checked) l.carry.push_back(f - tickNo);
             l.trust = l.carry;
             l.trustLen = std::max(0, l.carryLen);
+        }
+        // whole level: the rest of the route is already checked, play on
+        auto& l = next.lane[0];
+        int const k = bot::tickScale();
+        int const seg = std::min(COMMIT * k, l.carryLen - 120 * k);
+        if (whole && !next.split && !drifted && seg >= 48 * k) {
+            l.plan = l.carry;
+            l.checked = l.carryLen;
+            l.commit = commit = seg;
+            auto cut = [](auto& v) { v.erase(v.begin(), v.begin() + std::min<size_t>(v.size(), tickNo)); };
+            cut(simX);
+            cut(simY);
+            cut(simVy);
+            cut(simState);
+            offset += tickNo;
+            tickNo = 0;
+            pos[0] = pos[1] = 0;
+            recent.clear();
+            mismatched = false;
+            blind = false;
+            chunks.push_back(std::move(next));
+            return;
         }
         chunks.push_back(std::move(next));
         phase = SEARCH;
@@ -924,6 +984,26 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        // don't play on (or checkpoint) a route built on the old guess
+        if (relearn && phase == PLAY && pl && !pl->m_isPaused && !chunks.empty()) {
+            relearn = false;
+            auto& ch = chunks.back();
+            for (auto& l : ch.lane) {
+                l.todo = {root(l.startHeld)};
+                l.seen.clear();
+                l.orbs.clear();
+                l.orbSeen.clear();
+                l.shelf.clear();
+                l.carry.clear();
+                l.carryLen = l.trustLen = 0;
+                l.commit = l.dec = l.sims = l.best = l.stale = l.jumps = l.dry = 0;
+                l.tried = true; // the remembered route was checked with the old guess
+            }
+            cur = 0;
+            trim(pl);
+            phase = DEAD;
+            pl->resetLevel();
+        }
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
