@@ -1,5 +1,6 @@
 
 
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -120,7 +121,7 @@ namespace {
     struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; };
     bool same(Spot const& a, Spot const& b) {
         // wave and ship: a fraction of a unit or of speed decides the next gap
-        return std::abs(a.x - b.x) < 3.f && std::abs(a.y - b.y) < (a.flies ? 0.4f : 3.f)
+        return std::abs(a.x - b.x) < (a.flies ? 0.25f : 3.f) && std::abs(a.y - b.y) < (a.flies ? 0.4f : 3.f)
             && std::abs(a.vy - b.vy) < (a.flies ? 0.1f : 0.6f)
             && a.state == b.state && a.held == b.held;
     }
@@ -399,6 +400,11 @@ namespace {
         // 2-player dual: the other player needs a route too before playing
         if (ch.split && !ch.lane[1 - cur].commit) {
             cur = 1 - cur;
+            // progress is measured per player: without this the second one has to
+            // get past the first one's farthest point before the give-up timer resets
+            reached = ch.time;
+            reachedAt = searchSec;
+            rescues = 0;
             return;
         }
         commit = ch.split ? std::min(ch.lane[0].commit, ch.lane[1].commit) : upTo;
@@ -675,7 +681,7 @@ namespace {
         // don't replay the whole route for every orb press: start from the deepest
         // saved state on this branch that shares its clicks and comes before the press
         int from = -1;
-        if (!c.replayOnly && !pl->m_gameState.m_isDualMode) {
+        if (!c.replayOnly && (!pl->m_gameState.m_isDualMode || bot::split(pl))) {
             for (size_t d = c.todo.size(); d-- > 0;) {
                 auto const& n = c.todo[d];
                 if (n.tick > press - k || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
@@ -735,7 +741,7 @@ namespace {
             // the wave pass shallow enough to use saved states)
             auto p = cur ? pl->m_player2 : pl->m_player1;
             c.dec = (p->m_isDart ? 4 : p->m_isShip || p->m_isBird || p->m_isSwing ? 8 : 12) * k;
-            note(fmt::format("SEARCH chunk {} tps {:.0f} from {}", chunks.size(), 1.0 / bot::stepSeconds(), where(pl)));
+            note(fmt::format("SEARCH chunk {} player {} tps {:.0f} p1 {}", chunks.size(), cur + 1, 1.0 / bot::stepSeconds(), where(pl)));
         }
         // Start from what the last search already checked, but don't play it yet:
         // search on from shortly before its end, so there is room to steer
@@ -829,7 +835,8 @@ namespace {
         points.clear();
         simulating = true;
         int const depth = static_cast<int>(c.todo.size());
-        bool const dual = pl->m_gameState.m_isDualMode; // two players: always replay
+        // both players on one button: always replay. 2-player searches one at a time
+        bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
         int const resume = dual || c.replayOnly || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
@@ -1009,6 +1016,24 @@ class $modify(TreePlayer, PlayerObject) {
                         noteNearby(pl, this);
                         for (auto const& line : recent) note(line);
                         after = 8;
+                    }
+                }
+            }
+            // speed portals only show in x. Act only on the step where the sim's
+            // speed changed, so other x errors never teach a portal anything
+            if (i < simX.size()) {
+                float const err = getPositionX() - simX[i];
+                if (std::abs(err) > 0.5f) drifted = true;
+                if (i >= 3) {
+                    float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
+                    if (std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 1.5f) {
+                        int const at = static_cast<int>(i) - 2 + offset;
+                        bool const late = err * change < 0.f; // the game still has the old speed
+                        if (late ? predictLate(at) : predictEarly(at)) {
+                            relearn = !realRun;
+                            note(fmt::format("LEARNED {} speed portal at x {:.1f} (off {:.3f})",
+                                late ? "late" : "early", getPositionX(), err));
+                        }
                     }
                 }
             }
@@ -1214,7 +1239,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         next.start = {m_player1->getPositionX(), m_player1->getPositionY(),
             static_cast<float>(m_player1->m_yVelocity),
             (m_player1->m_isOnGround ? 1 : 0) | (m_player1->m_isUpsideDown ? 2 : 0), held[0],
-            m_player1->m_isShip || m_player1->m_isDart};
+            m_player1->m_isShip || m_player1->m_isDart
+                || m_player1->m_isBird || m_player1->m_isSwing};
         for (int side = 0; side < 2; side++) {
             auto const& done = chunks.back().lane[side];
             auto& l = next.lane[side];
