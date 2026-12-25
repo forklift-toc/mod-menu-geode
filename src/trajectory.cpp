@@ -624,7 +624,12 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         GJBaseGameLayer::playerTouchedRing(player, object);
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
-        if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "trigger"; g_fakeStop = true; return; }
+        if (g_fakePlayer && player == g_fakePlayer) {
+            // same rule as passed triggers: only stop for ones that change the player
+            int const id = object ? object->m_objectID : 0;
+            if (id == 2066 || id == 1935 || id == 3022) { g_stopWhy = "trigger"; g_fakeStop = true; }
+            return; // never fire it for real
+        }
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
     void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
