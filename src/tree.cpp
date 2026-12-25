@@ -527,8 +527,15 @@ namespace {
         chunks.pop_back();
         chunks.back().dead.push_back(failed);
         variety++;
+        // Flying: a bad alignment is set long before the gap that shows it. Each
+        // dead end at the same wall goes back one more chunk (up to 3 extra)
+        static float wallX = 0.f;
+        static int wallHits = 0;
+        if (failed.x > wallX + 200.f || failed.x < wallX - 1200.f) { wallX = failed.x; wallHits = 0; }
+        else wallHits++;
+        int extra = failed.flies ? std::min(wallHits, 3) : 0;
         // a chunk that only moved a few ticks holds no real choice: go back past it
-        while (chunks.size() > 1 && chunks.back().lane[0].commit < 48 * k) {
+        while (chunks.size() > 1 && (chunks.back().lane[0].commit < 48 * k || extra-- > 0)) {
             trim(pl);
             if (list && list->count() > 0) pl->removeCheckpoint(false);
             Spot const spot = chunks.back().start;
