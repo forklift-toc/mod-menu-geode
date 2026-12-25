@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -600,7 +599,7 @@ namespace {
         // flying: 1 s of safety is enough to move on
         if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
-        float const cell = flies && c.dec > k ? 4.f : 0.5f;
+        float const cell = !flies ? 0.5f : c.dec > k ? 4.f : 2.f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
         if (c.seen.insert(key).second) {
             if (end > c.best) {
