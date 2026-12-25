@@ -1,3 +1,4 @@
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -25,6 +26,7 @@ void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
 void predictForgetPortals();
+void predictLenient(bool on);
 bool predictSaved();
 int predictClick();
 char const* predictWhy();
@@ -208,6 +210,7 @@ namespace {
     void stop(PlayLayer* pl, char const* why) {
         phase = OFF;
         helping = false;
+        predictLenient(false);
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) {
             setHold(pl, 0, false);
@@ -384,6 +387,7 @@ namespace {
             int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
             while (l.todo.size() > 1 && l.todo.back().tick > target) shelve(l);
             l.stale = l.dry = 0;
+            l.best = l.todo.back().tick;
         }
         forget(prev);
         phase = DEAD;
@@ -503,6 +507,7 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         int const chunk = CHUNK * k, ahead = COMMIT * k;
+        predictLenient(c.dec && c.dec <= k);
         if (!c.dec) {
             c.dec = 12 * k;
             note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
