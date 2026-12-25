@@ -7,6 +7,7 @@ static int g_killer = 0; // object id that ended the last prediction (0 = unknow
 int predictKiller() { return g_killer; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
+static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
@@ -26,7 +27,7 @@ void predictLenient(bool on) { g_lenient = on; }
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
 static std::vector<KillZone> g_zones;
-void predictForgetPortals() { g_slow.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
+void predictForgetPortals() { g_slow.clear(); g_early.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -44,6 +45,16 @@ bool predictLate(int tick) {
             int& wait = g_slow[obj];
             if (wait >= 2) return false;
             wait++;
+            return true;
+        }
+    return false;
+}
+bool predictEarly(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) {
+            int& step = g_early[obj];
+            if (step >= 2) return false;
+            step++;
             return true;
         }
     return false;
@@ -674,7 +685,14 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             if (portals.count(id)) {
                 auto box = player->getObjectRect();
                 // a bare edge touch flips a step later
-                if (id == 10 || id == 11 || id == 2926)
+                auto const early = g_early.find(obj);
+                if (early != g_early.end()) {
+                    // first the exact edge, then one unit ahead of it
+                    float const pad = early->second > 1 ? 1.1f : 0.f;
+                    box = CCRect(box.origin.x - pad, box.origin.y - pad,
+                                 box.size.width + 2 * pad, box.size.height + 2 * pad);
+                }
+                else if (id == 10 || id == 11 || id == 2926)
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
                 if (touches(box, obj) && !g_used.count(obj)) {
