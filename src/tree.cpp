@@ -87,6 +87,7 @@ namespace {
         int trustLen = 0;
         int probes = 0;              // guesses already handed to the real game
         std::set<std::vector<int>> orbSeen;
+        std::deque<std::vector<int>> late; // presses late in an orb, only when stuck
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
     };
@@ -480,6 +481,7 @@ namespace {
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
+            c.late.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
             if (extensions < 3) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
@@ -563,6 +565,7 @@ namespace {
                 l.fails.push_back(std::move(trap));
             }
             l.orbs.clear();
+            l.late.clear();
             if (l.todo.empty()) continue;
             // changes after the played part would lead to this same dead end
             int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
@@ -621,8 +624,10 @@ namespace {
         int const first = whole ? reach - CHUNK * k : 0; // older spots were already tried
         int const stride = std::clamp(l.dec, 1, k); // every tick on the finest pass
         size_t const most = (whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS) * (k / stride);
-        auto press = [&](int t, bool dash = false) {
-            if (t < 0 || t < first || l.orbSeen.size() >= most) return;
+        auto press = [&](int t, bool dash = false, bool isLate = false) {
+            // late presses have their own room, so they never push out normal ones
+            if (t < 0 || t < first || l.orbSeen.size() >= (isLate ? most * 2 : most)) return;
+            auto& q = isLate ? l.late : l.orbs;
             std::vector<int> f;
             for (int x : flips) if (x < t - k) f.push_back(x);
             if (l.startHeld != (f.size() % 2 == 1)) { // holding: let go first
@@ -633,18 +638,28 @@ namespace {
             // a dash lasts only while held: keep holding first, then let go
             // after different lengths
             if (dash) {
-                if (l.orbSeen.insert(f).second) l.orbs.push_back(f);
+                if (l.orbSeen.insert(f).second) q.push_back(f);
                 for (int len : {8, 16, 24, 32, 48, 64, 96}) {
                     auto g = f;
                     g.push_back(t + len * k);
-                    if (l.orbSeen.insert(g).second) l.orbs.push_back(std::move(g));
+                    if (l.orbSeen.insert(g).second) q.push_back(std::move(g));
                 }
             }
             f.push_back(t + 4 * k);
-            if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
+            if (l.orbSeen.insert(f).second) q.push_back(std::move(f));
         };
-        for (int ring : predictRings())
-            for (int t = ring - 3 * k; t <= ring + 24 * k; t += stride) press(t, predictDashAt(ring));
+        for (int ring : predictRings()) {
+            // every 4th press first, then the gaps: same presses, but a wide
+            // window is found sooner. Whole level pops from the back, so reversed
+            for (int pass = 0; pass < 2; pass++)
+                for (int t = ring - 3 * k; t <= ring + 24 * k; t += stride) {
+                    bool const coarse = (t - (ring - 3 * k)) % (4 * stride) == 0;
+                    if (coarse == (pass == (whole ? 1 : 0))) press(t, predictDashAt(ring));
+                }
+            // an orb can be touched for longer than 24 steps
+            for (int t = ring + 24 * k + stride; t <= ring + 48 * k; t += stride)
+                press(t, predictDashAt(ring), true);
+        }
         // frame perfects: press on the exact step of a landing or of leaving a block
         auto const& st = predictStates();
         int const base = predictResumeTick();
@@ -797,6 +812,8 @@ namespace {
                 c.orbs.pop_back();
             }
         }
+        // stuck: now try the late orb presses too
+        if (c.orbs.empty() && !c.late.empty() && (c.stale >= STALL || c.todo.empty())) c.orbs.swap(c.late);
         // take turns: orb presses must not starve the normal search
         if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
@@ -1010,7 +1027,9 @@ class $modify(TreePlayer, PlayerObject) {
                     if (mismatched) { // shows if the game is a step late or never does it
                         note(recent.back());
                         after--;
-                    } else if (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly)) {
+                    } else if (!(state == simState[i] && (state & 1) && std::abs(y - simY[i]) <= 1.01f
+                            && std::abs(vy - simVy[i]) < 0.01f) // 1 unit ground jitter
+                        && (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly))) {
                         mismatched = true;
                         note(fmt::format("MISMATCH tick {} x {:.1f} dashing {}", tickNo, getPositionX(), +m_isDashing));
                         note(fmt::format("  slope on {} was {} angle {:.1f} slopeVel {:.2f} curYVel {:.2f}",
@@ -1137,6 +1156,10 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
         noteNearby(this, player);
+        if (logging() && !mismatched) {
+            note(fmt::format("  no mismatch before death, sim checked {} ticks", simY.size()));
+            for (auto const& line : recent) note(line);
+        }
         // the killer is reported far from where we died: it follows the player
         if (obj) {
             auto const box = obj->getObjectRect();
@@ -1163,6 +1186,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         for (int f : lane.plan)
             if (f < tickNo) fail.flips.push_back(f);
         lane.fails.push_back(std::move(fail));
+        // a used up try limit must not end the search right after a death
+        lane.sims = std::min(lane.sims, MAX_SIMS - 2000);
         lane.carryLen = 0; // that route is wrong from here on
         // the game disproved the far route: don't make later ones beat it
         lane.farPlayed = std::min(lane.farPlayed, offset + tickNo);
@@ -1325,6 +1350,7 @@ class $modify(TreeScheduler, CCScheduler) {
                 l.seen.clear();
                 l.orbs.clear();
                 l.orbSeen.clear();
+                l.late.clear();
                 l.shelf.clear();
                 l.carry.clear();
                 l.carryLen = l.trustLen = 0;
