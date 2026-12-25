@@ -68,7 +68,9 @@ namespace {
         bool replayOnly = false;     // set once saved states prove wrong here
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
-        bool playedFar = false;      // farthest branch already handed to the game
+        int farPlayed = 0;           // length of the last far branch handed to the game
+        std::vector<int> known;      // remembered route the sim refused
+        int knownLen = 0;
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
@@ -387,8 +389,9 @@ namespace {
     // If it was a trap, the dead end is remembered and these clicks are not reused
     bool playFarthest(PlayLayer* pl, Lane& c) {
         int const k = bot::tickScale();
-        if (chunks.back().split || c.playedFar || c.best < CHUNK * k * 3 / 4) return false;
-        c.playedFar = true;
+        // again only when at least 0.5 s farther than the last one played
+        if (chunks.back().split || c.best < std::max(CHUNK * k * 3 / 4, c.farPlayed + 120 * k)) return false;
+        c.farPlayed = c.best;
         auto const flips = c.bestFlips; // found() may change the lane
         note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
         auto p = pl->m_player1;
@@ -419,6 +422,16 @@ namespace {
         // stretches the real player then walked through). Before going back, let
         // the real game try: the last search's route, then the farthest branch,
         // then no new clicks at all
+        // the real game played these clicks before, so they are the best guess
+        if (!chunks.back().split && c.knownLen > 0) {
+            int const len = c.knownLen;
+            c.knownLen = 0;
+            if (repeats(c.fails, c.known, len) < 0) {
+                note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
+                playReal(pl, c, c.known, len, 0);
+                return;
+            }
+        }
         while (!chunks.back().split && c.probes < 3) {
             int const kind = c.probes++;
             // nothing got even one step in: blind guesses only waste a death
@@ -650,13 +663,12 @@ namespace {
                 found(pl, known, ahead, CHUNK * k);
                 // a stale remembered route failing says nothing about saved states
                 if (phase == SEARCH) c.replayOnly = false;
-                // the sim refused it, but the real game already played these clicks
-                // up to the last one, so trust the game over the sim
+                // the sim refused it: search first, and keep it for if that fails
                 if (phase == SEARCH && !chunks.back().split && !known.empty()) {
                     int const len = std::min(ahead, known.back() + 1);
-                    if (len >= 48 * k && repeats(c.fails, known, len) < 0) {
-                        note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
-                        playReal(pl, c, std::move(known), len, 0);
+                    if (len >= 48 * k) {
+                        c.known = std::move(known);
+                        c.knownLen = len;
                     }
                 }
                 return;
@@ -796,9 +808,9 @@ namespace tree {
         cur = 0;
         relearn = false;
         whole = Mod::get()->getSettingValue<bool>("tree-whole-level");
-        chunks = {newChunk(pl, false, false)};
-        chunks.back().cp = pl->markCheckpoint();
-        phase = DEAD;
+        chunks.clear();
+        pl->markCheckpoint();
+        phase = ARM; // the search starts after one real step, at the right TPS
         pl->resetLevel();
     }
 }
@@ -853,6 +865,12 @@ class $modify(TreePlayer, PlayerObject) {
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
                 && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
+            // the sim changed speed at a mode portal and the game still has the old one
+            else if (i > 0 && i < simVy.size()
+                && std::abs(simVy[i] - simVy[i - 1]) > 1.f
+                && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
+                && predictLate(static_cast<int>(i) - 1 + offset))
+                note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
             // the sim fired an orb 2 ticks ago and the game didn't
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
                 int const now = static_cast<int>(i) + offset;
