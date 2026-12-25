@@ -2,6 +2,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -588,6 +589,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             if (g_used.count(object)) return;
+            // one click fires one blue orb: two overlapping ones would flip gravity back
+            if (shared && object->m_objectID == 84)
+                for (auto const& f : g_fired)
+                    if (f.first == g_simTick && f.second->m_objectID == 84) return;
             // toggled off, or proven missing in the real game
             if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && g_ghost.count(object))) return;
             if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 0) return;
