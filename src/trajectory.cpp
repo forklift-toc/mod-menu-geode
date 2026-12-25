@@ -26,7 +26,10 @@ bool predictLate(int tick) {
 bool predictSaved() { return g_saved; }
 // could the hidden player still fire an orb with the press it is holding?
 int predictClick() {
-    return g_fakePlayer ? (g_fakePlayer->m_stateRingJump ? 1 : 0) | (g_fakePlayer->m_jumpBuffered ? 2 : 0) : 0;
+    if (!g_fakePlayer) return 0;
+    // mini and dashing go in too, or the tree merges them with normal states
+    return (g_fakePlayer->m_stateRingJump ? 1 : 0) | (g_fakePlayer->m_jumpBuffered ? 2 : 0)
+        | (g_fakePlayer->m_vehicleSize < 1.f ? 4 : 0) | (g_fakePlayer->m_isDashing ? 8 : 0);
 }
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
