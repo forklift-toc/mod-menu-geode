@@ -50,6 +50,7 @@ namespace bot {
     std::vector<cocos2d::CCPoint>* trace(); // predictPlan writes its path here
     int speed();
     int tickScale(); // physics steps per 1/240 s (4 at 960 TPS)
+    double stepSeconds(); // exact length of one physics step
     void resume(PlayLayer* pl); // take over again after a tree search rescue
     void setSpeed(int v);
 }
