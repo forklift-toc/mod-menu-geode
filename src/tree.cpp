@@ -27,7 +27,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
-bool predictOrbMissed(int tick);
+int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
 void predictLenient(bool on);
 bool predictSaved();
@@ -167,6 +167,7 @@ namespace {
     bool relearn = false;             // the sim was just corrected: search this chunk again
     bool whole = false;               // setting: search on to the end of the level before playing
     int offset = 0;                   // ticks of the replayed route already played
+    int firstOff = -1;                // route tick where the real y velocity first differed
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
@@ -322,6 +323,7 @@ namespace {
             mismatched = false;
             drifted = false;
             offset = 0;
+            firstOff = -1;
             after = 0;
         }
         std::string clicks;
@@ -417,6 +419,7 @@ namespace {
             blind = false;
             drifted = false;
             offset = 0;
+            firstOff = -1;
             note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, commit));
             phase = PLAY;
             return;
@@ -825,11 +828,17 @@ class $modify(TreePlayer, PlayerObject) {
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
                 && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
-            // the sim fired an orb 4 ticks ago and the game never did
-            if (i >= 4 && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 3.f
-                && predictOrbMissed(static_cast<int>(i) - 4 + offset)) {
-                relearn = true;
-                note(fmt::format("LEARNED orb needs a fresh click, x {:.1f}", getPositionX()));
+            // the sim fired an orb 2 ticks ago and the game didn't
+            if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
+                int const now = static_cast<int>(i) + offset;
+                if (firstOff < 0) firstOff = now;
+                if (firstOff >= now - 2) { // the difference starts at that orb
+                    if (int const why = predictOrbMissed(now - 2, this)) {
+                        relearn = true;
+                        note(fmt::format("LEARNED {} at x {:.1f}",
+                            why == 1 ? "orb needs a fresh click" : "orb is not there", getPositionX()));
+                    }
+                }
             }
             tickNo++;
         }
