@@ -119,6 +119,7 @@ void predictIgnore(GameObject* portal) { g_ignored.insert(portal); }
 static CCPoint g_other{0.f, 0.f}; // dual: player 2 end height and speed
 CCPoint predictOther() { return g_other; }
 std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
+static double g_timeStep = 0.0;
 static float g_realDt = 0.25f; // step the game last used for the real player
 static bool g_dtSeen = false;  // false until a real step since the last reset
 bool predictStepKnown() { return g_dtSeen; }
@@ -391,6 +392,11 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
+            // how much the slope clock moves per step, measured on the real player
+            static double last = 0.0;
+            double const d = m_totalTime - last;
+            if (d > 0.0 && d < 0.05) g_timeStep = d;
+            last = m_totalTime;
             g_dtSeen = true;
         }
         PlayerObject::update(dt);
@@ -1124,6 +1130,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
             fake->updateInternalActions(step);
+            fake->m_totalTime += g_timeStep; // or a slope launch never builds up
             fake->update(step);
             // never let the hidden player touch a dual portal
             auto box = fake->getObjectRect();
@@ -1476,6 +1483,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
             fake->updateInternalActions(g_realDt);
+            fake->m_totalTime += g_timeStep; // or a slope launch never builds up
             fake->update(g_realDt);
             // spider: if the press did not teleport the hidden player, do it here
             if (pressed && fake->m_isSpider && wasGround && fake->m_isUpsideDown == wasFlipped)
@@ -1494,7 +1502,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // Above 240 TPS the game throws the player off a slope harder than the
             // hidden player gets thrown, by the ratio of the step lengths (seen at
             // 600 TPS: 15.78 real, 6.31 simulated). At 240 TPS this changes nothing
-            if (!held && wasGround && wasSlope && !fake->m_isOnGround && g_used.size() == usedBefore
+            if (g_timeStep <= 0.0 && !held && wasGround && wasSlope && !fake->m_isOnGround && g_used.size() == usedBefore
                 && fake->m_isUpsideDown == wasFlipped
                 && (wasFlipped ? -fake->m_yVelocity : fake->m_yVelocity) > 2.0)
                 fake->m_yVelocity *= 0.25 / g_realDt;
@@ -1530,6 +1538,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 p2->resetTouchedRings(false);
                 p2->resetCollisionLog(false);
                 p2->updateInternalActions(g_realDt);
+                p2->m_totalTime += g_timeStep; // or a slope launch never builds up
                 p2->update(g_realDt);
                 collideFake(this, p2, g_realDt);
                 p2->updateSpecial(g_realDt);
