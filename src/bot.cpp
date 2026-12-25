@@ -19,6 +19,7 @@ using namespace geode::prelude;
 
 // defined in main.cpp: orb touches of the last prediction
 std::vector<int> const& predictRings();
+bool predictDashAt(int tick);
 char const* predictWhy();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
@@ -413,6 +414,8 @@ namespace {
                 for (int x : flips) if (x < t - 1) f.push_back(x);
                 if (cur().held != (f.size() % 2 == 1)) f.push_back(t - 1); // let go first
                 f.push_back(t);
+                // a dash lasts only while held: try keeping it first
+                if (predictDashAt(ring) && q.orbSeen.insert(f).second) q.orbs.push_back(f);
                 f.push_back(t + 4 * k);
                 if (q.orbSeen.insert(f).second) q.orbs.push_back(f);
             }
@@ -464,6 +467,8 @@ namespace {
         q.active = true;
         // one short hitch at most: play the best found and learn from dying
         q.budget = deepOn() ? 50.0 : 20.0;
+        // dying over and over here (a frame perfect): search longer, up to 1 s
+        if (stuck >= 2) q.budget = std::min(q.budget * 5.0 * stuck, 1000.0);
         clearSwarm(pl);
         // no new input first, then letting go, then the rest of the old plan
         q.list.push_back({});
