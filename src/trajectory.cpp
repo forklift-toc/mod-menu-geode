@@ -1417,10 +1417,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 pressed = held;
                 if (held) {
                     g_pressTick = i;
+                    // like the game: an orb we are already in takes the click instead
+                    // of a ground jump. The hidden player's own orb list stays empty
+                    // (we intercept the touch), so hide the ground from pushButton
+                    bool const ground = fake->m_isOnGround;
+                    bool orb = false;
+                    for (auto ring : inside)
+                        if (ring && !g_used.count(ring) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
+                            && !g_ghost.count(ring)
+                            && (ring->m_isMultiActivate || !g_src || !ring->hasBeenActivatedByPlayer(g_src))) orb = true;
+                    if (orb) fake->m_isOnGround = false;
+                    size_t const before = g_used.size();
                     fake->pushButton(PlayerButton::Jump);
-                    // like the game: an orb we are already in fires before the player moves
                     g_fakeHold = true;
                     for (auto ring : inside) this->playerTouchedRing(fake, ring);
+                    if (orb && g_used.size() == before) fake->m_isOnGround = ground; // none fired
                 }
                 else fake->releaseButton(PlayerButton::Jump);
                 pos++;
