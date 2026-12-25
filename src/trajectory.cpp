@@ -41,6 +41,8 @@ static std::vector<RingObject*> g_touching; // orbs the hidden player overlapped
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
+static std::set<int> g_dashTicks; // ticks where a dash orb was first touched
+bool predictDashAt(int tick) { return g_dashTicks.count(tick) > 0; }
 // first tick at which the path flew past a portal it should take (-1 = none)
 static int g_missTick = -1;
 int predictMissed() { return g_missTick; }
@@ -563,7 +565,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             g_onRing = true;
             if (object) g_touching.push_back(object);
             // remember where orbs are, clicked or not
-            if (object && g_ringsMet.insert(object).second) g_ringTicks.push_back(g_simTick);
+            if (object && g_ringsMet.insert(object).second) {
+                g_ringTicks.push_back(g_simTick);
+                if (object->m_objectID == 1704 || object->m_objectID == 1751) g_dashTicks.insert(g_simTick);
+            }
             // orbs touched on the same tick share one click
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
@@ -1755,6 +1760,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
                 int* flags, bool* stopped) {
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
+    g_dashTicks.clear(); // filled by both players
     if (bot::split(pl)) { // separate buttons: only the player being searched
         auto p = bot::side() ? pl->m_player2 : pl->m_player1;
         int const life = layer->predict(p, true, ticks, flips, y, vy, flags, &stop);
