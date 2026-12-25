@@ -105,66 +105,17 @@ static std::map<int, Boost> const BAKED = {
     {3507, {7.680000305175781, false}},
     {3503, {12.8, false}},
     {3511, {12.8, false}},
-    {3512, {9.6, false}},
     {3514, {9.6, false}},
     {3515, {7.68, false}},
-    {3600, {11.18, false}},
-    {3601, {8.984, false}},
-    {3602, {11.18, false}},
-    {3603, {8.944, false}},
     {3605, {8.944, false}},
-    {3606, {7.826, false}},
-    {3607, {6.2608, false}},
-    {3610, {10.062, false}},
-    {3612, {7.994, false}},
-    {3613, {6.2888, false}},
-    {3614, {6.852, false}},
-    {8400, {-4.472, true}},
-    {8401, {-3.6545, true}},
-    {8403, {-3.5775, true}},
-    {8406, {-3.1304, true}},
-    {8407, {-2.50425, true}},
     {8409, {-3.6545, true}},
-    {8412, {-3.1304, true}},
-    {8413, {-2.51545, true}},
-    {8414, {-2.5488, true}},
-    {8415, {-2.1561, true}},
     {14003, {4.48, false}},
-    {14007, {5.376, false}},
     {14011, {8.32, false}},
-    {14012, {6.72, false}},
     {14014, {6.24, false}},
-    {14100, {8.222, false}},
-    {14102, {3.929, false}},
-    {14103, {3.38, false}},
-    {14104, {4.696, false}},
-    {14105, {3.837, false}},
-    {14106, {6.0263, false}},
-    {14107, {4.8209, false}},
-    {14110, {8.05, false}},
-    {14111, {6.44, false}},
-    {14112, {5.7554, false}},
-    {14114, {4.9332, false}},
-    {102200, {11.18, true}},
-    {102201, {9.136, true}},
-    {102203, {6.395, true}},
-    {102205, {8.944, true}},
-    {102206, {7.826, true}},
-    {102207, {6.2608, true}},
-    {102212, {7.861, true}},
-    {102214, {6.852, true}},
-    {102215, {5.3904, true}},
     {133003, {-14, false}},
     {133206, {12, false}},
-    {133212, {12, false}},
-    {133213, {9.6, false}},
     {133214, {12, false}},
-    {133300, {15.428, false}},
-    {133302, {10.62, false}},
     {133303, {12.522, false}},
-    {133304, {10.832, false}},
-    {133305, {12.164, false}},
-    {133307, {8.3895, false}},
     {133311, {11.448, false}},
     {133314, {9.2982, false}},
     {133315, {7.4388, false}},
@@ -999,6 +950,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isOnSlope = src->m_isOnSlope;
         fake->m_wasOnSlope = src->m_wasOnSlope;
         fake->m_yVelocityBeforeSlope = src->m_yVelocityBeforeSlope;
+        // slope timing and strength, for a search that starts on a slope
+        fake->m_totalTime = src->m_totalTime;
+        fake->m_slopeStartTime = src->m_slopeStartTime;
+        fake->m_slopeEndTime = src->m_slopeEndTime;
+        fake->m_slopeVelocity = src->m_slopeVelocity;
+        fake->m_currentSlopeYVelocity = src->m_currentSlopeYVelocity;
+        fake->m_slopeAngle = src->m_slopeAngle;
+        fake->m_slopeAngleRadians = src->m_slopeAngleRadians;
         fake->m_touchingGround = src->m_touchingGround;
         fake->m_accelerationOrSpeed = src->m_accelerationOrSpeed;
         fake->m_isAccelerating = src->m_isAccelerating;
@@ -1362,6 +1321,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             bool pressed = false;
             bool const wasGround = fake->m_isOnGround, wasFlipped = fake->m_isUpsideDown;
+            bool const wasSlope = fake->m_isOnSlope || fake->m_wasOnSlope;
+            size_t const usedBefore = g_used.size();
             g_simTick = i;
             auto const inside = std::move(g_touching);
             g_touching.clear();
@@ -1396,6 +1357,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->updateSpecial(g_realDt);
             fake->updateRotation(g_realDt);
             keepInCorridor(fake);
+            // Above 240 TPS the game throws the player off a slope harder than the
+            // hidden player gets thrown, by the ratio of the step lengths (seen at
+            // 600 TPS: 15.78 real, 6.31 simulated). At 240 TPS this changes nothing
+            if (!held && wasGround && wasSlope && !fake->m_isOnGround && g_used.size() == usedBefore
+                && fake->m_isUpsideDown == wasFlipped
+                && (wasFlipped ? -fake->m_yVelocity : fake->m_yVelocity) > 2.0)
+                fake->m_yVelocity *= 0.25 / g_realDt;
             // a passed-by-position trigger changes the level: unknown from here
             for (auto t : bot::triggers()) {
                 auto e = static_cast<EffectGameObject*>(t);
