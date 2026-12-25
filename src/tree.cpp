@@ -30,6 +30,7 @@ int predictResumeTick();
 bool predictLate(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
+void predictKillZone(float x, float y, bool floor);
 void predictLenient(bool on);
 bool predictSaved();
 int predictClick();
@@ -913,6 +914,15 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
+        // the killer is reported far from where we died: it follows the player
+        if (obj) {
+            auto const box = obj->getObjectRect();
+            float const px = player->getPositionX(), py = player->getPositionY();
+            if (px < box.getMinX() - 30.f || px > box.getMaxX() + 30.f) {
+                predictKillZone(px, py, obj->getPositionY() < py);
+                note(fmt::format("LEARNED kill height y {:.1f} at x {:.1f}", py, px));
+            }
+        }
         // died inside the part the sim had checked: remember it
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
         phase = DEAD;
@@ -948,7 +958,11 @@ class $modify(TreePlayLayer, PlayLayer) {
         // a full restart removed our checkpoint: the saved route no longer lines up
         CCObject* mine = chunks.back().cp.data();
         if (mine && (!m_checkpointArray || !m_checkpointArray->containsObject(mine)))
+        {
+            note(fmt::format("CHECKPOINT missing: {} in list, chunk {}",
+                m_checkpointArray ? m_checkpointArray->count() : 0, chunks.size()));
             return stop(this, "Tree: level restarted, search stopped");
+        }
         setHold(this, 0, chunks.back().lane[0].startHeld);
         setHold(this, 1, chunks.back().lane[1].startHeld);
         phase = SEARCH;
