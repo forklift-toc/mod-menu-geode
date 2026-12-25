@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -72,6 +71,7 @@ namespace {
         std::set<std::vector<int>> orbSeen;
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
+        bool realTried = false;      // searched in the real game already
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -114,7 +114,7 @@ namespace {
         bool split = false;
     };
 
-    enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK }; // ARM, MARK: rescue starting
+    enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK, REAL }; // ARM, MARK: rescue starting
     constexpr int RESCUE_TRIES = 5000;
     bool helping = false;            // rescuing the live bot
     double goal = 0.0;               // level time to reach before handing back
@@ -127,6 +127,44 @@ namespace {
     size_t pos[2] = {0, 0};
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
+
+    // ---- real game search: used where the sim finds no route ----
+    // Depth first over "toggle the button or not" every few ticks, always
+    // replayed from the chunk checkpoint. The game decides what dies
+    constexpr int REAL_GOAL = 240;   // survive this long (1 s)
+    constexpr int REAL_KEEP = 120;   // then lock in this much
+    constexpr int REAL_TRIES = 2000; // then give up
+    using Spotted = std::tuple<int, long, long, int, bool>;
+    struct Real {
+        bool on = false, play = false; // play: replaying a found route next
+        std::vector<char> choice;      // one per decision: 1 = toggle there
+        std::set<Spotted> seen;        // states already explored
+        int step = 8, tries = 0, farthest = 0;
+        enum Next { NONE, REDO, FOUND, FAIL } next = NONE;
+    } real;
+
+    std::vector<int> realFlips(int upTo) {
+        std::vector<int> out;
+        int const step = real.step * bot::tickScale();
+        for (size_t i = 0; i < real.choice.size(); i++)
+            if (real.choice[i] && static_cast<int>(i) * step < upTo) out.push_back(static_cast<int>(i) * step);
+        return out;
+    }
+    // this run ended at tick t: move on to the next untried one
+    bool realNext(int t) {
+        real.tries++;
+        real.farthest = std::max(real.farthest, t);
+        if (real.tries >= REAL_TRIES) return false;
+        size_t const step = static_cast<size_t>(real.step * bot::tickScale());
+        size_t const made = (static_cast<size_t>(std::max(0, t - 1)) + step - 1) / step;
+        if (real.choice.size() > made) real.choice.resize(made);
+        while (!real.choice.empty() && real.choice.back()) real.choice.pop_back();
+        if (!real.choice.empty()) { real.choice.back() = 1; return true; }
+        if (real.step <= 2) return false;
+        real.step /= 2; // nothing survives at this timing: decide more often
+        real.seen.clear();
+        return true;
+    }
 
     // places where walking into something the sim can't see killed the real player
     struct Exit { float x = 0.f, y = 0.f; };
@@ -211,6 +249,7 @@ namespace {
         phase = OFF;
         helping = false;
         predictLenient(false);
+        real = Real();
         if (treeLabel) treeLabel->setVisible(false);
         if (pl) {
             setHold(pl, 0, false);
@@ -326,6 +365,22 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
+        // sim found nothing: let the real game search before refining or backing up
+        if (!c.realTried && c.dec <= 4 * k && !chunks.back().split && !helping) {
+            c.realTried = true;
+            c.trustLen = 0;
+            real = Real();
+            real.on = true;
+            simX.clear();
+            simY.clear();
+            simVy.clear();
+            simState.clear();
+            blind = false;
+            note(fmt::format("REAL chunk {} searching in game", chunks.size()));
+            phase = DEAD;
+            pl->resetLevel();
+            return;
+        }
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
@@ -668,7 +723,25 @@ namespace tree {
 class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+        if (phase == REAL && real.next == Real::NONE && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            int const k = bot::tickScale(), step = real.step * k;
+            if (tickNo == 0 && jumpinput::holding(this) != held[0]) setHold(pl, 0, held[0]);
+            if (tickNo >= REAL_GOAL * k) real.next = Real::FOUND;
+            else if (tickNo % step == 0) {
+                size_t const i = static_cast<size_t>(tickNo / step);
+                if (i >= real.choice.size()) {
+                    int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0) | (m_isShip ? 4 : 0)
+                        | (m_isBird ? 8 : 0) | (m_isDart ? 16 : 0) | (m_isBall ? 32 : 0);
+                    Spotted const here{tickNo, std::lround(getPositionY() / 1.5f),
+                        std::lround(static_cast<double>(m_yVelocity) * 2.0), state, held[0]};
+                    if (!real.seen.insert(here).second) real.next = Real::REDO;
+                    else real.choice.push_back(0);
+                }
+                if (real.next == Real::NONE && real.choice[i]) setHold(pl, 0, !held[0]);
+            }
+            tickNo++;
+        }
+        else if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             auto& ch = chunks.back();
             // the button can be lost after a respawn: match what the sim assumed
             if (tickNo == 0) {
@@ -715,6 +788,13 @@ class $modify(TreePlayLayer, PlayLayer) {
     // the real game died: the simulation was wrong, so try the next branch
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
+        if (phase == REAL && (player == m_player1 || player == m_player2) && player->m_isDead) {
+            if (real.next != Real::FAIL && !realNext(tickNo)) real.next = Real::FAIL;
+            else if (real.next != Real::FAIL) real.next = Real::NONE;
+            phase = DEAD;
+            trim(this);
+            return;
+        }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
         // died inside the part the sim had checked: remember it
@@ -753,7 +833,11 @@ class $modify(TreePlayLayer, PlayLayer) {
             return stop(this, "Tree: level restarted, search stopped");
         setHold(this, 0, chunks.back().lane[0].startHeld);
         setHold(this, 1, chunks.back().lane[1].startHeld);
-        phase = SEARCH;
+        tickNo = 0;
+        pos[0] = pos[1] = 0;
+        if (real.next != Real::FAIL) real.next = Real::NONE;
+        phase = real.on ? REAL : real.play ? PLAY : SEARCH;
+        real.play = false;
     }
 
     void postUpdate(float dt) {
@@ -768,6 +852,32 @@ class $modify(TreePlayLayer, PlayLayer) {
             first.cp = markCheckpoint();
             chunks.push_back(std::move(first));
             phase = SEARCH;
+            return;
+        }
+        if (phase == REAL) {
+            bot::lookForMovers(this);
+            if (real.next == Real::REDO) { // been in this state before
+                real.next = realNext(tickNo) ? Real::NONE : Real::FAIL;
+                if (real.next == Real::NONE) return this->resetLevel();
+            }
+            if (real.next == Real::FOUND) {
+                int const k = bot::tickScale();
+                auto& l = chunks.back().lane[0];
+                l.plan = realFlips(REAL_KEEP * k);
+                l.commit = l.checked = commit = REAL_KEEP * k;
+                note(fmt::format("REAL chunk {} found a route after {} tries", chunks.size(), real.tries));
+                real.on = false;
+                real.play = true;
+                return this->resetLevel();
+            }
+            if (real.next == Real::FAIL) {
+                note(fmt::format("REAL chunk {} gave up after {} tries, farthest {}",
+                    chunks.size(), real.tries, real.farthest));
+                real = Real();
+                phase = DEAD;
+                exhausted(this); // the usual next step: finer sim, then back a chunk
+                if (phase == DEAD) this->resetLevel();
+            }
             return;
         }
         if (phase != PLAY) return;
@@ -838,9 +948,11 @@ class $modify(TreeScheduler, CCScheduler) {
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
-            treeLabel->setVisible(phase == SEARCH);
+            treeLabel->setVisible(phase == SEARCH || real.on);
+            if (real.on) treeLabel->setString(fmt::format("Tree: testing in game, {} tries", real.tries).c_str());
             if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries", total).c_str());
         }
         CCScheduler::update(dt);
+        for (int i = 1; i < 4 && real.on; i++) CCScheduler::update(dt); // 4x while testing
     }
 };
