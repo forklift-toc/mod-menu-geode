@@ -22,7 +22,11 @@ static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
-void predictForgetPortals() { g_slow.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); }
+// hazards that follow the player aren't where the sim looks: remember the height
+// at which they killed the real one, around the place it happened
+struct KillZone { float y, from, to; bool floor; };
+static std::vector<KillZone> g_zones;
+void predictForgetPortals() { g_slow.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -45,6 +49,7 @@ bool predictLate(int tick) {
     return false;
 }
 bool predictSaved() { return g_saved; }
+void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
 // could the hidden player still fire an orb with the press it is holding?
 int predictClick() {
     if (!g_fakePlayer) return 0;
@@ -576,7 +581,14 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             }
             if (!g_used.insert(object).second) return;
             bool dash = id == 1704 || id == 1751; // a speed copy can't dash
+            bool const wasUp = player->m_isUpsideDown;
             if (nativeBoost(this, player, object, true) || (!dash && applyBoost(player, object))) {
+                // blue orb: whichever path ran may have set the speed without flipping
+                if (id == 84 && player->m_isUpsideDown == wasUp) {
+                    double const v = player->m_yVelocity;
+                    player->flipGravity(!wasUp, true);
+                    player->m_yVelocity = -v; // the flip halves it: set it again
+                }
                 player->m_stateRingJump = false; // click used up
                 g_ringClickTick = g_simTick;
                 if (g_predicting) g_fired.push_back({g_simTick, object});
@@ -1581,6 +1593,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                             && std::abs(u->getPositionX() - o->getPositionX()) < 60.f) taken = true;
                     }
                     if (!taken) { g_missTick = i; g_missObj = o; break; }
+                }
+            }
+            for (auto const& z : g_zones) {
+                float const x = fake->getPositionX(), y = fake->getPositionY();
+                if (x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f)) {
+                    g_fakeDead = true;
+                    g_killer = 0;
                 }
             }
             if (g_fakeDead || g_fakeStop) break;
