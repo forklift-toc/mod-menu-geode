@@ -23,6 +23,8 @@ std::vector<char> const& predictLive();
 std::vector<int> const& predictRings();
 void predictResume(int from, int save);
 int predictResumeTick();
+bool predictLate(int tick);
+void predictForgetPortals();
 bool predictSaved();
 int predictClick();
 char const* predictWhy();
@@ -694,6 +696,10 @@ class $modify(TreePlayer, PlayerObject) {
                     after = 8;
                 }
             }
+            // the sim flipped gravity on this tick and the game didn't: that portal is slow
+            if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
+                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1))
+                note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
             tickNo++;
         }
         PlayerObject::update(dt);
@@ -799,6 +805,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         helping = false;
         saveLog();
         chunks.clear();
+        predictForgetPortals();
         treeDraw = nullptr;
         treeLabel = nullptr;
         PlayLayer::onQuit();
