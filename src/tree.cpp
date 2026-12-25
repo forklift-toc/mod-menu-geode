@@ -98,7 +98,7 @@ namespace {
         l.todo.pop_back();
     }
     // clicks this close to a death can't save it, so they don't count
-    int margin() { return 4 * bot::tickScale(); }
+    int margin() { return 1; }
 
     // tick where this route repeats a real death (-1 = it doesn't)
     int repeats(std::vector<Fail> const& fails, std::vector<int> const& flips, int reach) {
@@ -121,8 +121,8 @@ namespace {
     struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; };
     bool same(Spot const& a, Spot const& b) {
         // wave and ship: a fraction of a unit or of speed decides the next gap
-        return std::abs(a.x - b.x) < (a.flies ? 0.25f : 3.f) && std::abs(a.y - b.y) < (a.flies ? 0.4f : 3.f)
-            && std::abs(a.vy - b.vy) < (a.flies ? 0.1f : 0.6f)
+        return std::abs(a.x - b.x) < 0.25f && std::abs(a.y - b.y) < (a.flies ? 0.1f : 0.5f)
+            && std::abs(a.vy - b.vy) < (a.flies ? 0.05f : 0.2f)
             && a.state == b.state && a.held == b.held;
     }
     struct Chunk {
@@ -148,7 +148,7 @@ namespace {
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
     double searchSec = 0.0; // time spent searching, not playing
-    constexpr double GIVE_UP = 15.0;          // search seconds without getting farther
+    constexpr double GIVE_UP = 60.0;          // search seconds without getting farther
     double reached = 0.0, reachedAt = 0.0;    // farthest level time searched, and when
     long long simTicks = 0;                   // ticks really simulated, for the log
     int orbTries = 0;
@@ -472,8 +472,8 @@ namespace {
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
-        if (c.dec > k) { // try again with finer timing, down to 1/240 s
-            c.dec = c.dec > 4 * k ? 4 * k : k;
+        if (c.dec > 1) { // try again with finer timing, down to one physics tick
+            c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
             c.replayOnly = c.replayOnly || !whole; // finer retry: exact replays (too slow on a whole level)
@@ -482,7 +482,7 @@ namespace {
             c.orbSeen.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
-            if (extensions < 2) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
+            if (extensions < 3) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
             return;
         }
         // The sim says nothing survives, but it can be wrong (it has rejected
@@ -521,7 +521,7 @@ namespace {
             return;
         }
         if (chunks.size() == 1) {
-            if (!helping) return stop(pl, "Tree: no route found");
+            if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
             stop(pl, nullptr);
             return bot::resume(pl);
         }
@@ -591,6 +591,10 @@ namespace {
         simTicks = 0;
         orbTries = 0;
         variety = 0;
+        // quitting a level mid-search leaves these behind: don't report them here
+        fates.clear();
+        farthest = 0;
+        farKill.clear();
         relearn = false;
         bad.clear();
         blind = false;
@@ -605,17 +609,18 @@ namespace {
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
-        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.5f ? 8.f : 2.f)),
+        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.1f ? 64.f : cell < 0.5f ? 8.f : 2.f)),
             std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down,
             // same tick and height but a different x is a different speed alignment
-            predictXs().empty() ? 0L : std::lround(predictXs().back() * 4.f)};
+            predictXs().empty() ? 0L : std::lround(predictXs().back() * (cell < 0.1f ? 32.f : 4.f))};
     }
 
     // for each orb the last simulation touched, queue a press at every tick across it
     void queueOrbs(Lane& l, std::vector<int> const& flips, int reach) {
         int const k = bot::tickScale();
         int const first = whole ? reach - CHUNK * k : 0; // older spots were already tried
-        size_t const most = whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS;
+        int const stride = std::clamp(l.dec, 1, k); // every tick on the finest pass
+        size_t const most = (whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS) * (k / stride);
         auto press = [&](int t, bool dash = false) {
             if (t < 0 || t < first || l.orbSeen.size() >= most) return;
             std::vector<int> f;
@@ -639,7 +644,7 @@ namespace {
             if (l.orbSeen.insert(f).second) l.orbs.push_back(std::move(f));
         };
         for (int ring : predictRings())
-            for (int t = ring - 3 * k; t <= ring + 24 * k; t += k) press(t, predictDashAt(ring));
+            for (int t = ring - 3 * k; t <= ring + 24 * k; t += stride) press(t, predictDashAt(ring));
         // frame perfects: press on the exact step of a landing or of leaving a block
         auto const& st = predictStates();
         int const base = predictResumeTick();
@@ -719,7 +724,7 @@ namespace {
         if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
-        Key const key = makeKey(end, y, vy, 0.5f, flags, down);
+        Key const key = makeKey(end, y, vy, c.dec < bot::tickScale() ? 0.05f : 0.5f, flags, down);
         if (!c.seen.insert(key).second) return;
         if (end > c.best) {
             c.best = end;
@@ -803,12 +808,13 @@ namespace {
             c.dry++;
             // a whole level tree never runs out, so the finer step in exhausted()
             // never comes: halve it here when stalls repeat (tight ship gaps)
-            if (whole && c.dry >= 2 && c.dec > 2 * k) {
+            if (whole && c.dry >= 2 && c.dec > 1) {
                 if (!c.coarse) c.coarse = c.dec;
-                c.dec = std::max(2 * k, c.dec / 2);
+                c.dec = std::max(1, c.dec / 2); // down to one physics tick
                 c.refinedAt = c.best;
                 c.dry = 0;
                 c.seen.clear();
+                if (extensions < 3) { extensions++; reachedAt = searchSec; } // time to use it
                 note(fmt::format("FINER step {} at tick {}", c.dec, c.best));
             }
             // never back past halfway: in short stretches this emptied the whole tree
@@ -816,7 +822,7 @@ namespace {
             while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
         }
         // finest step and still no farther after many jumps: the mistake is earlier
-        if (c.dec <= k && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
+        if (c.dec <= 1 && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
         // after failures, try some splits press-first, so the search doesn't
@@ -901,7 +907,8 @@ namespace {
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
         float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
-        Key const key = makeKey(end, y, vy, cell, flags, down);
+        // below 1/240 s, branches one tick apart differ by very little
+        Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         if (c.seen.insert(key).second) {
             // past the tight spot: back to the fast step
             if (c.coarse && end > c.refinedAt + CHUNK * k) {
