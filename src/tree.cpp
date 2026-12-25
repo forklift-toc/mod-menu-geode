@@ -596,11 +596,26 @@ namespace {
         int const deepest = c.todo.empty() ? 0 : c.todo.back().tick;
         int const end = std::min(std::max({press + 48 * k, flips.back() + 24 * k, deepest}), chunk);
 
+        // don't replay the whole route for every orb press: start from the deepest
+        // saved state on this branch that shares its clicks and comes before the press
+        int from = -1;
+        if (!c.replayOnly && !pl->m_gameState.m_isDualMode) {
+            for (size_t d = c.todo.size(); d-- > 0;) {
+                auto const& n = c.todo[d];
+                if (n.tick > press - k || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
+                auto const cut = std::lower_bound(flips.begin(), flips.end(), n.tick);
+                if (!std::equal(flips.begin(), cut, n.flips.begin(), n.flips.end())) continue;
+                from = n.slot;
+                break;
+            }
+        }
+
         float y = 0.f, vy = 0.f;
         int flags = 0;
         bool stopped = false;
         points.clear();
         simulating = true;
+        predictResume(from, -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         c.sims++;
