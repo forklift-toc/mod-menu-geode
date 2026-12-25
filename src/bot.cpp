@@ -1,4 +1,3 @@
-
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -281,10 +280,21 @@ namespace {
                 w.hot = 0;
             }
             bool known = tracks.count(obj) > 0;
+            bool willMove = false;
+            if (known) {
+                // a reload zeroes the measured speed: take it from the record
+                CCPoint next;
+                if (dt < -1e-5 && recorded(obj, nowKey + 8, next))
+                    w.vel = CCPoint((next.x - pos.x) * 30.f, (next.y - pos.y) * 30.f);
+                // at rest now, but the record says it leaves within 1.5 s
+                auto const& t = tracks[obj];
+                for (auto it = t.upper_bound(nowKey); it != t.end() && it->first <= nowKey + 360 && !willMove; ++it)
+                    willMove = std::abs(it->second.x - pos.x) > 1.f || std::abs(it->second.y - pos.y) > 1.f;
+            }
             if (w.hot > 0 || known) {
                 if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
                 moving.push_back({obj, w.vel});
-                if (std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) movingSet.insert(obj);
+                if (willMove || std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) movingSet.insert(obj);
                 if (w.hot > 0) anyHot = true;
             }
         }
