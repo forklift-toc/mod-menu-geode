@@ -452,6 +452,7 @@ namespace {
             c.orbSeen.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
+            reachedAt = searchSec; // give the finer step its own time
             return;
         }
         // The sim says nothing survives, but it can be wrong (it has rejected
