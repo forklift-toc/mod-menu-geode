@@ -69,6 +69,8 @@ static CCPoint g_other{0.f, 0.f}; // dual: player 2 end height and speed
 CCPoint predictOther() { return g_other; }
 std::vector<int> const& predictRings() { return g_ringTicks; }       // shown in the on-screen readout
 static float g_realDt = 0.25f; // step the game last used for the real player
+static bool g_dtSeen = false;  // false until a real step since the last reset
+bool predictStepKnown() { return g_dtSeen; }
 // pathfinder tab: tracking only for now, no searching yet
 struct ClickInfo {
     double down;          // level time of the press
@@ -387,6 +389,7 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         auto pl = PlayLayer::get();
         if (pl && pl->m_player1 == this && dt > 0.f) {
             g_realDt = dt;
+            g_dtSeen = true;
         }
         PlayerObject::update(dt);
     }
@@ -874,6 +877,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        g_dtSeen = false;
         g_ignored.clear();
         m_fields->trail.clear();
         m_fields->nearby.clear();
