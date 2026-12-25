@@ -1,4 +1,5 @@
 
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -168,6 +169,7 @@ namespace {
     bool whole = false;               // setting: search on to the end of the level before playing
     int offset = 0;                   // ticks of the replayed route already played
     int firstOff = -1;                // route tick where the real y velocity first differed
+    bool realRun = false;             // playing without the sim's approval
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
@@ -330,6 +332,7 @@ namespace {
         for (int t : flips) if (t < upTo) clicks += fmt::format(" {}", t);
         note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {} at {:.0f}/s, clicks{}",
             chunks.size(), upTo, end, stopped ? predictWhy() : "", total, rate(), clicks));
+        realRun = false;
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
@@ -344,6 +347,31 @@ namespace {
         tickNo = 0;
         pos[0] = pos[1] = 0;
         drawFrom(0, ccc4f(1.f, 0.9f, 0.1f, 0.9f), 0.8f);
+        phase = PLAY;
+    }
+
+    // Play clicks whatever the sim thinks of them. The sim still runs beside the
+    // real player, so the log shows exactly where it is wrong
+    void playReal(PlayLayer* pl, Lane& c, std::vector<int> flips, int len, int checked) {
+        bool stopped = false;
+        points.clear();
+        simulating = true;
+        predictPlan(pl, len + 1, flips, nullptr, nullptr, nullptr, &stopped);
+        simulating = false;
+        simX = predictXs();
+        simY = predictYs();
+        simVy = predictVys();
+        simState = predictStates();
+        recent.clear();
+        mismatched = drifted = blind = false;
+        after = offset = 0;
+        firstOff = -1;
+        realRun = true;
+        c.plan = std::move(flips);
+        c.commit = commit = len;
+        c.checked = checked;
+        tickNo = 0;
+        pos[0] = pos[1] = 0;
         phase = PLAY;
     }
 
@@ -407,21 +435,9 @@ namespace {
             if (kind == 0 && len <= c.best + 12 * k) continue;
             // these clicks already killed the real player
             if (repeats(c.fails, flips, len) >= 0) continue;
-            c.plan = std::move(flips);
-            c.commit = commit = len;
-            c.checked = kind == 0 ? len : 0; // a guess is never carried forward
-            tickNo = 0;
-            pos[0] = pos[1] = 0;
-            simX.clear();
-            simY.clear();
-            simVy.clear();
-            simState.clear();
-            blind = false;
-            drifted = false;
-            offset = 0;
-            firstOff = -1;
-            note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, commit));
-            phase = PLAY;
+            note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, len));
+            // a guess is never carried forward
+            playReal(pl, c, std::move(flips), len, kind == 0 ? len : 0);
             return;
         }
         if (chunks.size() == 1) {
@@ -634,6 +650,15 @@ namespace {
                 found(pl, known, ahead, CHUNK * k);
                 // a stale remembered route failing says nothing about saved states
                 if (phase == SEARCH) c.replayOnly = false;
+                // the sim refused it, but the real game already played these clicks
+                // up to the last one, so trust the game over the sim
+                if (phase == SEARCH && !chunks.back().split && !known.empty()) {
+                    int const len = std::min(ahead, known.back() + 1);
+                    if (len >= 48 * k && repeats(c.fails, known, len) < 0) {
+                        note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
+                        playReal(pl, c, std::move(known), len, 0);
+                    }
+                }
                 return;
             }
         }
@@ -834,7 +859,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (firstOff < 0) firstOff = now;
                 if (firstOff >= now - 2) { // the difference starts at that orb
                     if (int const why = predictOrbMissed(now - 2, this)) {
-                        relearn = true;
+                        relearn = !realRun;
                         note(fmt::format("LEARNED {} at x {:.1f}",
                             why == 1 ? "orb needs a fresh click" : "orb is not there", getPositionX()));
                     }
