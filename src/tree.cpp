@@ -148,8 +148,9 @@ namespace {
     long long simTicks = 0;                   // ticks really simulated, for the log
     int orbTries = 0;
     int rescues = 0;                          // stuck routes played since the last progress
+    int extensions = 0;                       // extra time given for finer steps, same span
     void progress(double time) {
-        if (time > reached + 0.1) { reached = time; reachedAt = searchSec; rescues = 0; }
+        if (time > reached + 0.1) { reached = time; reachedAt = searchSec; rescues = 0; extensions = 0; }
     }
     std::chrono::steady_clock::time_point sliceStart;
     bool slicing = false;
@@ -187,6 +188,7 @@ namespace {
     int firstOff = -1;                // route tick where the real y velocity first differed
     int lateAt = -1, lateTick = 0;    // a mode portal is slow: still measuring by how much
     float lateVy = 0;
+    int lateUp = -1;                  // gravity the game should end up with, -1 = mode portal
     bool realRun = false;             // playing without the sim's approval
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
@@ -454,7 +456,7 @@ namespace {
             c.orbSeen.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
-            reachedAt = searchSec; // give the finer step its own time
+            if (extensions < 2) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
             return;
         }
         // The sim says nothing survives, but it can be wrong (it has rejected
@@ -962,11 +964,11 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                 }
             }
-            // count the steps until the game takes a slow mode portal, and learn them all at once
+            // count the steps until the game takes a slow portal, and learn them all at once
             if (lateAt >= 0) {
                 float const vy = static_cast<float>(m_yVelocity);
                 if (tickNo <= lateAt || tickNo - lateAt > 30) lateAt = -1;
-                else if (std::abs(vy - lateVy) > 1.f) {
+                else if (lateUp < 0 ? std::abs(vy - lateVy) > 1.f : static_cast<int>(m_isUpsideDown) == lateUp) {
                     for (int n = tickNo - lateAt - 1; n > 0; n--) predictLate(lateTick);
                     note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
                     lateAt = -1;
@@ -976,8 +978,12 @@ class $modify(TreePlayer, PlayerObject) {
             }
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
-                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset))
+                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset)) {
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
+                lateAt = tickNo;
+                lateTick = static_cast<int>(i) - 1 + offset;
+                lateUp = (simState[i] & 2) ? 1 : 0;
+            }
             // the game flipped gravity one tick before the sim did: that portal is early
             else if (i + 1 < simState.size() && ((simState[i + 1] ^ simState[i]) & 2)
                 && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
@@ -993,6 +999,7 @@ class $modify(TreePlayer, PlayerObject) {
                 note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
                 lateAt = tickNo;
                 lateTick = static_cast<int>(i) - 1 + offset;
+                lateUp = -1;
                 lateVy = static_cast<float>(m_yVelocity);
             }
             // the sim fired an orb 2 ticks ago and the game didn't
@@ -1050,6 +1057,11 @@ class $modify(TreePlayLayer, PlayLayer) {
             if (f < tickNo) fail.flips.push_back(f);
         lane.fails.push_back(std::move(fail));
         lane.carryLen = 0; // that route is wrong from here on
+        // the game disproved the far route: don't make later ones beat it
+        lane.farPlayed = std::min(lane.farPlayed, offset + tickNo);
+        lane.best = 0;
+        lane.bestFlips.clear();
+        if (lane.fails.size() <= 8) { reached = ch.time; reachedAt = searchSec; } // fresh give-up timer
         while (lane.todo.size() > 1 && lane.todo.back().tick >= tickNo) drop(lane);
         forget(chunks.back());
         trim(this);
