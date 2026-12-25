@@ -1490,8 +1490,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                              wide.size.width, wide.size.height);
                 if (touches(ahead, m.obj)) {
                     if (type == GameObjectType::Slope) {
-                        // wave dies on a slope: steer around it, don't stop in front of it
-                        if (!fake->m_stateDartSlide) g_fakeDead = true;
+                        g_stopWhy = "moving slope";
+                        g_fakeStop = true;
                     } else g_fakeDead = true;
                 }
             }
