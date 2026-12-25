@@ -1,4 +1,5 @@
 
+
 #include "shared.hpp"
 
 // ---------------------------------------------------------------
@@ -686,6 +687,10 @@ protected:
         return hbGet("pf-on") ? "Tracker: ON" : "Tracker: OFF";
     }
 
+    static char const* wholeText() {
+        return Mod::get()->getSettingValue<bool>("tree-whole-level") ? "Whole Level: ON" : "Whole Level: OFF";
+    }
+
     static void relabel(CCObject* sender, char const* text) {
         auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
         static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text);
@@ -722,12 +727,20 @@ protected:
         add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), right, -16.f);
         add(trackText(), menu_selector(ModMenuWindow::onTracker), left, -44.f);
         add("Drift Test", menu_selector(ModMenuWindow::onDriftTest), right, -44.f);
-        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), cx, -72.f);
+        add(wholeText(), menu_selector(ModMenuWindow::onWhole), left, -72.f);
+        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), right, -72.f);
     }
 
     void onTree(CCObject*) {
         tree::toggle();
         this->refreshBots();
+    }
+
+    // applies the next time Tree Search is started
+    void onWhole(CCObject* sender) {
+        bool const on = Mod::get()->getSettingValue<bool>("tree-whole-level");
+        Mod::get()->setSettingValue<bool>("tree-whole-level", !on);
+        relabel(sender, wholeText());
     }
 
     void onDriftTest(CCObject*) {
