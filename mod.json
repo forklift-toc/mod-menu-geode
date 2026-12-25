@@ -1,35 +1,44 @@
 {
-	"geode": "6.0.0",
-	"gd": {
-	"win": "*",
-	"android": "*",
-	"mac": "*",
-	"ios": "*"
-}, 
-	"version": "v1.0.3",
-	"id": "forklift.qol",
-	"name": "Forklift QoL",
-	"developer": "Forklift",
-	"description": "Editor tools, hitboxes, trajectory preview and a practice mode bot.",
-	"tags": ["editor", "utility"],
-	"settings": {
-		"show-group-button": {
-			"type": "bool",
-			"name": "Menu Button in Editor",
-			"description": "Show the mod menu button while in the level editor.",
-			"default": true
-		},
-		"native-orbs": {
-			"type": "bool",
-			"name": "Native Orbs and Pads",
-			"description": "Predict unlearned and dash orbs with the game's own code.",
-			"default": true
-		},
-		"drift-logger": {
-			"type": "bool",
-			"name": "Recon Logger",
-			"description": "Labeled log of deaths, prediction errors and crash trails.",
-			"default": false
-		}
-	}
+  "geode": "6.0.0",
+  "gd": {
+    "win": "*",
+    "android": "*",
+    "mac": "*",
+    "ios": "*"
+  },
+  "version": "v1.0.3",
+  "id": "forklift.qol",
+  "name": "Forklift QoL",
+  "developer": "Forklift",
+  "description": "Editor tools, hitboxes, trajectory preview and a practice mode bot.",
+  "tags": [
+    "editor",
+    "utility"
+  ],
+  "settings": {
+    "show-group-button": {
+      "type": "bool",
+      "name": "Menu Button in Editor",
+      "description": "Show the mod menu button while in the level editor.",
+      "default": true
+    },
+    "native-orbs": {
+      "type": "bool",
+      "name": "Native Orbs and Pads",
+      "description": "Predict unlearned and dash orbs with the game's own code.",
+      "default": true
+    },
+    "drift-logger": {
+      "type": "bool",
+      "name": "Recon Logger",
+      "description": "Labeled log of deaths, prediction errors and crash trails.",
+      "default": false
+    },
+    "tree-whole-level": {
+      "name": "Tree Search: whole level",
+      "description": "Search as far as the simulation can see before playing. Experimental.",
+      "type": "bool",
+      "default": false
+    }
+  }
 }
