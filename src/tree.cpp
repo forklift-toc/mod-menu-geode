@@ -40,6 +40,7 @@ int predictKiller();
 GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
+std::vector<float> const& predictYs2();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
 std::vector<char> const& predictMinis();
@@ -205,6 +206,12 @@ namespace {
 
     bool logging() { return Mod::get()->getSettingValue<bool>("drift-logger"); }
 
+    // dual: player 2 with no input, sim beside real, printed if player 2 dies
+    std::vector<float> p2Sim;
+    std::vector<std::string> p2Real;
+    bool p2Taken = false;
+    int p2Life = 0;
+
     void note(std::string const& line) {
         if (!logging()) return;
         treeLog += line + "\n";
@@ -315,19 +322,22 @@ namespace {
         int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
         got = std::min(got, end);
-        // safe well past the part we'll play: good enough
-        if (got < end && !stopped && got >= upTo + 120 * bot::tickScale()) end = got;
+        // safe well past the shortest commit: play up to 0.5 s before the failure
+        if (got < end && !stopped && got >= 168 * bot::tickScale()) {
+            end = got;
+            upTo = std::min(upTo, got - 120 * bot::tickScale());
+        }
         if (got < end && !stopped) {
             note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
             auto& l = chunks.back().lane[cur];
             int const k = bot::tickScale();
             if (!l.playedPart && got >= 180 * k) { // the start is fine: go that far
                 l.playedPart = true;
-                l.replayOnly = !whole || ++l.rejects > 8;
+                l.replayOnly = true;
                 forget(chunks.back());
                 upTo = std::min(upTo, got - 120 * k);
             } else {
-            l.replayOnly = !whole || ++l.rejects > 8;
+            l.replayOnly = true;
             while (l.todo.size() > 1 && l.todo.back().tick >= got) l.todo.pop_back();
             l.seen.clear();
             forget(chunks.back());
@@ -926,6 +936,12 @@ namespace tree {
 class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        if (phase == OFF && p2Taken && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < 240) {
+            size_t const n = p2Real.size();
+            p2Real.push_back(fmt::format("  t {} sim y {} | real x {:.2f} y {:.2f} vy {:.2f} hold {}", n,
+                n < p2Sim.size() ? fmt::format("{:.2f}", p2Sim[n]) : std::string("-"),
+                getPositionX(), getPositionY(), static_cast<double>(m_yVelocity), +jumpinput::holding(this)));
+        }
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
             auto& ch = chunks.back();
             // the button can be lost after a respawn: match what the sim assumed
@@ -1047,6 +1063,13 @@ class $modify(TreePlayLayer, PlayLayer) {
     // the real game died: the simulation was wrong, so try the next branch
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
+        if (phase == OFF && p2Taken && player == m_player2 && player->m_isDead && !p2Real.empty()) {
+            note(fmt::format("P2 DIED killer id {} | sim lived {} ticks | x {:.1f} y {:.1f}",
+                obj ? obj->m_objectID : 0, p2Life, player->getPositionX(), player->getPositionY()));
+            for (size_t i = p2Real.size() > 60 ? p2Real.size() - 60 : 0; i < p2Real.size(); i++) note(p2Real[i]);
+            p2Real.clear(); // once per attempt
+            saveLog();
+        }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
@@ -1100,6 +1123,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         // during a long play) would start the search from the wrong place
         if (phase != OFF && phase != ARM && !chunks.empty()) trim(this);
         PlayLayer::resetLevel();
+        p2Taken = false;
+        p2Real.clear();
         if (phase == OFF) return;
         if (phase == ARM || chunks.empty()) { phase = MARK; return; }
         // a full restart removed our checkpoint: the saved route no longer lines up
@@ -1122,6 +1147,13 @@ class $modify(TreePlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        if (phase == OFF && !p2Taken && logging() && !bot::isOn() && m_gameState.m_isDualMode
+            && m_player2 && !m_player1->m_isDead && !m_player2->m_isDead && predictStepKnown() && !bot::split(this)) {
+            predictResume(-1, -1);
+            p2Life = predictPlan(this, 240, {});
+            p2Sim = predictYs2();
+            p2Taken = true;
+        }
         if (phase == OFF) return;
         if (!m_isPracticeMode) return stop(this, nullptr);
         if (phase == MARK) {
