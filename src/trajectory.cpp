@@ -3,7 +3,6 @@
 static PlayerObject* g_fakePlayer = nullptr;
 static int g_killer = 0; // object id that ended the last prediction (0 = unknown)
 int predictKiller() { return g_killer; }
-static std::set<GameObject*> g_late; // gravity portals a wave touched last step
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
@@ -365,6 +364,7 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
     if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
     p->m_yVelocity = p->m_isUpsideDown ? -it->second.yVel : it->second.yVel;
     p->m_isOnGround = false;
+    p->m_isAccelerating = true; // or the ship/ufo speed cap cuts the boost at once
     return true;
 }
 
@@ -583,7 +583,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         if (g_fakePlayer && player == g_fakePlayer) {
             if (!object || !g_used.insert(object).second) return;
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
-            if (!applyBoost(player, object) && !nativeBoost(this, player, object, false)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
+            if (!nativeBoost(this, player, object, false) && !applyBoost(player, object)) { g_stopWhy = "new pad (hit it once)"; g_fakeStop = true; }
             return;
         }
         if (!player || !object) { GJBaseGameLayer::bumpPlayer(player, object); return; }
@@ -648,13 +648,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
             int id = obj->m_objectID;
             if (portals.count(id)) {
-                // a wave is flipped one step after the first touch
-                bool const gravity = id == 10 || id == 11 || id == 2926;
-                if (touches(player->getObjectRect(), obj) && !g_used.count(obj)) {
-                    if (player->m_isDart && gravity && g_late.insert(obj).second) continue;
-                    g_used.insert(obj);
-                    usePortal(player, obj);
-                }
+                auto box = player->getObjectRect();
+                // a bare edge touch flips a step later
+                if (id == 10 || id == 11 || id == 2926)
+                    box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
+                                 box.size.width - 0.1f, box.size.height - 0.1f);
+                if (touches(box, obj) && g_used.insert(obj).second) usePortal(player, obj);
                 continue;
             }
             // D block: the wave may slide here instead of dying
@@ -925,7 +924,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_killer = 0;
         g_fakeHold = hold;
         g_used.clear();
-        g_late.clear();
         g_ringClickTick = -1;
         g_stopWhy = "";
         g_corrHeight = 0.f;
