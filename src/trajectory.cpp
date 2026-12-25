@@ -39,6 +39,8 @@ int predictOrbMissed(int tick, PlayerObject* real) {
         if (t != tick) continue;
         bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
         if (touching) return g_fresh.insert(obj).second ? 1 : 0;
+        // grouped orbs can be switched on and off (click counters): never write them off
+        if (obj->m_groupCount > 0) return 0;
         return g_ghost.insert(obj).second ? 2 : 0;
     }
     return 0;
@@ -98,6 +100,8 @@ static std::vector<float> g_vys;
 static std::vector<int> g_states; // 1 = on ground, 2 = flipped
 std::vector<float> const& predictVys() { return g_vys; }
 std::vector<int> const& predictStates() { return g_states; }
+static std::vector<char> g_minis; // per tick: was the player mini
+std::vector<char> const& predictMinis() { return g_minis; }
 std::vector<float> const& predictYs() { return g_ys; }
 static std::vector<float> g_ys2; // player 2 heights of the last prediction
 std::vector<float> const& predictYs2() { return g_ys2; }
@@ -708,7 +712,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                         continue;
                     }
                     g_used.insert(obj);
-                    static std::set<int> const timed = {10, 11, 12, 13, 47, 111, 660, 745, 1331, 1933, 2926};
+                    static std::set<int> const timed = {10, 11, 12, 13, 47, 99, 101, 111, 660, 745, 1331, 1933, 2926};
                     if (g_predicting && timed.count(id)) g_flips.push_back({g_simTick, obj});
                     usePortal(player, obj);
                 }
@@ -1358,6 +1362,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_ys.clear();
         g_vys.clear();
         g_states.clear();
+        g_minis.clear();
         g_live.clear();
         g_flips.clear();
         g_fired.clear();
@@ -1455,6 +1460,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_ys.push_back(fake->getPositionY());
             g_vys.push_back(static_cast<float>(fake->m_yVelocity));
             g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
+            g_minis.push_back(fake->m_vehicleSize < 1.f);
             // same order as the game's own physics step
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
@@ -1875,6 +1881,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         auto ys = g_ys;
         auto vys = g_vys;
         auto states = g_states;
+        auto minis = g_minis;
         auto live = g_live;
         int miss = g_missTick;
         auto missObj = g_missObj;
@@ -1891,6 +1898,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_ys = ys;
         g_vys = vys;
         g_states = states;
+        g_minis = minis;
         g_missTick = miss;
         g_missObj = missObj;
         g_other = CCPoint(y2, vy2);
