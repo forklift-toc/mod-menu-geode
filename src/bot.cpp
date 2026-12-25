@@ -924,7 +924,7 @@ namespace bot {
     }
     bool known(Mover const& m, int ticks) {
         CCPoint p;
-        return ticks * stepDt / 60.f <= 0.4f ||
+        return ticks * stepDt / 60.f <= 1.5f ||
             recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), p);
     }
     std::vector<GameObject*> const& triggers() { return trig; }
