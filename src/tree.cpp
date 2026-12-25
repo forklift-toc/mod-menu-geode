@@ -19,6 +19,7 @@ using namespace geode::prelude;
 
 // defined in main.cpp
 int predictMissed();
+bool predictStepKnown();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 std::vector<int> const& predictRings();
@@ -65,6 +66,7 @@ namespace {
         bool replayOnly = false;     // set once saved states prove wrong here
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
+        bool playedFar = false;      // farthest branch already handed to the game
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
@@ -326,11 +328,25 @@ namespace {
         while (list->lastObject() != mine) pl->removeCheckpoint(false);
     }
 
+    // A branch that lasts 3/4 of the chunk is good enough to play the first half
+    // of: the next search starts from a new state and often gets through at once.
+    // If it was a trap, the dead end is remembered and these clicks are not reused
+    bool playFarthest(PlayLayer* pl, Lane& c) {
+        int const k = bot::tickScale();
+        if (chunks.back().split || c.playedFar || c.best < CHUNK * k * 3 / 4) return false;
+        c.playedFar = true;
+        auto const flips = c.bestFlips; // found() may change the lane
+        note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
+        found(pl, flips, COMMIT * k, c.best);
+        return phase != SEARCH;
+    }
+
     // nothing left in this chunk
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
+        if (playFarthest(pl, c)) return;
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
             c.sims = 0;
@@ -541,7 +557,7 @@ namespace {
         predictLenient(c.dec && c.dec <= k);
         if (!c.dec) {
             c.dec = 12 * k;
-            note(fmt::format("SEARCH chunk {} from {}", chunks.size(), where(pl)));
+            note(fmt::format("SEARCH chunk {} tps {:.0f} from {}", chunks.size(), 1.0 / bot::stepSeconds(), where(pl)));
         }
         // Start from what the last search already checked, but don't play it yet:
         // search on from shortly before its end, so there is room to steer
@@ -558,7 +574,7 @@ namespace {
             c.tried = true;
             std::vector<int> known;
             bool const h = jumpinput::holding(cur ? pl->m_player2 : pl->m_player1);
-            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, 0.25 / k / 60.0, chunk, known)) {
+            if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), chunk, known)) {
                 // check a full chunk, play only half: never commit up to the edge of what was checked
                 found(pl, known, ahead, chunk);
                 // a stale remembered route failing says nothing about saved states
@@ -578,6 +594,7 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
+            if (playFarthest(pl, c)) return;
             c.dry++;
             // never back past halfway: in short stretches this emptied the whole tree
             int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
@@ -798,7 +815,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (phase == OFF) return;
         if (!m_isPracticeMode) return stop(this, nullptr);
         if (phase == MARK) {
-            if (m_player1->m_isDead) return;
+            // wait for one real step, or the sim would guess the step length
+            if (m_player1->m_isDead || !predictStepKnown()) return;
             held[0] = jumpinput::holding(m_player1);
             held[1] = bot::split(this) && jumpinput::holding(m_player2);
             auto first = newChunk(this, held[0], held[1]);
@@ -868,7 +886,7 @@ class $modify(TreeScheduler, CCScheduler) {
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(8))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(30))
                 advance(pl);
             // don't grind forever during a rescue: give the live bot another go
             if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
