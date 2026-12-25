@@ -1,4 +1,5 @@
 
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -108,7 +109,7 @@ namespace {
     // where the player was when a chunk started
     struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; };
     bool same(Spot const& a, Spot const& b) {
-        return std::abs(a.x - b.x) < 3.f && std::abs(a.y - b.y) < 1.f && std::abs(a.vy - b.vy) < 0.25f
+        return std::abs(a.x - b.x) < 3.f && std::abs(a.y - b.y) < 3.f && std::abs(a.vy - b.vy) < 0.6f
             && a.state == b.state && a.held == b.held;
     }
     struct Chunk {
@@ -132,6 +133,15 @@ namespace {
     size_t pos[2] = {0, 0};
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
+    double searchSec = 0.0; // time spent searching, not playing
+    std::chrono::steady_clock::time_point sliceStart;
+    bool slicing = false;
+
+    double rate() {
+        double sec = searchSec;
+        if (slicing) sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - sliceStart).count();
+        return sec > 0.0 ? total / sec : 0.0;
+    }
 
     // places where walking into something the sim can't see killed the real player
     struct Exit { float x = 0.f, y = 0.f; };
@@ -222,7 +232,7 @@ namespace {
             setHold(pl, 1, false);
         }
         if (why) say(why);
-        note(fmt::format("STOP {} | total tries {} | {}", why ? why : "off", total, fateText()));
+        note(fmt::format("STOP {} | total tries {} at {:.0f}/s over {:.1f}s | {}", why ? why : "off", total, rate(), searchSec, fateText()));
         saveLog();
     }
 
@@ -302,8 +312,8 @@ namespace {
         }
         std::string clicks;
         for (int t : flips) if (t < upTo) clicks += fmt::format(" {}", t);
-        note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {}, clicks{}",
-            chunks.size(), upTo, end, stopped ? predictWhy() : "", total, clicks));
+        note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {} at {:.0f}/s, clicks{}",
+            chunks.size(), upTo, end, stopped ? predictWhy() : "", total, rate(), clicks));
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
@@ -345,7 +355,7 @@ namespace {
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
-        note(fmt::format("DEAD END chunk {} step {} tries {} | {}", chunks.size(), c.dec, c.sims, fateText()));
+        note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
         if (playFarthest(pl, c)) return;
         if (c.dec > k) { // try again with finer timing, down to 1/240 s
             c.dec = c.dec > 4 * k ? 4 * k : k;
@@ -372,6 +382,9 @@ namespace {
                 flips = c.trust;
                 len = c.trustLen;
             } else if (kind == 1) flips = c.bestFlips;
+            // surviving a guess that stops before the predicted death proves nothing,
+            // and it puts a checkpoint right in front of that death
+            if (kind == 0 && len <= c.best + 12 * k) continue;
             // these clicks already killed the real player
             if (repeats(c.fails, flips, len) >= 0) continue;
             c.plan = std::move(flips);
@@ -437,6 +450,7 @@ namespace {
         treeDraw = CCDrawNode::create();
         pl->m_objectLayer->addChild(treeDraw, 999);
         lines = total = 0;
+        searchSec = 0.0;
         bad.clear();
         blind = false;
         if (treeLabel) treeLabel->removeFromParent();
@@ -535,7 +549,7 @@ namespace {
 
         if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
@@ -660,7 +674,7 @@ namespace {
         // unknown ahead: walk up to it for real and look again
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
@@ -886,15 +900,19 @@ class $modify(TreeScheduler, CCScheduler) {
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             bot::lookForMovers(pl); // recorded movements, also right after a respawn
             auto const t0 = std::chrono::steady_clock::now();
+            sliceStart = t0;
+            slicing = true;
             while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(30))
                 advance(pl);
+            slicing = false;
+            searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // don't grind forever during a rescue: give the live bot another go
             if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
         }
         // show progress, so a long search doesn't look like a freeze
         if (pl && treeLabel) {
             treeLabel->setVisible(phase == SEARCH);
-            if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries", total).c_str());
+            if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries, {:.0f}/s", total, rate()).c_str());
         }
         CCScheduler::update(dt);
     }
