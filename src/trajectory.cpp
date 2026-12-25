@@ -442,6 +442,8 @@ class $modify(TrajectoryLimits, GJBaseGameLayer) {
 static void collideFake(GJBaseGameLayer* layer, PlayerObject* p, float dt) {
     float const before = p->getPositionY();
     p->m_stateDartSlide = 0; // set again each tick while inside a D block
+    p->m_stateHitHead = 0;   // same for H blocks
+    p->m_stateNoAutoJump = 0; // and J blocks
     layer->checkCollisions(p, dt, false);
     if (g_corrHeight <= 0.f) return;
     float const low = g_corrFloor - 20.f, high = g_corrFloor + g_corrHeight + 20.f;
@@ -657,6 +659,9 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             }
             // D block: the wave may slide here instead of dying
             if (id == 1755 && touches(player->getObjectRect(), obj)) player->m_stateDartSlide = 1;
+            // H block: hitting it with the head is safe. J block: a held button doesn't jump again
+            if (id == 1859 && touches(player->getObjectRect(), obj)) player->m_stateHitHead = 1;
+            if (id == 1813 && touches(player->getObjectRect(), obj)) player->m_stateNoAutoJump = 1;
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
