@@ -972,7 +972,13 @@ class $modify(TreePlayer, PlayerObject) {
                 int const state = (m_isOnGround ? 1 : 0) | (m_isUpsideDown ? 2 : 0);
                 // wrong height or gravity: the rest of this route was checked from
                 // a state that never happens
-                if (std::abs(y - simY[i]) > 2.f || ((state ^ simState[i]) & 2)
+                // the game flipped gravity one tick before the sim, but height and
+                // speed are identical: only the flag differs. "Learning" that moved
+                // the portal back and forth forever (early, late, early...)
+                bool const flagOnly = i + 1 < simState.size() && ((state ^ simState[i]) & 2)
+                    && !((state ^ simState[i + 1]) & 2) && std::abs(y - simY[i]) < 0.05f
+                    && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) < 0.05f;
+                if (std::abs(y - simY[i]) > 2.f || (((state ^ simState[i]) & 2) && !flagOnly)
                     || (m_isShip && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.5f)) drifted = true;
                 if (logging() && (!mismatched || after > 0)) {
                     float const vy = static_cast<float>(m_yVelocity);
@@ -983,9 +989,12 @@ class $modify(TreePlayer, PlayerObject) {
                     if (mismatched) { // shows if the game is a step late or never does it
                         note(recent.back());
                         after--;
-                    } else if (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || state != simState[i]) {
+                    } else if (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly)) {
                         mismatched = true;
                         note(fmt::format("MISMATCH tick {} x {:.1f} dashing {}", tickNo, getPositionX(), +m_isDashing));
+                        note(fmt::format("  slope on {} was {} angle {:.1f} slopeVel {:.2f} curYVel {:.2f}",
+                            +m_isOnSlope, +m_wasOnSlope, static_cast<float>(m_slopeAngle),
+                            static_cast<float>(m_slopeVelocity), static_cast<float>(m_currentSlopeYVelocity)));
                         if (m_touchingRings)
                             for (auto ring : CCArrayExt<RingObject*>(m_touchingRings))
                                 note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
@@ -1021,12 +1030,14 @@ class $modify(TreePlayer, PlayerObject) {
             // the game flipped gravity one tick before the sim did: that portal is early
             else if (i + 1 < simState.size() && ((simState[i + 1] ^ simState[i]) & 2)
                 && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
+                && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) >= 0.05f
                 && predictEarly(static_cast<int>(i) + offset)) {
                 relearn = !realRun;
                 note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
             }
             // the sim changed speed at a mode portal and the game still has the old one
-            else if (i > 0 && i < simVy.size()
+            else if (i > 0 && i < simVy.size() && i < simState.size()
+                && !((simState[i] ^ simState[i - 1]) & 2) // a gravity flip is not a mode portal
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
                 && predictLate(static_cast<int>(i) - 1 + offset)) {
