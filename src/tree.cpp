@@ -409,7 +409,7 @@ namespace {
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
-        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : 2.f)),
+        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.5f ? 8.f : 2.f)),
             std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down,
             // same tick and height but a different x is a different speed alignment
             predictXs().empty() ? 0L : std::lround(predictXs().back() * 4.f)};
@@ -480,7 +480,7 @@ namespace {
 
         if (got < end && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, pl->m_player1->m_isShip ? 0 : got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         if (end <= deepest) return; // nothing new reached
         bool const down = c.startHeld != (flips.size() % 2 == 1);
@@ -594,14 +594,15 @@ namespace {
         // unknown ahead: walk up to it for real and look again
         // play at least 0.1 s: committing a tick at a time left checkpoints nothing could survive
         // unknown ahead: stop short of it, so the next search has room to react
-        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, got / 2), 24 * k, ahead), got);
+        if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, pl->m_player1->m_isShip ? 0 : got / 2), 24 * k, ahead), got);
         if (end >= chunk) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
         bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
         // flying: 1 s of safety is enough to move on
         if (flies && end >= 240 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
-        float const cell = !flies ? 0.5f : c.dec > k ? 4.f : mode == 2 ? 2.f : 0.5f;
+        // ship alignments differ by fractions of a unit: merge far less on the finest pass
+        float const cell = !flies ? 0.5f : c.dec > k ? 4.f : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.5f;
         Key const key = makeKey(end, y, vy, cell, flags, down);
         if (c.seen.insert(key).second) {
             if (end > c.best) {
