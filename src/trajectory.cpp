@@ -1,6 +1,7 @@
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
+static std::set<GameObject*> g_late; // gravity portals a wave touched last step
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
@@ -643,12 +644,13 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
             int id = obj->m_objectID;
             if (portals.count(id)) {
-                auto box = player->getObjectRect();
-                // the game flips a step later than a bare edge touch
-                if (id == 10 || id == 11 || id == 2926)
-                    box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
-                                 box.size.width - 0.1f, box.size.height - 0.1f);
-                if (touches(box, obj) && g_used.insert(obj).second) usePortal(player, obj);
+                // a wave is flipped one step after the first touch
+                bool const gravity = id == 10 || id == 11 || id == 2926;
+                if (touches(player->getObjectRect(), obj) && !g_used.count(obj)) {
+                    if (player->m_isDart && gravity && g_late.insert(obj).second) continue;
+                    g_used.insert(obj);
+                    usePortal(player, obj);
+                }
                 continue;
             }
             // D block: the wave may slide here instead of dying
@@ -914,6 +916,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeStop = false;
         g_fakeHold = hold;
         g_used.clear();
+        g_late.clear();
         g_ringClickTick = -1;
         g_stopWhy = "";
         g_corrHeight = 0.f;
@@ -1487,8 +1490,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                              wide.size.width, wide.size.height);
                 if (touches(ahead, m.obj)) {
                     if (type == GameObjectType::Slope) {
-                        g_stopWhy = "moving slope";
-                        g_fakeStop = true;
+                        // wave dies on a slope: steer around it, don't stop in front of it
+                        if (!fake->m_stateDartSlide) g_fakeDead = true;
                     } else g_fakeDead = true;
                 }
             }
