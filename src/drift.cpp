@@ -207,7 +207,7 @@ class $modify(DriftPlayLayer, PlayLayer) {
             flush();
         }
 
-        if (!enabled() || bot::isOn() || m_player1->m_isDead || m_gameState.m_isDualMode) {
+        if (!enabled() || bot::isOn() || tree::isOn() || m_player1->m_isDead || m_gameState.m_isDualMode) {
             pr.active = false;
             return;
         }
