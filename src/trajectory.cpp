@@ -1,4 +1,3 @@
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -7,6 +6,7 @@ int predictKiller() { return g_killer; }
 static std::set<GameObject*> g_slow; // gravity portals seen to flip a step late
 static std::set<GameObject*> g_late; // of those, touched and waiting
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
+static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
@@ -15,6 +15,7 @@ static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
+void predictLenient(bool on) { g_lenient = on; }
 void predictForgetPortals() { g_slow.clear(); g_flips.clear(); }
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
@@ -519,10 +520,12 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
 }
 
 // moving platform contact. All heights are "gravity up" (negate y when flipped).
-// 0 = no contact, 1 = land on it, 2 = crash into its side or underside
-static int platformContact(float foot, float head, float top, float bottom, bool xOverlap, double fall) {
+// 0 = no contact, 1 = land on it, 2 = crash into its side or underside,
+// 3 = flying mode slides along its underside
+static int platformContact(float foot, float head, float top, float bottom, bool xOverlap, double fall, bool flies) {
     if (!xOverlap || foot > top || head < bottom) return 0;
     if (fall <= 0.0 && top - foot <= 10.f) return 1;
+    if (flies && fall >= 0.0 && head - bottom <= 10.f) return 3;
     float mid = (foot + head) / 2.f; // only the small inner box dies
     return mid - 4.5f < top && mid + 4.5f > bottom ? 2 : 0;
 }
@@ -1497,8 +1500,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     float top = flip ? -b.getMinY() : b.getMaxY(), bottom = flip ? -b.getMaxY() : b.getMinY();
                     bool across = a.getMaxX() > b.getMinX() && a.getMinX() < b.getMaxX();
                     double fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
-                    int hit = platformContact(foot, head, top, bottom, across, fall);
-                    if (hit == 2) g_fakeDead = true;
+                    int hit = platformContact(foot, head, top, bottom, across, fall,
+                        fake->m_isShip || fake->m_isBird || fake->m_isSwing);
+                    // a box guess: the finest search pass lets the real game decide
+                    if (hit == 2 && !g_lenient) { g_fakeDead = true; g_killer = m.obj->m_objectID; }
+                    if (hit == 3) {
+                        float down = head - bottom;
+                        fake->setPosition({fake->getPositionX(), fake->getPositionY() + (flip ? down : -down)});
+                        fake->m_position.y = fake->getPositionY();
+                        fake->m_yVelocity = 0;
+                    }
                     if (hit == 1) {
                         float up = flip ? foot - top : top - foot;
                         fake->setPosition({fake->getPositionX(), fake->getPositionY() + up});
