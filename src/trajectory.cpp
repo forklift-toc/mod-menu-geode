@@ -23,6 +23,7 @@ static GameObject* g_padNear = nullptr; // closest blue pad to the hidden player
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
 static constexpr int SIM_SLOTS = 96;
+static std::vector<std::pair<int, float>> g_speeds; // dual: player 1's speed changes, by tick
 static float g_twinY = 0.f; // second player created by a dual portal mid-simulation
 static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
@@ -729,7 +730,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                         continue;
                     }
                     g_used.insert(obj);
-                    static std::set<int> const timed = {10, 11, 12, 13, 47, 99, 101, 111, 660, 745, 1331, 1933, 2926};
+                    static std::set<int> const timed = {10, 11, 12, 13, 47, 99, 101, 111,
+                        200, 201, 202, 203, 660, 745, 1331, 1334, 1933, 2926};
                     if (g_predicting && timed.count(id)) g_flips.push_back({g_simTick, obj});
                     usePortal(player, obj);
                 }
@@ -1390,6 +1392,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_live.back() = from->live;
         }
         g_predicting = true;
+        bool const shared = m_gameState.m_isDualMode && !bot::split(this);
+        if (src == m_player1) g_speeds.clear();
         // portals ahead that would change the player's current state
         g_missTick = -1;
         std::vector<GameObject*> want;
@@ -1479,6 +1483,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_vys.push_back(static_cast<float>(fake->m_yVelocity));
             g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
             g_minis.push_back(fake->m_vehicleSize < 1.f);
+            float const speedWas = fake->m_playerSpeed;
             // same order as the game's own physics step
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
@@ -1535,6 +1540,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                         for (auto ring : in2) this->playerTouchedRing(p2, ring);
                     } else p2->releaseButton(PlayerButton::Jump);
                 }
+                float const speed2 = p2->m_playerSpeed;
                 p2->resetTouchedRings(false);
                 p2->resetCollisionLog(false);
                 p2->updateInternalActions(g_realDt);
@@ -1544,12 +1550,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 p2->updateSpecial(g_realDt);
                 p2->updateRotation(g_realDt);
                 keepInCorridor(p2);
+                // whichever player touched a speed portal, both get it
+                if (fake->m_playerSpeed != speedWas) p2->updateTimeMod(fake->m_playerSpeed, true);
+                else if (p2->m_playerSpeed != speed2) fake->updateTimeMod(p2->m_playerSpeed, true);
                 g_twinY = p2->getPositionY();
                 twin.save();
                 main.load();
                 if (twin.dead) g_fakeDead = true;
                 if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
             }
+            // already dual: player 2 is predicted after player 1, on its speeds
+            if (shared && src == m_player1 && fake->m_playerSpeed != speedWas)
+                g_speeds.push_back({i, fake->m_playerSpeed});
+            else if (shared && src == m_player2)
+                for (auto const& [tick, speed] : g_speeds)
+                    if (tick == i) fake->updateTimeMod(speed, true);
             auto body = fake->getObjectRect();
             bool gone = false; // player 2 reached the exit portal
             for (auto portal : m_fields->duals) {
@@ -1903,6 +1918,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         auto states = g_states;
         auto minis = g_minis;
         auto live = g_live;
+        auto portalTicks = g_flips;
+        auto orbTicks = g_fired;
         int miss = g_missTick;
         auto missObj = g_missObj;
         float y2 = 0.f, vy2 = 0.f;
@@ -1914,6 +1931,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_ringTicks = rings;
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
         g_live = live;
+        g_flips = portalTicks;
+        g_fired = orbTicks;
         g_xs = xs;
         g_ys = ys;
         g_vys = vys;
