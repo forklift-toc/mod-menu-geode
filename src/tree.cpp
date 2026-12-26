@@ -239,6 +239,49 @@ namespace {
         }
     }
 
+    std::vector<float> farXs, farYs; // path of the farthest branch
+
+    // picture of the level around a problem. One cell is 10 x 10 units, up is up
+    // # block  / slope  ^ hazard  O orb  _ pad  . path  X the spot
+    void drawMap(PlayLayer* pl, float cx, float cy, std::vector<float> const& xs, std::vector<float> const& ys) {
+        if (!logging() || !pl->m_objects) return;
+        constexpr int W = 36, H = 18;
+        constexpr float CELL = 10.f;
+        float const left = cx - 240.f, bottom = cy - 90.f;
+        std::vector<std::string> grid(H, std::string(W, ' '));
+        auto put = [&](float x, float y, char c) {
+            int const col = static_cast<int>(std::floor((x - left) / CELL));
+            int const row = static_cast<int>(std::floor((y - bottom) / CELL));
+            if (col >= 0 && col < W && row >= 0 && row < H) grid[H - 1 - row][col] = c;
+        };
+        for (size_t i = 0; i < xs.size() && i < ys.size(); i++) put(xs[i], ys[i], '.');
+        static std::set<int> const orbs = {36, 84, 141, 1022, 1330, 1333, 1594, 1704, 1751, 3004, 3027};
+        static std::set<int> const pads = {35, 67, 140, 1332, 3005};
+        std::string list;
+        int listed = 0;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (std::abs(o->getPositionX() - cx) > 300.f || std::abs(o->getPositionY() - cy) > 150.f) continue;
+            if (o->m_isNoTouch || o->m_isGroupDisabled) continue;
+            auto const type = o->m_objectType;
+            char const c = orbs.count(o->m_objectID) ? 'O' : pads.count(o->m_objectID) ? '_'
+                : type == GameObjectType::Solid ? '#' : type == GameObjectType::Slope ? '/'
+                : type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard ? '^' : 0;
+            if (!c) continue;
+            auto const r = o->getObjectRect();
+            // every cell the hitbox covers
+            int const nx = static_cast<int>(r.size.width / CELL), ny = static_cast<int>(r.size.height / CELL);
+            for (int i = 0; i <= nx; i++)
+                for (int j = 0; j <= ny; j++)
+                    put(std::min(r.getMinX() + i * CELL, r.getMaxX() - 0.1f),
+                        std::min(r.getMinY() + j * CELL, r.getMaxY() - 0.1f), c);
+            if ((c == 'O' || c == '_') && listed++ < 8)
+                list += fmt::format(" {}@({:.1f},{:.1f})", o->m_objectID, o->getPositionX(), o->getPositionY());
+        }
+        put(cx, cy, 'X');
+        note(fmt::format("MAP x {:.0f}..{:.0f} y {:.0f}..{:.0f} |{}", left, left + W * CELL, bottom, bottom + H * CELL, list));
+        for (auto const& row : grid) note("|" + row + "|");
+    }
+
     std::string where(PlayLayer* pl) {
         auto p = pl->m_player1;
         char const* mode = p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
@@ -465,7 +508,10 @@ namespace {
         note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
         auto p = pl->m_player1;
         bool const flying = p->m_isDart || p->m_isShip || p->m_isBird || p->m_isSwing;
-        found(pl, flips, (flying ? COMMIT / 2 : COMMIT) * k, c.best);
+        // stop well short of where this branch ended, or the next search starts
+        // too late to line up an orb or a landing
+        int const play = std::max(24 * k, std::min((flying ? COMMIT / 2 : COMMIT) * k, c.best - 120 * k));
+        found(pl, flips, play, c.best);
         return phase != SEARCH;
     }
 
@@ -473,6 +519,7 @@ namespace {
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
+        if (farthest > 0) drawMap(PlayLayer::get(), farX, farY, farXs, farYs);
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
         // the kept branches ran out: now restart this chunk fully
         if (c.rolled) {
@@ -951,6 +998,8 @@ namespace {
                 farthest = got;
                 farX = predictXs().back();
                 farY = predictYs().back();
+                farXs = predictXs();
+                farYs = predictYs();
                 farKill.clear();
                 if (auto o = predictKillObject()) {
                     auto const r = o->getObjectRect();
@@ -1219,6 +1268,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
         noteNearby(this, player);
+        drawMap(this, player->getPositionX(), player->getPositionY(), simX, simY);
         if (logging() && !mismatched) {
             note(fmt::format("  no mismatch before death, sim checked {} ticks", simY.size()));
             for (auto const& line : recent) note(line);
