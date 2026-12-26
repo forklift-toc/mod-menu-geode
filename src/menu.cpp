@@ -51,7 +51,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v8");
+        this->setTitle("Mod Menu v9");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -704,6 +704,23 @@ protected:
                 i % 2 ? right : left, 60.f - (i / 2) * 36.f)->setTag(i);
         add("Instant Complete", menu_selector(ModMenuWindow::onComplete), CX, -24.f);
         add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), CX, -60.f);
+        add("Edit Level", menu_selector(ModMenuWindow::onEditLevel), left, -100.f);
+        add(myEditsText(), menu_selector(ModMenuWindow::onMyEdits), right, -100.f);
+    }
+
+    static char const* myEditsText() { return editmode::useEdits() ? "My Edits: ON" : "My Edits: OFF"; }
+
+    void onEditLevel(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return macro::say("Open a level first");
+        this->closeWindow();
+        if (!editmode::open(pl)) macro::say("This level can't be edited");
+    }
+
+    void onMyEdits(CCObject* sender) {
+        if (!editmode::toggleUse()) return macro::say("No edits yet. Tap Edit Level");
+        relabel(sender, myEditsText());
+        macro::say("Leave the level and open it again");
     }
 
     void onBasic(CCObject* sender) {
