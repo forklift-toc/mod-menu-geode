@@ -24,7 +24,7 @@ static int g_pressTick = -1000;
 static GameObject* g_padNear = nullptr; // closest blue pad to the hidden player this tick
 static int g_splitAt = -1; // drift test: move to a saved copy at this tick
 // tree search: saved states a prediction can resume from and write to (-1 = none)
-static constexpr int SIM_SLOTS = 96;
+static constexpr int SIM_SLOTS = bot::LIVE_SLOT_FIRST + bot::LIVE_SLOTS;
 static std::vector<std::pair<int, float>> g_speeds; // dual: player 1's speed changes, by tick
 static float g_twinY = 0.f; // second player created by a dual portal mid-simulation
 static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
