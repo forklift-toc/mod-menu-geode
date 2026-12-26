@@ -59,7 +59,7 @@ namespace {
     struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; unsigned stamp = 0; };
     // a real death: the clicks that led to it, and when it happened
     // skip: clicks this close to the death don't count (-1 = margin())
-    struct Fail { std::vector<int> flips; int tick; int skip = -1; };
+    struct Fail { std::vector<int> flips; int tick; int skip = -1; bool died = false; };
     struct Lane { // one player's search. Lane 1 is only used in 2-player dual
         std::vector<Node> todo;
         std::set<Key> seen;          // twin branches are only searched once
@@ -206,6 +206,9 @@ namespace {
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
+    std::vector<float> simY2;        // dual: player 2 heights the sim expects
+    std::deque<std::string> recent2; // last ticks of player 2, sim against real
+    bool mismatched2 = false;
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
     std::vector<char> simMini;
     std::deque<std::string> recent;  // last ticks, sim against real
@@ -283,8 +286,8 @@ namespace {
         for (auto const& row : grid) note("|" + row + "|");
     }
 
-    std::string where(PlayLayer* pl) {
-        auto p = pl->m_player1;
+    std::string where(PlayLayer* pl, PlayerObject* p = nullptr) {
+        if (!p) p = pl->m_player1;
         char const* mode = p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
             : p->m_isRobot ? "robot" : p->m_isSpider ? "spider" : p->m_isSwing ? "swing" : "cube";
         return fmt::format("x {:.1f} y {:.1f} vy {:.2f} {} speed {} ground {} flip {} mini {} hold {}",
@@ -428,8 +431,10 @@ namespace {
             simVy = predictVys();
             simState = predictStates();
             simMini = predictMinis();
+            simY2 = predictYs2();
             recent.clear();
-            mismatched = false;
+            recent2.clear();
+            mismatched = mismatched2 = false;
             drifted = false;
             offset = 0;
             firstOff = -1;
@@ -475,8 +480,10 @@ namespace {
         simVy = predictVys();
         simState = predictStates();
         simMini = predictMinis();
+        simY2 = predictYs2();
         recent.clear();
-        mismatched = drifted = blind = false;
+        recent2.clear();
+        mismatched = mismatched2 = drifted = blind = false;
         after = offset = 0;
         firstOff = -1;
         realRun = true;
@@ -542,7 +549,16 @@ namespace {
         if (!chunks.back().split && c.knownLen > 0) {
             int const len = c.knownLen;
             c.knownLen = 0;
-            if (repeats(c.fails, c.known, len) < 0) {
+            // ask the sim again (it may have learned something since). Playing a
+            // route it still says dies has only ever produced that same death
+            bool stopped = false;
+            points.clear();
+            simulating = true;
+            int const got = predictPlan(pl, len + 1, c.known, nullptr, nullptr, nullptr, &stopped);
+            simulating = false;
+            if (got < len && !stopped) {
+                note(fmt::format("SKIPPED remembered route: dies at {} of {} ticks", got, len));
+            } else if (repeats(c.fails, c.known, len) < 0) {
                 note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
                 playReal(pl, c, c.known, len, 0);
                 return;
@@ -1165,6 +1181,25 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                 }
             }
+            // dual on one button: follow player 2 as well, or its errors are invisible
+            if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2 && i < simY2.size()) {
+                auto p2 = pl->m_player2;
+                float const y2 = p2->getPositionY();
+                float const off = std::abs(y2 - simY2[i]);
+                if (off > 2.f) drifted = true;
+                if (logging()) {
+                    recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
+                        tickNo, simY2[i], p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
+                        +p2->m_isUpsideDown, +p2->m_isOnGround, +jumpinput::holding(p2)));
+                    if (recent2.size() > 12) recent2.pop_front();
+                    if (!mismatched2 && off > 1.5f) {
+                        mismatched2 = true;
+                        note(fmt::format("P2 MISMATCH tick {} x {:.1f}", tickNo, p2->getPositionX()));
+                        noteNearby(pl, p2);
+                        for (auto const& line : recent2) note(line);
+                    }
+                }
+            }
             // speed portals only show in x. Act only on the step where the sim's
             // speed changed, so other x errors never teach a portal anything
             if (i < simX.size()) {
@@ -1271,7 +1306,9 @@ class $modify(TreePlayLayer, PlayLayer) {
             saveLog();
         }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
-        note(fmt::format("DIED tick {} killer id {} | {}", tickNo, obj ? obj->m_objectID : 0, where(this)));
+        bool const second = player == m_player2;
+        note(fmt::format("DIED tick {} player {} killer id {} | {}", tickNo, second ? 2 : 1,
+            obj ? obj->m_objectID : 0, where(this, player)));
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
@@ -1279,8 +1316,10 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("DUAL limits {:.0f} to {:.0f} | p2 y {:.1f} died {}", this->getMinPortalY(),
                 this->getMaxPortalY(), m_player2->getPositionY(), +(player == m_player2)));
         noteNearby(this, player);
-        drawMap(this, player->getPositionX(), player->getPositionY(), simX, simY);
-        if (logging() && !mismatched) {
+        drawMap(this, player->getPositionX(), player->getPositionY(), simX, second ? simY2 : simY);
+        if (logging() && second) {
+            for (auto const& line : recent2) note(line);
+        } else if (logging() && !mismatched) {
             note(fmt::format("  no mismatch before death, sim checked {} ticks", simY.size()));
             for (auto const& line : recent) note(line);
         }
@@ -1306,7 +1345,18 @@ class $modify(TreePlayLayer, PlayLayer) {
         ch.lane[cur].commit = 0; // the other player's route is kept
         auto& lane = ch.lane[cur];
         // a wave turns at once, so even a click on the last tick can save it
-        Fail fail{{}, tickNo, player->m_isDart ? 0 : -1};
+        Fail fail{{}, tickNo, player->m_isDart ? 0 : -1, true};
+        // died at the same moment again: the sim is wrong here, and moving the
+        // last click doesn't help. Ask for a change further back each time
+        int const k = bot::tickScale();
+        int again = 0;
+        for (auto const& f : lane.fails)
+            if (f.died && std::abs(f.tick - tickNo) <= 4 * k) again++;
+        if (again) {
+            fail.skip = std::max(0, std::min({12 * k * again, 60 * k, tickNo - 1}));
+            note(fmt::format("SAME death x{}: clicks in the last {} ticks no longer count", again + 1, fail.skip));
+        }
+        int const keep = tickNo - std::max(0, fail.skip);
         for (int f : lane.plan)
             if (f < tickNo) fail.flips.push_back(f);
         lane.fails.push_back(std::move(fail));
@@ -1318,7 +1368,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         lane.best = 0;
         lane.bestFlips.clear();
         if (lane.fails.size() <= 8) { reached = ch.time; reachedAt = searchSec; } // fresh give-up timer
-        while (lane.todo.size() > 1 && lane.todo.back().tick >= tickNo) drop(lane);
+        while (lane.todo.size() > 1 && lane.todo.back().tick >= keep) drop(lane);
         forget(chunks.back());
         trim(this);
     }
@@ -1424,11 +1474,13 @@ class $modify(TreePlayLayer, PlayLayer) {
             cut(simVy);
             cut(simState);
             cut(simMini);
+            cut(simY2);
             offset += tickNo;
             tickNo = 0;
             pos[0] = pos[1] = 0;
             recent.clear();
-            mismatched = false;
+            recent2.clear();
+            mismatched = mismatched2 = false;
             blind = false;
             chunks.push_back(std::move(next));
             return;
