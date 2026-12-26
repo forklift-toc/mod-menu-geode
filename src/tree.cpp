@@ -1,6 +1,7 @@
 
 
 
+
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -581,6 +582,30 @@ namespace {
         }
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
+        // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
+        // finest pass. Not for wave, where single ticks do matter
+        auto game = PlayLayer::get();
+        auto lead = cur ? game->m_player2 : game->m_player1;
+        bool const wave = lead->m_isDart || (game->m_gameState.m_isDualMode && !chunks.back().split
+            && game->m_player2->m_isDart);
+        bool const doomed = chunks.size() > 1 && !wave && !lead->m_isSpider
+            && ((c.dec <= k && c.best < 48 * k) || (c.dec <= 4 * k && c.best < 24 * k));
+        // above 960 TPS single ticks are far finer than any input needs, and a
+        // pass at that step took most of the search time
+        int const finest = std::max(1, k / 4);
+        if (c.dec > finest && !doomed) { // try again with finer timing
+            c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
+            c.sims = 0;
+            c.best = c.stale = c.jumps = c.dry = 0;
+            c.seen.clear();
+            c.orbs.clear();
+            c.orbSeen.clear();
+            c.late.clear();
+            c.shelf.clear();
+            c.todo = {root(c.startHeld)};
+            if (extensions < 3) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
+            return;
+        }
         // the real game played these clicks before, so they are the best guess
         if (!chunks.back().split && c.knownLen > 0) {
             int const len = c.knownLen;
@@ -600,33 +625,6 @@ namespace {
                 return;
             }
         }
-        // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
-        // finest pass. Not for wave, where single ticks do matter
-        auto game = PlayLayer::get();
-        auto lead = cur ? game->m_player2 : game->m_player1;
-        bool const wave = lead->m_isDart || (game->m_gameState.m_isDualMode && !chunks.back().split
-            && game->m_player2->m_isDart);
-        bool const doomed = chunks.size() > 1 && !wave
-            && ((c.dec <= k && c.best < 48 * k) || (c.dec <= 4 * k && c.best < 24 * k));
-        // above 960 TPS single ticks are far finer than any input needs, and a
-        // pass at that step took most of the search time
-        int const finest = std::max(1, k / 4);
-        if (c.dec > finest && !doomed) { // try again with finer timing
-            c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
-            c.sims = 0;
-            c.best = c.stale = c.jumps = c.dry = 0;
-            // exact replays are many times slower: keep them for the last, one tick pass.
-            // Every route is still replayed in full before it is played
-            c.replayOnly = c.replayOnly || (!whole && c.dec <= finest);
-            c.seen.clear();
-            c.orbs.clear();
-            c.orbSeen.clear();
-            c.late.clear();
-            c.shelf.clear();
-            c.todo = {root(c.startHeld)};
-            if (extensions < 3) { extensions++; reachedAt = searchSec; } // time for finer steps, but not forever
-            return;
-        }
         // The sim says nothing survives, but it can be wrong (it has rejected
         // stretches the real player then walked through). Before going back, let
         // the real game try: the last search's route, then the farthest branch,
@@ -635,7 +633,7 @@ namespace {
         while (!chunks.back().split && c.probes < 3 && (wave || c.best >= 24 * k)) {
             int const kind = c.probes++;
             // nothing got even one step in: blind guesses only waste a death
-            if (kind > 0 && c.best == 0) continue;
+            if (kind > 0 && (c.best == 0 || wave)) continue;
             // on the ground modes these guesses have died exactly where the sim said
             auto const who = cur ? game->m_player2 : game->m_player1;
             if (kind > 0 && !(who->m_isShip || who->m_isDart || who->m_isBird || who->m_isSwing)) continue;
@@ -1305,12 +1303,15 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                 }
             }
-            // the sim landed on something the game fell straight through
-            if (i > 0 && i < simState.size() && i < simY.size() && i < simVy.size()
-                && (simState[i] & 1) && !(simState[i - 1] & 1) && !m_isOnGround
-                && std::abs(getPositionY() - simY[i]) > 1.5f
-                && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f) {
-                if (auto o = predictPhantom(static_cast<int>(i), getPositionX(), simY[i], simState[i] & 2)) {
+            // the sim landed on something the game fell straight through. On the
+            // landing tick the two are still close, so look a few ticks back
+            size_t const back = 4 * static_cast<size_t>(bot::tickScale());
+            for (size_t j = i > back ? i - back : 1; j <= i && i < simY.size()
+                    && j < simState.size() && j < simVy.size(); j++) {
+                if (!(simState[j] & 1) || (simState[j - 1] & 1) || m_isOnGround
+                    || std::abs(getPositionY() - simY[i]) <= 1.5f
+                    || std::abs(static_cast<float>(m_yVelocity) - simVy[j - 1]) >= 0.3f) continue;
+                if (auto o = predictPhantom(static_cast<int>(j), getPositionX(), simY[j], simState[j] & 2)) {
                     relearn = !realRun;
                     auto const r = o->getObjectRect();
                     note(fmt::format("LEARNED phantom block {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {}",
@@ -1610,6 +1611,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             l.trust = l.carry;
             l.trustLen = std::max(0, l.carryLen);
         }
+        note(fmt::format("CARRY len {} drifted {}", next.lane[0].carryLen, +drifted));
         // whole level: the rest of the route is already checked, play on
         auto& l = next.lane[0];
         int const k = bot::tickScale();
