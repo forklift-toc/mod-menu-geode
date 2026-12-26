@@ -906,7 +906,11 @@ namespace {
         if (flip) flips.push_back(n.tick);
         bool const down = n.held != flip;
         int const from = n.tick;
-        int const end = std::min(from + c.dec, chunk);
+        // a mode change inside a chunk: step as finely as the mode here needs
+        int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
+        int const step = at == 4 ? std::min(c.dec, 4 * k)
+            : at == 1 || at == 2 || at == 7 ? std::min(c.dec, 8 * k) : c.dec;
+        int const end = std::min(from + step, chunk);
 
         float y = 0.f, vy = 0.f;
         int flags = 0;
