@@ -195,6 +195,7 @@ namespace {
     constexpr size_t MAX_LOG = 40000; // oldest lines are dropped first
     std::string treeLog;
     std::vector<float> simX, simY;    // what the sim expects for the route being played
+    bool tolerated = false; // a gravity portal was a step off: played on anyway
     bool mismatched = false;
     bool drifted = false;             // real player clearly left the route: don't reuse its rest
     bool relearn = false;             // the sim was just corrected: search this chunk again
@@ -390,7 +391,8 @@ namespace {
             upTo = std::min(upTo, got - 120 * bot::tickScale());
         }
         if (got < end && !stopped) {
-            note(fmt::format("REJECTED on replay: {}/{} ticks '{}'", got, end, predictWhy()));
+            note(fmt::format("REJECTED on replay: {}/{} ticks '{}' killer {} x {:.1f} y {:.1f}", got, end, predictWhy(),
+                predictKiller(), predictXs().empty() ? 0.f : predictXs().back(), predictYs().empty() ? 0.f : predictYs().back()));
             auto& l = chunks.back().lane[cur];
             int const k = bot::tickScale();
             if (!l.playedPart && got >= 180 * k) { // the start is fine: go that far
@@ -445,6 +447,7 @@ namespace {
             simY2 = predictYs2();
             recent.clear();
             recent2.clear();
+            tolerated = false;
             mismatched = mismatched2 = false;
             drifted = drifted2 = false;
             offset = 0;
@@ -511,6 +514,7 @@ namespace {
         simY2 = predictYs2();
         recent.clear();
         recent2.clear();
+        tolerated = false;
         mismatched = mismatched2 = drifted = drifted2 = blind = false;
         after = offset = 0;
         firstOff = -1;
@@ -1293,8 +1297,11 @@ class $modify(TreePlayer, PlayerObject) {
                     : static_cast<int>(m_vehicleSize < 1.f) == lateUp - 2) {
                     for (int n = tickNo - lateAt - 1; n > 0; n--) predictLate(lateTick);
                     note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
+                    // one step off on gravity is only a couple of units: note it
+                    // and play on, instead of restarting at every portal
+                    if (lateUp >= 0 && lateUp < 2 && tickNo - lateAt == 1) tolerated = true;
+                    else relearn = !realRun;
                     lateAt = -1;
-                    relearn = !realRun;
                 }
                 else lateVy = vy;
             }
@@ -1311,7 +1318,7 @@ class $modify(TreePlayer, PlayerObject) {
                 && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) >= 0.05f
                 && predictEarly(static_cast<int>(i) + offset)) {
-                relearn = !realRun;
+                tolerated = true;
                 note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
             }
             // the sim changed speed at a mode portal and the game still has the old one
@@ -1442,7 +1449,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         int const keep = tickNo - std::max(0, fail.skip);
         for (int f : lane.plan)
             if (f < tickNo) fail.flips.push_back(f);
-        lane.fails.push_back(std::move(fail));
+        // a death after a tolerated portal says nothing about these clicks
+        if (!tolerated) lane.fails.push_back(std::move(fail));
         // a used up try limit must not end the search right after a death
         lane.sims = std::min(lane.sims, MAX_SIMS - 2000);
         lane.carryLen = 0; // that route is wrong from here on
@@ -1454,7 +1462,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         while (lane.todo.size() > 1 && lane.todo.back().tick >= keep) drop(lane);
         // a guess that left the simulated route shows the sim was wrong, so what it
         // marked as already searched can't be trusted: start this chunk afresh
-        if (realRun && mismatched) {
+        if ((realRun && mismatched) || tolerated) {
             lane.dec = lane.sims = lane.best = lane.stale = lane.jumps = lane.dry = 0;
             lane.coarse = lane.refinedAt = 0;
             lane.replayOnly = false;
@@ -1592,6 +1600,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             pos[0] = pos[1] = 0;
             recent.clear();
             recent2.clear();
+            tolerated = false;
             mismatched = mismatched2 = false;
             blind = false;
             chunks.push_back(std::move(next));
