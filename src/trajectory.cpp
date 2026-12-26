@@ -5,6 +5,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -60,6 +61,8 @@ static bool g_saved = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
+static int g_heldAtStart = -1; // tree search: button state to start from (-1 = the real one)
+void predictHeld(int held) { g_heldAtStart = held; }
 // hazards that follow the player aren't where the sim looks: remember the height
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
@@ -1550,7 +1553,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (!this->trajReady()) return 0;
         auto fake = m_fields->botFake.data();
         auto path = draw ? bot::trace() : nullptr;
-        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        bool held = g_heldAtStart >= 0 ? g_heldAtStart == 1
+            : src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
         float const dir = src->m_isGoingLeft ? -1.f : 1.f;
         auto& slots = m_fields->slots;
