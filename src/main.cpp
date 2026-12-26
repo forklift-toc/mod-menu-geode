@@ -2,6 +2,7 @@
 
 $on_mod(Loaded) {
     g_stepCount = std::max(1, Mod::get()->getSavedValue<int>("step-count", 1));
+    g_holdRate = std::clamp(Mod::get()->getSavedValue<int>("hold-rate", 10), 1, 1000);
     g_speed = static_cast<float>(Mod::get()->getSavedValue<double>("speedhack", 1.0));
     if (!(g_speed > 0.f)) g_speed = 1.f;
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
