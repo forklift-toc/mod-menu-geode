@@ -137,8 +137,10 @@ namespace {
         int const id = predictKiller();
         auto const o = predictKillObject();
         // a recorded object is where the sim says: trust that death
-        // a grouped object that never moves is trusted
-        return o && id != 99999 && id != 99998 && !proven.count(o) && !recorder::changes(o) && bot::isMover(o);
+        // a grouped object may be a door that a trigger opens later: it looks
+        // still until then. Once the real player dies on it, it is trusted
+        return o && id != 99999 && id != 99998 && !proven.count(o) && !recorder::changes(o)
+            && (o->m_groupCount > 0 || bot::isMover(o));
     }
     // in a soft lane, such a death at the wall counts as "unknown from here"
     bool soften(Lane& l, int got, int end, bool& stopped) {
