@@ -15,6 +15,8 @@ static std::map<GameObject*, int> g_slow; // portals seen to act late, and by ho
 static std::multiset<GameObject*> g_late; // one entry per step already waited
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
 static std::map<GameObject*, int> g_swaps; // times a correction was taken back
+static std::set<GameObject*> g_phantom; // blocks the sim landed on and the real player fell through
+static std::vector<GameObject*> g_grounds; // per tick: what the hidden player stood on
 // gravity portals usually act late in the same way for a whole gamemode, so what
 // one portal showed is the first guess for the next (0 cube ... 7 swing)
 static int g_gravityLag[8] = {};
@@ -62,7 +64,7 @@ static std::vector<KillZone> g_zones;
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -79,6 +81,19 @@ int predictOrbMissed(int tick, PlayerObject* real) {
         return g_ghost.insert(obj).second ? 2 : 0;
     }
     return 0;
+}
+// the sim landed on this tick and the real player kept falling: if it was a block
+// under the hidden player's feet, stop colliding with it. Returns it, or null
+GameObject* predictPhantom(int tick, float x, float simY, bool flipped) {
+    if (tick < 0 || tick >= static_cast<int>(g_grounds.size())) return nullptr;
+    auto const obj = g_grounds[tick];
+    if (!obj || bot::isMover(obj)) return nullptr;
+    auto const r = obj->getObjectRect();
+    float const top = flipped ? r.getMinY() : r.getMaxY();
+    float const depth = std::abs(simY - top); // half the hitbox: 15, or 9 when mini
+    bool const under = x > r.getMinX() - 12.f && x < r.getMaxX() + 12.f;
+    if (!under || depth < 7.f || depth > 17.f) return nullptr;
+    return g_phantom.insert(obj).second ? obj : nullptr;
 }
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
@@ -109,7 +124,7 @@ bool predictEarly(int tick) {
                 return true;
             }
             int& step = g_early[obj];
-            if (step >= 2) return false;
+            if (step >= 3) return false;
             step++;
             return true;
         }
@@ -780,7 +795,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 auto const early = g_early.find(obj);
                 if (early != g_early.end()) {
                     // first the exact edge, then one unit ahead of it
-                    float const pad = early->second > 1 ? 1.1f : 0.f;
+                    float const pad = 1.1f * std::max(0, early->second - 1);
                     box = CCRect(box.origin.x - pad, box.origin.y - pad,
                                  box.size.width + 2 * pad, box.size.height + 2 * pad);
                 }
@@ -834,6 +849,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     if (touches(player->getObjectRect(), obj)) bluePads.push_back(obj);
                 }
             }
+            if (g_predicting && g_phantom.count(obj)) continue;
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
@@ -1518,6 +1534,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_ys.clear();
         g_vys.clear();
         g_states.clear();
+        g_grounds.clear();
         g_minis.clear();
         g_live.clear();
         g_flips.clear();
@@ -1619,6 +1636,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_ys.push_back(fake->getPositionY());
             g_vys.push_back(static_cast<float>(fake->m_yVelocity));
             g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
+            g_grounds.push_back(fake->m_isOnGround ? static_cast<GameObject*>(fake->m_lastGroundObject) : nullptr);
             g_minis.push_back(fake->m_vehicleSize < 1.f);
             float const speedWas = fake->m_playerSpeed;
             // same order as the game's own physics step
@@ -2101,6 +2119,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         auto vys = g_vys;
         auto states = g_states;
         auto minis = g_minis;
+        auto grounds = g_grounds;
         auto live = g_live;
         auto portalTicks = g_flips;
         auto orbTicks = g_fired;
@@ -2130,6 +2149,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_vys = vys;
         g_states = states;
         g_minis = minis;
+        g_grounds = grounds;
         g_missTick = miss;
         g_missObj = missObj;
         g_other = CCPoint(y2, vy2);
@@ -2184,3 +2204,4 @@ void refreshTrajectory(PlayLayer* pl) {
     static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
 }
   
+ 
