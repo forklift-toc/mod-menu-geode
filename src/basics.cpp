@@ -1,9 +1,47 @@
 
-// The "Basics" tab: No Mirror, No Hide Trigger, Show Triggers
+// The "Basics" tab: No Mirror, No Hide Trigger, Show Triggers, Copy Level, Noclip
 #include "shared.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/EffectGameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+
+class $modify(BasicsNoclip, PlayLayer) {
+    // runs before the other death hooks, so a blocked death is never logged
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("PlayLayer::destroyPlayer", Priority::First);
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        int const who = player && player == m_player1 ? 1 : player && player == m_player2 ? 2 : 0;
+        // the anticheat object must still go through; bots need real deaths
+        if ((noclipMode() & who) && obj != m_anticheatSpike &&
+            !bot::isOn() && !tree::isOn() && !brute::isOn()) {
+            recorder::taint();
+            return;
+        }
+        PlayLayer::destroyPlayer(player, obj);
+    }
+};
+
+// Copy Level: password 1 means "free to copy" to the game
+static void freeCopy(GJGameLevel* level) {
+    if (level && hbGet("copy-level")) level->m_password = 1;
+}
+
+class $modify(BasicsCopy, LevelInfoLayer) {
+    bool init(GJGameLevel* level, bool challenge) {
+        freeCopy(level);
+        return LevelInfoLayer::init(level, challenge);
+    }
+    void levelDownloadFinished(GJGameLevel* level) {
+        freeCopy(level);
+        LevelInfoLayer::levelDownloadFinished(level);
+    }
+    void tryCloneLevel(CCObject* sender) {
+        freeCopy(m_level);
+        LevelInfoLayer::tryCloneLevel(sender);
+    }
+};
 
 class $modify(BasicsMirror, GJBaseGameLayer) {
     // block turning the mirror on; turning it off still works
