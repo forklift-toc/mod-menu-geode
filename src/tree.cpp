@@ -1263,7 +1263,16 @@ class $modify(TreePlayer, PlayerObject) {
                 if (jumpinput::holding(pl->m_player1) != held[0]) {
                     // on swing a second press flips gravity again: show when this happens
                     note(fmt::format("REPRESS at chunk start, hold {}", +held[0]));
-                    setHold(pl, 0, held[0]);
+                    auto p1 = pl->m_player1;
+                    // in these modes a new press acts at once (swing flips gravity),
+                    // but the sim assumed the button was already down: only mark it held
+                    if (held[0] && (p1->m_isSwing || p1->m_isBird || p1->m_isBall || p1->m_isSpider)) {
+                        int const jump = static_cast<int>(PlayerButton::Jump);
+                        p1->m_holdingButtons[jump] = true;
+                        if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2)
+                            pl->m_player2->m_holdingButtons[jump] = true;
+                    }
+                    else setHold(pl, 0, held[0]);
                 }
                 if (m_isSwing) note(fmt::format("SWING start hold {} buffered {} ringjump {} flip {}",
                     +held[0], +m_jumpBuffered, +m_stateRingJump, +m_isUpsideDown));
