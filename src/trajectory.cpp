@@ -19,6 +19,13 @@ static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, las
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
 static std::set<GameObject*> g_ghost; // orbs the game doesn't have where the sim does
+// grouped orbs can be switched on and off, so these are only missing around one x
+static std::map<GameObject*, float> g_ghostAt;
+static bool ghostOrb(GameObject* orb, float x) {
+    if (g_ghost.count(orb)) return true;
+    auto const at = g_ghostAt.find(orb);
+    return at != g_ghostAt.end() && std::abs(x - at->second) < 45.f;
+}
 static std::vector<std::pair<int, GameObject*>> g_fired; // tick and orb, last prediction
 static int g_pressTick = -1000;
 static GameObject* g_padNear = nullptr; // closest blue pad to the hidden player this tick
@@ -39,7 +46,7 @@ static std::vector<KillZone> g_zones;
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -47,8 +54,12 @@ int predictOrbMissed(int tick, PlayerObject* real) {
         if (t != tick) continue;
         bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
         if (touching) return g_fresh.insert(obj).second ? 1 : 0;
-        // grouped orbs can be switched on and off (click counters): never write them off
-        if (obj->m_groupCount > 0) return 0;
+        // fake orbs are often grouped (toggled off later, so the sim still sees them)
+        if (obj->m_groupCount > 0) {
+            if (!real || ghostOrb(obj, real->getPositionX())) return 0;
+            g_ghostAt[obj] = real->getPositionX();
+            return 2;
+        }
         return g_ghost.insert(obj).second ? 2 : 0;
     }
     return 0;
@@ -630,7 +641,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 for (auto const& f : g_fired)
                     if (f.first == g_simTick && f.second->m_objectID == 84) return;
             // toggled off, or proven missing in the real game
-            if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && g_ghost.count(object))) return;
+            if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && ghostOrb(object, player->getPositionX()))) return;
             if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 0) return;
             // the real player already used this one, so it will not fire again
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
@@ -1562,7 +1573,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     bool orb = false;
                     for (auto ring : inside)
                         if (ring && !g_used.count(ring) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
-                            && !g_ghost.count(ring)
+                            && !ghostOrb(ring, fake->getPositionX())
                             && (ring->m_isMultiActivate || !g_src || !ring->hasBeenActivatedByPlayer(g_src))) orb = true;
                     if (orb) fake->m_isOnGround = false;
                     size_t const before = g_used.size();
