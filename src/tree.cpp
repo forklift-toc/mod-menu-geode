@@ -490,6 +490,16 @@ namespace {
         }
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
+        // the real game played these clicks before, so they are the best guess
+        if (!chunks.back().split && c.knownLen > 0) {
+            int const len = c.knownLen;
+            c.knownLen = 0;
+            if (repeats(c.fails, c.known, len) < 0) {
+                note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
+                playReal(pl, c, c.known, len, 0);
+                return;
+            }
+        }
         if (c.dec > 1) { // try again with finer timing, down to one physics tick
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
             c.sims = 0;
@@ -508,16 +518,6 @@ namespace {
         // stretches the real player then walked through). Before going back, let
         // the real game try: the last search's route, then the farthest branch,
         // then no new clicks at all
-        // the real game played these clicks before, so they are the best guess
-        if (!chunks.back().split && c.knownLen > 0) {
-            int const len = c.knownLen;
-            c.knownLen = 0;
-            if (repeats(c.fails, c.known, len) < 0) {
-                note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
-                playReal(pl, c, c.known, len, 0);
-                return;
-            }
-        }
         while (!chunks.back().split && c.probes < 3) {
             int const kind = c.probes++;
             // nothing got even one step in: blind guesses only waste a death
@@ -533,7 +533,7 @@ namespace {
             // and it puts a checkpoint right in front of that death
             if (kind == 0 && len <= c.best + 12 * k) continue;
             // these clicks already killed the real player
-            if (repeats(c.fails, flips, len) >= 0) continue;
+            if (repeats(c.fails, flips, len + 4 * k) >= 0) continue;
             note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, len));
             // a guess is never carried forward
             playReal(pl, c, std::move(flips), len, kind == 0 ? len : 0);
