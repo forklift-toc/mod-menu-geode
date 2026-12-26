@@ -107,6 +107,17 @@ GameObject* predictPhantom(int tick, float x, float simY, bool flipped) {
     if (!under || depth < 3.f || depth > 17.f) return nullptr;
     return g_phantom.insert(obj).second ? obj : nullptr;
 }
+// the sim fired several stacked orbs with one click and the game went another way:
+// keep the first and stop firing the rest. True if something was learned
+bool predictStacked(int tick) {
+    bool first = true, learned = false;
+    for (auto const& [t, obj] : g_fired) {
+        if (t != tick) continue;
+        if (first) first = false;
+        else if (g_ghost.insert(obj).second) learned = true;
+    }
+    return learned;
+}
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
         if (t == tick) {
