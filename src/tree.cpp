@@ -140,6 +140,7 @@ namespace {
 
     enum Phase { OFF, SEARCH, PLAY, DEAD, ARM, MARK }; // ARM, MARK: rescue starting
     constexpr int RESCUE_TRIES = 5000;
+    int rescueTries = RESCUE_TRIES;
     bool helping = false;            // rescuing the live bot
     double goal = 0.0;               // level time to reach before handing back
     Phase phase = OFF;
@@ -1068,7 +1069,8 @@ namespace tree {
     bool rescuing() { return helping; }
     int side() { return cur; }
 
-    void rescue(PlayLayer* pl, double diedAt) {
+    void rescue(PlayLayer* pl, double diedAt, int effort) {
+        rescueTries = RESCUE_TRIES * std::max(1, effort);
         makeDrawing(pl);
         chunks.clear();
         helping = true;
@@ -1513,7 +1515,7 @@ class $modify(TreeScheduler, CCScheduler) {
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // don't grind forever during a rescue: give the live bot another go
-            if (helping && phase == SEARCH && total >= RESCUE_TRIES) handBack(pl);
+            if (helping && phase == SEARCH && total >= rescueTries) handBack(pl);
             // an impossible part: stop instead of backtracking for minutes
             else if (!helping && phase == SEARCH && searchSec - reachedAt > GIVE_UP) {
                 // play what was found first: from a later checkpoint the tight
