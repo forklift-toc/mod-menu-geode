@@ -1275,6 +1275,9 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
+        if (m_gameState.m_isDualMode)
+            note(fmt::format("DUAL limits {:.0f} to {:.0f} | p2 y {:.1f} died {}", this->getMinPortalY(),
+                this->getMaxPortalY(), m_player2->getPositionY(), +(player == m_player2)));
         noteNearby(this, player);
         drawMap(this, player->getPositionX(), player->getPositionY(), simX, simY);
         if (logging() && !mismatched) {
