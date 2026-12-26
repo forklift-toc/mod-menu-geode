@@ -1200,7 +1200,7 @@ class $modify(TreePlayer, PlayerObject) {
         auto pl = PlayLayer::get();
         // the sim line assumes no input: after a press it can't be compared
         if (phase == OFF && p2Taken && pl && pl->m_player2 == this && jumpinput::holding(this)) p2Real.clear(), p2Life = -1;
-        if (phase == OFF && p2Taken && p2Life >= 0 && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < 240) {
+        if (phase == OFF && p2Taken && p2Life >= 0 && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < static_cast<size_t>(960 * bot::tickScale())) {
             size_t const n = p2Real.size();
             p2Real.push_back(fmt::format("  t {} sim y {} | real x {:.2f} y {:.2f} vy {:.2f} hold {}", n,
                 n < p2Sim.size() ? fmt::format("{:.2f}", p2Sim[n]) : std::string("-"),
@@ -1548,7 +1548,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (phase == OFF && !p2Taken && logging() && !bot::isOn() && m_gameState.m_isDualMode
             && m_player2 && !m_player1->m_isDead && !m_player2->m_isDead && predictStepKnown() && !bot::split(this)) {
             predictResume(-1, -1);
-            p2Life = predictPlan(this, 240, {});
+            p2Life = predictPlan(this, 960 * bot::tickScale(), {}); // 4 s at any TPS
             p2Sim = predictYs2();
             p2Taken = true;
         }
@@ -1734,4 +1734,4 @@ class $modify(TreeScheduler, CCScheduler) {
         }
         CCScheduler::update(dt);
     }
-}; 
+};  
