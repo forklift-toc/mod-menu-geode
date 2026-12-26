@@ -99,6 +99,8 @@ namespace {
         std::vector<int> retry;      // route played when a correction was learned
         int retryLen = 0, retryPlay = 0;
         bool rolled = false;         // branches were cut: restart fully if they run out
+        int wall = 0;                // farthest death by a grouped or moving object
+        bool soft = false;           // that wall is unproven: walk up to it and look again
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -126,6 +128,20 @@ namespace {
     void drop(Lane& l) {
         l.seen.erase(l.todo.back().key);
         l.todo.pop_back();
+    }
+    // grouped and moving objects may not be there when the player arrives
+    bool shaky() {
+        int const id = predictKiller();
+        auto const o = predictKillObject();
+        return o && id != 99999 && id != 99998 && (o->m_groupCount > 0 || bot::isMover(o));
+    }
+    // in a soft lane, such a death at the wall counts as "unknown from here"
+    bool soften(Lane& l, int got, int end, bool& stopped) {
+        if (got >= end || stopped || !shaky()) return false;
+        l.wall = std::max(l.wall, got);
+        auto const deaths = std::count_if(l.fails.begin(), l.fails.end(), [](Fail const& f) { return f.died; });
+        if (!l.soft || deaths >= 6 || got < l.wall - 24 * bot::tickScale()) return false;
+        return stopped = true;
     }
     // where the player was when a chunk started
     struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; float y2 = 0.f; };
@@ -212,6 +228,7 @@ namespace {
     int doubtAt = -1;                 // such a run: tick where the sim says it dies
     std::string doubt;                // and what the sim says does it
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
+    int rebase = 0, nextLook = 0;     // in-play hazard check: its start, and the next one
 
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
@@ -387,6 +404,8 @@ namespace {
         // is not seen by a replay that is only "end" ticks long
         int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
+        if (soften(chunks.back().lane[cur], got, end + 1, stopped))
+            upTo = std::min(upTo, std::max(got - 60 * bot::tickScale(), 24 * bot::tickScale()));
         got = std::min(got, end);
         // safe well past the shortest commit: play up to 0.5 s before the failure
         if (got < end && !stopped && got >= 168 * bot::tickScale()) {
@@ -453,7 +472,7 @@ namespace {
             tolerated = false;
             mismatched = mismatched2 = false;
             drifted = drifted2 = false;
-            offset = 0;
+            offset = rebase = nextLook = 0;
             firstOff = -1;
             after = 0;
         }
@@ -519,7 +538,7 @@ namespace {
         recent2.clear();
         tolerated = false;
         mismatched = mismatched2 = drifted = drifted2 = blind = false;
-        after = offset = 0;
+        after = offset = rebase = nextLook = 0;
         firstOff = -1;
         realRun = true;
         c.plan = std::move(flips);
@@ -560,6 +579,23 @@ namespace {
         return phase != SEARCH || cur != side;
     }
 
+    bool goSoft(Lane& c) {
+        if (c.soft || c.wall <= 0 || c.wall + 24 * bot::tickScale() < c.best) return false;
+        note(fmt::format("SOFT wall chunk {} tick {}: grouped or moving, walking up to look", chunks.size(), c.wall));
+        c.soft = true;
+        c.dec = c.sims = c.best = c.stale = c.jumps = c.dry = c.coarse = c.refinedAt = 0;
+        c.replayOnly = c.rolled = false;
+        c.bestFlips.clear();
+        c.seen.clear();
+        c.orbs.clear();
+        c.orbSeen.clear();
+        c.late.clear();
+        c.shelf.clear();
+        c.todo = {Node{{}, 0, c.startHeld}};
+        reachedAt = searchSec;
+        return true;
+    }
+
     // nothing left in this chunk
     void exhausted(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
@@ -580,6 +616,7 @@ namespace {
             c.todo = {root(c.startHeld)};
             return;
         }
+        if (goSoft(c)) return;
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
@@ -876,6 +913,7 @@ namespace {
         predictResume(from, -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
+        soften(c, got, end, stopped);
         c.sims++;
         total++;
         orbTries++;
@@ -1023,6 +1061,7 @@ namespace {
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
+            if (goSoft(c)) return;
             c.stale = 0;
             // flying: half a chunk is worth playing at the first stall. Waiting for
             // jumps back didn't work, as every small gain reset their count
@@ -1083,6 +1122,7 @@ namespace {
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         int const slot = predictSaved() ? depth % SLOTS : resume;
+        soften(c, got, end, stopped);
         unsigned stamp = parentStamp;
         if (predictSaved()) stamp = slotStamp[slot] = ++stampNo;
         c.sims++;
@@ -1293,7 +1333,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (i >= 3) {
                     float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
                     if (std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 1.5f) {
-                        int const at = static_cast<int>(i) - 2 + offset;
+                        int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
                         if (late ? predictLate(at) : predictEarly(at)) {
                             relearn = !realRun;
@@ -1311,7 +1351,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (!(simState[j] & 1) || (simState[j - 1] & 1) || m_isOnGround
                     || std::abs(getPositionY() - simY[i]) <= 1.5f
                     || std::abs(static_cast<float>(m_yVelocity) - simVy[j - 1]) >= 0.3f) continue;
-                if (auto o = predictPhantom(static_cast<int>(j), getPositionX(), simY[j], simState[j] & 2)) {
+                if (auto o = predictPhantom(static_cast<int>(j) + offset - rebase, getPositionX(), simY[j], simState[j] & 2)) {
                     relearn = !realRun;
                     auto const r = o->getObjectRect();
                     note(fmt::format("LEARNED phantom block {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {}",
@@ -1338,17 +1378,17 @@ class $modify(TreePlayer, PlayerObject) {
             }
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
-                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset)) {
+                && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
                 note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
                 lateAt = tickNo;
-                lateTick = static_cast<int>(i) - 1 + offset;
+                lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = (simState[i] & 2) ? 1 : 0;
             }
             // the game flipped gravity one tick before the sim did: that portal is early
             else if (i + 1 < simState.size() && ((simState[i + 1] ^ simState[i]) & 2)
                 && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) >= 0.05f
-                && predictEarly(static_cast<int>(i) + offset)) {
+                && predictEarly(static_cast<int>(i) + offset - rebase)) {
                 tolerated = true;
                 note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
             }
@@ -1357,30 +1397,30 @@ class $modify(TreePlayer, PlayerObject) {
                 && !((simState[i] ^ simState[i - 1]) & 2) // a gravity flip is not a mode portal
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
-                && predictLate(static_cast<int>(i) - 1 + offset)) {
+                && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
                 note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
                 lateAt = tickNo;
-                lateTick = static_cast<int>(i) - 1 + offset;
+                lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = -1;
                 lateVy = static_cast<float>(m_yVelocity);
             }
             // size portals (mini / big): late and early, like gravity
             bool const mini = m_vehicleSize < 1.f;
             if (i > 0 && i < simMini.size() && simMini[i] != simMini[i - 1]
-                && static_cast<bool>(simMini[i]) != mini && predictLate(static_cast<int>(i) - 1 + offset)) {
+                && static_cast<bool>(simMini[i]) != mini && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
                 note(fmt::format("LEARNED late size portal at x {:.1f}", getPositionX()));
                 lateAt = tickNo;
-                lateTick = static_cast<int>(i) - 1 + offset;
+                lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = 2 + simMini[i];
             }
             else if (i + 1 < simMini.size() && simMini[i + 1] != simMini[i]
-                && static_cast<bool>(simMini[i + 1]) == mini && predictEarly(static_cast<int>(i) + offset)) {
+                && static_cast<bool>(simMini[i + 1]) == mini && predictEarly(static_cast<int>(i) + offset - rebase)) {
                 relearn = !realRun;
                 note(fmt::format("LEARNED early size portal at x {:.1f}", getPositionX()));
             }
             // the sim fired an orb 2 ticks ago and the game didn't
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
-                int const now = static_cast<int>(i) + offset;
+                int const now = static_cast<int>(i) + offset - rebase;
                 if (firstOff < 0) firstOff = now;
                 // blame the orb only if the game carried on as if nothing fired
                 if (firstOff >= now - 2 && i >= 2
@@ -1577,6 +1617,25 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         if (phase != PLAY || relearn) return; // relearn: the scheduler restarts the chunk
         bot::lookForMovers(this); // learn how things move as we play past them
+        // movers have moved since the search: check the rest of the route from here
+        int const tk = bot::tickScale();
+        if (!helping && !whole && !realRun && lateAt < 0 && !m_gameState.m_isDualMode && !m_player1->m_isDead
+            && tickNo >= std::max(48 * tk, nextLook) && tickNo < commit) {
+            nextLook = tickNo + 24 * tk;
+            auto& lane = chunks.back().lane[0];
+            std::vector<int> rest;
+            for (size_t i = pos[0]; i < lane.plan.size(); i++) rest.push_back(std::max(0, lane.plan[i] - tickNo));
+            bool stopped = false;
+            int const got = predictPlan(this, 120 * tk, rest, nullptr, nullptr, nullptr, &stopped);
+            rebase = offset + tickNo;
+            firstOff = -1;
+            // closer than 0.1 s is too late to steer
+            if (got >= 24 * tk && got < 120 * tk && !stopped && shaky()) {
+                note(fmt::format("DODGE tick {}: {} hits in {} ticks, searching again", tickNo, predictKiller(), got));
+                commit = lane.commit = tickNo;
+                lane.checked = 0;
+            }
+        }
         if (tickNo < commit) return;
         if (helping && m_gameState.m_levelTime >= goal) return handBack(this);
         // survived: lock it in and search from here
