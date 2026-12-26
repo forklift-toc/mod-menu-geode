@@ -14,6 +14,11 @@ inline void copyOnQuit(std::string const& text) {
 
 namespace recorder {
     bool busy(); // recording, or about to
+    // a finished recording: does this object ever move or toggle, and where is
+    // it at level time t (1/240 s)
+    bool changes(GameObject* obj);
+    bool at(GameObject* obj, int t, float& x, float& y, bool& off);
+    int movingCount();
 }
 
 namespace bot {
@@ -35,6 +40,7 @@ namespace bot {
     bool known(Mover const& m, int ticks); // is its position that far ahead trustworthy?
     std::vector<Mover> const& movers();               // moving objects near the player
     bool isMover(GameObject* obj);
+    bool offAt(GameObject* obj, int ticks); // toggled off that far ahead?
     void lookForMovers(PlayLayer* pl); // for callers other than the live bot
     std::vector<GameObject*> const& triggers();       // move/toggle/... triggers ahead the sim can't follow
     void toggle();                  // needs practice mode to switch on
