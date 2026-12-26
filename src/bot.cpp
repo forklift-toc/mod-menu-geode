@@ -310,8 +310,16 @@ namespace {
                 for (auto it = t.upper_bound(nowKey); it != t.end() && it->first <= nowKey + 360 && !willMove; ++it)
                     willMove = std::abs(it->second.x - pos.x) > 1.f || std::abs(it->second.y - pos.y) > 1.f;
             }
-            if (w.hot > 0 || known) {
-                if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
+            // from a noclip recording: moves or toggles within the next 2.5 s
+            bool const taped = recorder::changes(obj);
+            for (int d = 0; taped && d <= 600 && !willMove; d += 8) {
+                float tx, ty;
+                bool off;
+                if (recorder::at(obj, nowKey + d, tx, ty, off))
+                    willMove = std::abs(tx - pos.x) > 1.f || std::abs(ty - pos.y) > 1.f || off != obj->m_isGroupDisabled;
+            }
+            if (w.hot > 0 || known || taped) {
+                if ((w.hot > 0 || known) && trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
                 moving.push_back({obj, w.vel});
                 if (willMove || std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) movingSet.insert(obj);
                 if (w.hot > 0) anyHot = true;
@@ -958,6 +966,12 @@ namespace bot {
     CCPoint shift(Mover const& m, float, int ticks) {
         CCPoint then;
         int const key = nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f));
+        float tx, ty;
+        bool off;
+        if (recorder::at(m.obj, key, tx, ty, off)) {
+            auto at = m.obj->getPosition();
+            return {tx - at.x, ty - at.y};
+        }
         if (recorded(m.obj, key, then)) {
             auto at = m.obj->getPosition();
             return {then.x - at.x, then.y - at.y};
@@ -979,7 +993,14 @@ namespace bot {
         float sec = std::min(ticks * stepDt / 60.f, 0.4f); // unknown: assume it keeps its speed for a bit
         return {m.vel.x * sec, m.vel.y * sec};
     }
+    bool offAt(GameObject* obj, int ticks) {
+        float x, y;
+        bool off;
+        int const key = nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f));
+        return recorder::at(obj, key, x, y, off) ? off : obj->m_isGroupDisabled;
+    }
     bool known(Mover const& m, int ticks) {
+        if (recorder::changes(m.obj)) return true;
         CCPoint p;
         return ticks * stepDt / 60.f <= 1.5f ||
             recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), p);
