@@ -14,6 +14,7 @@ GameObject* predictKillObject() { return g_killObj; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
+static std::map<GameObject*, int> g_swaps; // times a correction was taken back
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
@@ -35,7 +36,7 @@ void predictLenient(bool on) { g_lenient = on; }
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
 static std::vector<KillZone> g_zones;
-void predictForgetPortals() { g_slow.clear(); g_early.clear(); g_flips.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
+void predictForgetPortals() { g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -52,6 +53,12 @@ int predictOrbMissed(int tick, PlayerObject* real) {
 bool predictLate(int tick) {
     for (auto const& [t, obj] : g_flips)
         if (t == tick) {
+            // "late" takes back an earlier "early" (a few times, never forever)
+            if (auto e = g_early.find(obj); e != g_early.end()) {
+                if (++g_swaps[obj] > 6) return false;
+                if (--e->second <= 0) g_early.erase(e);
+                return true;
+            }
             int& wait = g_slow[obj];
             if (wait >= 30) return false;
             wait++;
@@ -62,6 +69,11 @@ bool predictLate(int tick) {
 bool predictEarly(int tick) {
     for (auto const& [t, obj] : g_flips)
         if (t == tick) {
+            if (auto s = g_slow.find(obj); s != g_slow.end() && s->second > 0) {
+                if (++g_swaps[obj] > 6) return false;
+                if (--s->second <= 0) g_slow.erase(s);
+                return true;
+            }
             int& step = g_early[obj];
             if (step >= 2) return false;
             step++;
@@ -712,6 +724,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 200, 201, 202, 203, 660, 745, 747, 749, 1331, 1334, 1933, 2902, 2926};
             int id = obj->m_objectID;
             if (portals.count(id)) {
+                if (obj->m_isGroupDisabled || obj->m_isNoTouch) continue; // switched off
                 auto box = player->getObjectRect();
                 // a bare edge touch flips a step later
                 auto const early = g_early.find(obj);
@@ -1407,6 +1420,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 int id = o->m_objectID;
                 bool dual = m_gameState.m_isDualMode;
                 float speed = id == 200 ? 0.7f : id == 201 ? 0.9f : id == 202 ? 1.1f : id == 203 ? 1.3f : id == 1334 ? 1.6f : 0.f;
+                if (o->m_isGroupDisabled || o->m_isNoTouch) continue;
                 if (g_ignored.count(o) || (id == 286 && dual) || (id == 287 && !dual)
                     || (speed > 0.f && std::abs(src->m_playerSpeed - speed) < 0.01f)) continue;
                 float dx = (o->getPositionX() - startX) * dir;
