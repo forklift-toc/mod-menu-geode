@@ -688,7 +688,9 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 for (auto const& f : g_fired)
                     if (f.first == g_simTick && f.second->m_objectID == 84) return;
             // toggled off, or proven missing in the real game
-            if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && ghostOrb(object, player->getPositionX()))) return;
+            // with a recording, ask whether it is on when the player gets there, not now
+            bool const off = g_predicting ? bot::offAt(object, g_simTick + 1) : object->m_isGroupDisabled;
+            if (off || object->m_isNoTouch || (g_predicting && ghostOrb(object, player->getPositionX()))) return;
             if (g_predicting) {
                 auto const fresh = g_fresh.find(object);
                 if (fresh != g_fresh.end() && (g_pressTick < 0 || g_simTick - g_pressTick > fresh->second)) return;
