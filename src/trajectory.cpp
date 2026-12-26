@@ -727,6 +727,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
         }
         static std::vector<GameObject*> safe; // reused: this runs every simulated tick
         safe.clear();
+        static std::vector<GameObject*> bluePads; // unused ones under the player
+        bluePads.clear();
         for (int i = 0; i < count; i++) {
             auto obj = (*objects)[i];
             if (!obj) continue;
@@ -783,10 +785,22 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 };
                 if (gap(obj) < 60.f && (!g_padNear || gap(obj) < gap(g_padNear))) g_padNear = obj;
             }
+            // a blue pad fires once. The game never records that for the hidden
+            // player, so without this it flips gravity again on every tick
+            if (id == 67) {
+                auto pad = static_cast<EffectGameObject*>(obj);
+                if (!pad->m_isMultiActivate) {
+                    if (g_used.count(obj) || (g_src && pad->hasBeenActivatedByPlayer(g_src))) continue;
+                    if (touches(player->getObjectRect(), obj)) bluePads.push_back(obj);
+                }
+            }
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
+        bool const wasUp = player->m_isUpsideDown;
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
+        if (player->m_isUpsideDown != wasUp)
+            for (auto pad : bluePads) g_used.insert(pad);
     }
 
     // speed portals hit by the hidden player must not change the real game speed
