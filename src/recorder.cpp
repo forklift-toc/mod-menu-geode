@@ -13,6 +13,7 @@ namespace {
     struct Sample { int t; float x, y, rot; bool off; }; // t = level time in 1/240 s
 
     std::unordered_map<GameObject*, std::vector<Sample>> timeline;
+    std::unordered_map<GameObject*, bool> changed; // cache for changes()
     bool pending = false, recording = false, finished = false;
     // this attempt used noclip, so it proves nothing, even after Stop
     bool noclipped = false;
@@ -23,6 +24,7 @@ namespace {
 
     void forget() {
         timeline.clear();
+        changed.clear();
         pending = recording = finished = false;
         lastTime = checked = wrong = 0;
         worst = 0.f;
@@ -104,6 +106,30 @@ namespace {
 namespace recorder {
     bool busy() { return pending || recording; }
     bool tainted() { return noclipped; }
+    bool changes(GameObject* obj) {
+        if (!finished || recording || pending) return false;
+        if (auto c = changed.find(obj); c != changed.end()) return c->second;
+        bool moves = false;
+        // rotation alone doesn't count, or every spinning saw would
+        if (auto it = timeline.find(obj); it != timeline.end())
+            for (auto const& s : it->second)
+                moves = moves || std::abs(s.x - it->second.front().x) > 0.5f
+                    || std::abs(s.y - it->second.front().y) > 0.5f || s.off != it->second.front().off;
+        return changed[obj] = moves;
+    }
+    bool at(GameObject* obj, int t, float& x, float& y, bool& off) {
+        Sample s;
+        if (!changes(obj) || !recorded(obj, t, s)) return false;
+        x = s.x;
+        y = s.y;
+        off = s.off;
+        return true;
+    }
+    int movingCount() {
+        int n = 0;
+        for (auto const& entry : timeline) n += changes(entry.first);
+        return n;
+    }
 }
 
 class $modify(RecPause, PauseLayer) {
