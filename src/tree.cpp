@@ -33,6 +33,7 @@ bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
 void predictKillZone(float x, float y, bool floor);
+void predictKillSpot(float x, float y, bool floor);
 void predictLenient(bool on);
 bool predictSaved();
 int predictClick();
@@ -44,6 +45,7 @@ std::vector<float> const& predictYs();
 std::vector<float> const& predictYs2();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
+std::vector<int> const& predictStates2();
 std::vector<char> const& predictMinis();
 
 namespace {
@@ -122,12 +124,13 @@ namespace {
         l.todo.pop_back();
     }
     // where the player was when a chunk started
-    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; };
+    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; float y2 = 0.f; };
     bool same(Spot const& a, Spot const& b) {
         // wave and ship: a fraction of a unit or of speed decides the next gap
         return std::abs(a.x - b.x) < 0.25f && std::abs(a.y - b.y) < (a.flies ? 0.1f : 0.5f)
             && std::abs(a.vy - b.vy) < (a.flies ? 0.05f : 0.2f)
-            && a.state == b.state && a.held == b.held;
+            && a.state == b.state && a.held == b.held
+            && std::abs(a.y2 - b.y2) < (a.flies ? 0.1f : 0.5f);
     }
     struct Chunk {
         Spot start;
@@ -209,6 +212,7 @@ namespace {
     std::vector<float> simY2;        // dual: player 2 heights the sim expects
     std::deque<std::string> recent2; // last ticks of player 2, sim against real
     bool mismatched2 = false;
+    bool drifted2 = false;           // 2P: player 2 left its route
     std::vector<int> simState;       // 1 = on ground, 2 = flipped
     std::vector<char> simMini;
     std::deque<std::string> recent;  // last ticks, sim against real
@@ -417,7 +421,11 @@ namespace {
             if (!chunks.back().split && at < xs.size() && at < ys.size() && at < vys.size() && at < st.size()) {
                 size_t flipsBefore = std::lower_bound(flips.begin(), flips.end(), upTo) - flips.begin();
                 bool const down = chunks.back().lane[0].startHeld != (flipsBefore % 2 == 1);
-                Spot const here{xs[at], ys[at], vys[at], st[at], down};
+                Spot here{xs[at], ys[at], vys[at], st[at], down};
+                // shared dual: another player 2 height is another state
+                auto const& ys2 = predictYs2();
+                if (at < ys2.size()) here.y2 = ys2[at];
+                here.flies = chunks.back().start.flies;
                 for (auto const& d : chunks.back().dead)
                     if (same(d, here)) return;
             }
@@ -435,7 +443,7 @@ namespace {
             recent.clear();
             recent2.clear();
             mismatched = mismatched2 = false;
-            drifted = false;
+            drifted = drifted2 = false;
             offset = 0;
             firstOff = -1;
             after = 0;
@@ -448,6 +456,11 @@ namespace {
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
+        if (cur == 1 && chunks.back().split) { // 2P: player 2 was predicted alone
+            simY2 = predictYs();
+            recent2.clear();
+            mismatched2 = drifted2 = false;
+        }
         // only the ticks that survived the replay may be carried forward
         ch.lane[cur].checked = std::min(got, end);
         // 2-player dual: the other player needs a route too before playing
@@ -483,7 +496,7 @@ namespace {
         simY2 = predictYs2();
         recent.clear();
         recent2.clear();
-        mismatched = mismatched2 = drifted = blind = false;
+        mismatched = mismatched2 = drifted = drifted2 = blind = false;
         after = offset = 0;
         firstOff = -1;
         realRun = true;
@@ -510,17 +523,19 @@ namespace {
     bool playFarthest(PlayLayer* pl, Lane& c, int least = CHUNK * 3 / 4) {
         int const k = bot::tickScale();
         // again only when at least 0.5 s farther than the last one played
-        if (chunks.back().split || c.best < std::max(least * k, c.farPlayed + 120 * k)) return false;
+        if (c.best < std::max(least * k, c.farPlayed + 120 * k)) return false;
+        int const side = cur;
         c.farPlayed = c.best;
         auto const flips = c.bestFlips; // found() may change the lane
         note(fmt::format("FARTHEST chunk {} trying {} ticks, playing {}", chunks.size(), c.best, COMMIT * k));
-        auto p = pl->m_player1;
+        auto p = side ? pl->m_player2 : pl->m_player1;
         bool const flying = p->m_isDart || p->m_isShip || p->m_isBird || p->m_isSwing;
         // stop well short of where this branch ended, or the next search starts
         // too late to line up an orb or a landing
         int const play = std::max(24 * k, std::min((flying ? COMMIT / 2 : COMMIT) * k, c.best - 120 * k));
         found(pl, flips, play, c.best);
-        return phase != SEARCH;
+        // 2P: moving on to the other player counts as played
+        return phase != SEARCH || cur != side;
     }
 
     // nothing left in this chunk
@@ -566,8 +581,12 @@ namespace {
         }
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
         // finest pass. Not for wave, where single ticks do matter
-        auto lead = PlayLayer::get()->m_player1;
-        bool const doomed = c.dec <= k && c.best < 48 * k && chunks.size() > 1 && !lead->m_isDart;
+        auto game = PlayLayer::get();
+        auto lead = cur ? game->m_player2 : game->m_player1;
+        bool const wave = lead->m_isDart || (game->m_gameState.m_isDualMode && !chunks.back().split
+            && game->m_player2->m_isDart);
+        bool const doomed = chunks.size() > 1 && !wave
+            && ((c.dec <= k && c.best < 48 * k) || (c.dec <= 4 * k && c.best < 24 * k));
         if (c.dec > 1 && !doomed) { // try again with finer timing, down to one physics tick
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
             c.sims = 0;
@@ -586,7 +605,8 @@ namespace {
         // stretches the real player then walked through). Before going back, let
         // the real game try: the last search's route, then the farthest branch,
         // then no new clicks at all
-        while (!chunks.back().split && c.probes < 3) {
+        // nor when everything dies almost at once: a guess just repeats that death
+        while (!chunks.back().split && c.probes < 3 && (wave || c.best >= 24 * k)) {
             int const kind = c.probes++;
             // nothing got even one step in: blind guesses only waste a death
             if (kind > 0 && c.best == 0) continue;
@@ -613,6 +633,8 @@ namespace {
             return bot::resume(pl);
         }
         // the mistake is earlier: drop this checkpoint and keep searching the last chunk
+        int const stuck = cur;
+        bool const twoP = chunks.back().split;
         trim(pl);
         auto list = pl->m_checkpointArray;
         if (list && list->count() > 0) pl->removeCheckpoint(false);
@@ -628,7 +650,7 @@ namespace {
         else wallHits++;
         int extra = failed.flies ? std::min(wallHits, 3) : 0;
         // a chunk that only moved a few ticks holds no real choice: go back past it
-        while (chunks.size() > 1 && (chunks.back().lane[0].commit < 48 * k || extra-- > 0)) {
+        while (chunks.size() > 1 && (chunks.back().lane[twoP ? stuck : 0].commit < 48 * k || extra-- > 0)) {
             trim(pl);
             if (list && list->count() > 0) pl->removeCheckpoint(false);
             Spot const spot = chunks.back().start;
@@ -638,8 +660,15 @@ namespace {
         // another route that ends almost the same way hits the same dead end:
         // drop the last second of this chunk's choices too (more each time)
         auto& prev = chunks.back();
-        cur = 0;
+        // 2P: the other player's route was fine, keep it and search only this one
+        cur = twoP && prev.split ? stuck : 0;
+        if (twoP && prev.split) {
+            // what the sim expected for the kept player belongs to a later chunk
+            if (stuck) { simX.clear(); simY.clear(); simVy.clear(); simState.clear(); simMini.clear(); }
+            else simY2.clear();
+        }
         for (auto& l : prev.lane) {
+            if (twoP && prev.split && &l != &prev.lane[stuck]) continue;
             int const played = l.commit;
             l.commit = 0;
             // playing these clicks led into the dead end: never commit them again
@@ -694,11 +723,17 @@ namespace {
         pl->addChild(treeLabel, 1000);
     }
 
+    bool flyMode(int mode) { return mode == 1 || mode == 2 || mode == 4 || mode == 7; }
+    // shared dual: player 2's mode in the last prediction, or in a stored key
+    int mode2() { return (predictClick() >> 10) & 7; }
+    int mode2(Key const& key) { return (std::get<5>(key) >> 18) & 7; }
+
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
+        float const fine2 = flyMode(mode2()) ? 8.f : 2.f; // a flying player 2 needs fine cells too
         return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.1f ? 64.f : cell < 0.5f ? 8.f : 2.f)),
-            std::lround(predictOther().x * 2.f), std::lround(predictOther().y * 2.f), flags, down,
+            std::lround(predictOther().x * fine2), std::lround(predictOther().y * fine2), flags, down,
             // same tick and height but a different x is a different speed alignment
             predictXs().empty() ? 0L : std::lround(predictXs().back() * (cell < 0.1f ? 32.f : 4.f))};
     }
@@ -746,14 +781,15 @@ namespace {
                 press(t, predictDashAt(ring), true);
         }
         // frame perfects: press on the exact step of a landing or of leaving a block
-        auto const& st = predictStates();
         int const base = predictResumeTick();
-        for (size_t i = 1; i < st.size(); i++) {
-            bool const was = st[i - 1] & 1, now = st[i] & 1;
-            if (was == now) continue;
-            int const t = base + static_cast<int>(i);
-            if (now) { press(t); press(t + 1); }               // landed
-            else { press(t - 1); press(t - 2); press(t - k); } // edge jump
+        for (auto st : {&predictStates(), &predictStates2()}) {
+            for (size_t i = 1; i < st->size(); i++) {
+                bool const was = (*st)[i - 1] & 1, now = (*st)[i] & 1;
+                if (was == now) continue;
+                int const t = base + static_cast<int>(i);
+                if (now) { press(t); press(t + 1); }               // landed
+                else { press(t - 1); press(t - 2); press(t - k); } // edge jump
+            }
         }
     }
 
@@ -848,7 +884,15 @@ namespace {
             // wave and ship need finer timing from the start (this also keeps
             // the wave pass shallow enough to use saved states)
             auto p = cur ? pl->m_player2 : pl->m_player1;
-            c.dec = (p->m_isDart ? 4 : p->m_isShip || p->m_isBird || p->m_isSwing ? 8 : 12) * k;
+            auto need = [](PlayerObject* q) {
+                return q->m_isDart ? 4 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
+            };
+            int base = need(p);
+            if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2) {
+                base = std::min(base, need(pl->m_player2));
+                note(fmt::format("DUAL p2 {}", where(pl, pl->m_player2)));
+            }
+            c.dec = base * k;
             note(fmt::format("SEARCH chunk {} player {} tps {:.0f} p1 {}", chunks.size(), cur + 1, 1.0 / bot::stepSeconds(), where(pl)));
         }
         // Start from what the last search already checked, but don't play it yet:
@@ -981,8 +1025,10 @@ namespace {
         int const from = n.tick;
         // a mode change inside a chunk: step as finely as the mode here needs
         int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
-        int const step = at == 4 ? std::min(c.dec, 4 * k)
-            : at == 1 || at == 2 || at == 7 ? std::min(c.dec, 8 * k) : c.dec;
+        auto limit = [&](int m) {
+            return m == 4 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
+        };
+        int const step = std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
 
         float y = 0.f, vy = 0.f;
@@ -1052,13 +1098,13 @@ namespace {
         if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
         if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
         int const mode = flags >> 2; // 1 ship, 2 ufo, 4 wave, 7 swing
-        bool const flies = mode == 1 || mode == 2 || mode == 4 || mode == 7;
+        bool const flies = flyMode(mode) || flyMode(mode2());
         // flying: play 0.5 s once 1.25 s is safe, so a tight gap right after
         // the checkpoint has already been seen
         if (!whole && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flies ? 0.5f : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
+        float const cell = !flyMode(mode) ? 0.5f : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
         // below 1/240 s, branches one tick apart differ by very little
         Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         if (c.seen.insert(key).second) {
@@ -1119,7 +1165,9 @@ namespace tree {
 class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
-        if (phase == OFF && p2Taken && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < 240) {
+        // the sim line assumes no input: after a press it can't be compared
+        if (phase == OFF && p2Taken && pl && pl->m_player2 == this && jumpinput::holding(this)) p2Real.clear(), p2Life = -1;
+        if (phase == OFF && p2Taken && p2Life >= 0 && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < 240) {
             size_t const n = p2Real.size();
             p2Real.push_back(fmt::format("  t {} sim y {} | real x {:.2f} y {:.2f} vy {:.2f} hold {}", n,
                 n < p2Sim.size() ? fmt::format("{:.2f}", p2Sim[n]) : std::string("-"),
@@ -1182,11 +1230,11 @@ class $modify(TreePlayer, PlayerObject) {
                 }
             }
             // dual on one button: follow player 2 as well, or its errors are invisible
-            if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2 && i < simY2.size()) {
+            if (pl->m_gameState.m_isDualMode && pl->m_player2 && i < simY2.size()) {
                 auto p2 = pl->m_player2;
                 float const y2 = p2->getPositionY();
                 float const off = std::abs(y2 - simY2[i]);
-                if (off > 2.f) drifted = true;
+                if (off > 2.f) (bot::split(pl) ? drifted2 : drifted) = true;
                 if (logging()) {
                     recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
                         tickNo, simY2[i], p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
@@ -1317,7 +1365,7 @@ class $modify(TreePlayLayer, PlayLayer) {
                 this->getMaxPortalY(), m_player2->getPositionY(), +(player == m_player2)));
         noteNearby(this, player);
         drawMap(this, player->getPositionX(), player->getPositionY(), simX, second ? simY2 : simY);
-        if (logging() && second) {
+        if (logging() && second && !recent2.empty()) {
             for (auto const& line : recent2) note(line);
         } else if (logging() && !mismatched) {
             note(fmt::format("  no mismatch before death, sim checked {} ticks", simY.size()));
@@ -1331,6 +1379,13 @@ class $modify(TreePlayLayer, PlayLayer) {
                 predictKillZone(px, py, obj->getPositionY() < py);
                 note(fmt::format("LEARNED kill height y {:.1f} at x {:.1f}", py, px));
             }
+        }
+        // a sliding wave crushed with no killer: don't let the sim slide through there again
+        if (!obj && player->m_isDart && player->m_isOnGround) {
+            float const px = player->getPositionX(), py = player->getPositionY();
+            bool const rising = player->m_yVelocity > 0.0;
+            predictKillSpot(px, py, !rising);
+            note(fmt::format("LEARNED crush spot y {:.1f} at x {:.1f}", py, px));
         }
         // died inside the part the sim had checked: remember it
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
@@ -1381,7 +1436,17 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         // the game loads the LAST checkpoint. Any made after ours (auto checkpoints
         // during a long play) would start the search from the wrong place
-        if (phase != OFF && phase != ARM && !chunks.empty()) trim(this);
+        if (phase != OFF && phase != ARM && !chunks.empty()) {
+            // ours can vanish from the list while others stay: put it back, last,
+            // so the game loads it. An empty list is a real full restart
+            CCObject* ours = chunks.back().cp.data();
+            if (ours && m_checkpointArray && m_checkpointArray->count() > 0
+                && !m_checkpointArray->containsObject(ours)) {
+                note(fmt::format("CHECKPOINT restored: chunk {}, {} in list", chunks.size(), m_checkpointArray->count()));
+                m_checkpointArray->addObject(ours);
+            }
+            trim(this);
+        }
         PlayLayer::resetLevel();
         p2Taken = false;
         p2Real.clear();
@@ -1425,6 +1490,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             first.cp = markCheckpoint();
             first.start.x = m_player1->getPositionX();
             first.start.y = m_player1->getPositionY();
+            if (m_gameState.m_isDualMode && m_player2) first.start.y2 = m_player2->getPositionY();
             chunks.push_back(std::move(first));
             phase = SEARCH;
             return;
@@ -1447,13 +1513,18 @@ class $modify(TreePlayLayer, PlayLayer) {
             (m_player1->m_isOnGround ? 1 : 0) | (m_player1->m_isUpsideDown ? 2 : 0), held[0],
             m_player1->m_isShip || m_player1->m_isDart
                 || m_player1->m_isBird || m_player1->m_isSwing};
+        if (m_gameState.m_isDualMode && m_player2) {
+            next.start.y2 = m_player2->getPositionY();
+            next.start.flies = next.start.flies || m_player2->m_isShip || m_player2->m_isDart
+                || m_player2->m_isBird || m_player2->m_isSwing;
+        }
         for (int side = 0; side < 2; side++) {
             auto const& done = chunks.back().lane[side];
             auto& l = next.lane[side];
             // a frame runs several ticks, so we can be past commit: count from
             // where the player really is, or clicks shift and get pressed twice
             // the simulation drifted: the unplayed rest can't be trusted
-            int const checked = drifted && side == 0 ? 0 : done.checked;
+            int const checked = (side ? drifted2 : drifted) ? 0 : done.checked;
             l.carryLen = checked - tickNo;
             for (int f : done.plan)
                 if (f >= tickNo && f < checked) l.carry.push_back(f - tickNo);
