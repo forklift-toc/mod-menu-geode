@@ -13,6 +13,8 @@ static GameObject* g_killObj = nullptr;
 GameObject* predictKillObject() { return g_killObj; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
+static int g_gravBias = 0; // gravity portals seen acting a step late on this level
+static bool gravityPortal(GameObject* o) { return o->m_objectID == 10 || o->m_objectID == 11; }
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
 static std::map<GameObject*, int> g_swaps; // times a correction was taken back
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
@@ -39,7 +41,7 @@ static std::vector<KillZone> g_zones;
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); g_gravBias = 0; }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -64,6 +66,7 @@ bool predictLate(int tick) {
             }
             int& wait = g_slow[obj];
             if (wait >= 30) return false;
+            if (!wait && gravityPortal(obj)) g_gravBias = std::min(g_gravBias + 1, 4);
             wait++;
             return true;
         }
@@ -74,7 +77,9 @@ bool predictEarly(int tick) {
         if (t == tick) {
             if (auto s = g_slow.find(obj); s != g_slow.end() && s->second > 0) {
                 if (++g_swaps[obj] > 6) return false;
-                if (--s->second <= 0) g_slow.erase(s);
+                // a gravity portal keeps a 0, so the level default isn't applied again
+                if (--s->second <= 0 && !gravityPortal(obj)) g_slow.erase(s);
+                if (gravityPortal(obj)) g_gravBias -= 2;
                 return true;
             }
             int& step = g_early[obj];
@@ -757,6 +762,10 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
                 if (touches(box, obj) && !g_used.count(obj)) {
+                    // two late gravity portals: expect it from the next ones too,
+                    // instead of one mismatch and restart for every new portal
+                    if (g_gravBias >= 2 && player->m_isDart && gravityPortal(obj)
+                        && !g_slow.count(obj) && !g_early.count(obj)) g_slow[obj] = 1;
                     auto const slow = g_slow.find(obj);
                     if (slow != g_slow.end() && static_cast<int>(g_late.count(obj)) < slow->second) {
                         g_late.insert(obj);
