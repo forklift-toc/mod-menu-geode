@@ -1,6 +1,143 @@
 
-
 #include "shared.hpp"
+
+// ---------------------------------------------------------------
+// Retro desktop look: warm cream window, terracotta title bar,
+// bevelled edges. Drawn in code, so no image files are needed.
+// ---------------------------------------------------------------
+namespace retro {
+    static ccColor3B const CREAM  = {244, 240, 231};
+    static ccColor3B const FACE   = {229, 223, 208};
+    static ccColor3B const LIGHT  = {255, 253, 247};
+    static ccColor3B const SHADE  = {146, 137, 122};
+    static ccColor3B const INK    = {32, 28, 24};
+    static ccColor3B const MUTED  = {104, 96, 86};
+    static ccColor3B const ORANGE = {217, 108, 70};
+    static ccColor3B const STRIPE = {196, 90, 56};
+    static ccColor3B const PEACH  = {230, 176, 140};
+
+    static void fill(CCNode* to, float x, float y, float w, float h, ccColor3B c, int z = 0) {
+        auto r = CCLayerColor::create({c.r, c.g, c.b, 255}, w, h);
+        r->setPosition({x, y});
+        to->addChild(r, z);
+    }
+
+    // a box with a 3D edge: raised like a button, or sunken like a field
+    static CCNode* box(float w, float h, ccColor3B face, bool sunken = false) {
+        auto n = CCNode::create();
+        n->setContentSize({w, h});
+        n->setAnchorPoint({0.5f, 0.5f});
+        auto top = sunken ? SHADE : LIGHT;
+        auto bottom = sunken ? LIGHT : SHADE;
+        fill(n, 0.f, 0.f, w, h, bottom);
+        fill(n, 0.f, 1.5f, w - 1.5f, h - 1.5f, top);
+        fill(n, 1.5f, 1.5f, w - 3.f, h - 3.f, face);
+        return n;
+    }
+
+    static CCLabelBMFont* text(char const* str, float scale = 0.7f, ccColor3B c = INK) {
+        auto l = CCLabelBMFont::create(str, "chatFont.fnt");
+        l->setScale(scale);
+        l->setColor(c);
+        return l;
+    }
+
+    static void darkField(TextInput* in) {
+        in->getBGSprite()->setColor({62, 54, 48});
+        in->getBGSprite()->setOpacity(255);
+    }
+
+    // Text ending in ": ON" / ": OFF" shows as a checkbox, anything else as a button.
+    // With asButton, a toggle stays a button and is pressed in while ON.
+    class Button : public CCNode {
+        bool m_asButton = false;
+    public:
+        static Button* create(char const* str, bool asButton = false) {
+            auto ret = new Button();
+            if (ret->init()) {
+                ret->m_asButton = asButton;
+                ret->setAnchorPoint({0.5f, 0.5f});
+                ret->setString(str);
+                ret->autorelease();
+                return ret;
+            }
+            delete ret;
+            return nullptr;
+        }
+
+        void setString(char const* str) {
+            std::string t = str;
+            bool const on = t.ends_with(": ON");
+            bool const toggle = on || t.ends_with(": OFF");
+            if (toggle) t.resize(t.rfind(": "));
+            this->removeAllChildren();
+
+            auto label = text(t.c_str());
+            label->limitLabelWidth(toggle && !m_asButton ? 140.f : 158.f, 0.7f, 0.3f);
+            float const lw = label->getScaledContentSize().width;
+            float w, h;
+            if (toggle && !m_asButton) {
+                w = lw + 23.f;
+                h = 18.f;
+                label->setPosition({lw / 2, h / 2});
+                auto b = box(16.f, 16.f, on ? PEACH : LIGHT, true);
+                b->setPosition({w - 8.f, h / 2});
+                this->addChild(b);
+                if (on) {
+                    auto d = CCDrawNode::create();
+                    ccColor4F const ink = {0.13f, 0.11f, 0.09f, 1.f};
+                    d->drawSegment({4.f, 4.f}, {12.f, 12.f}, 0.8f, ink);
+                    d->drawSegment({4.f, 12.f}, {12.f, 4.f}, 0.8f, ink);
+                    b->addChild(d, 1);
+                }
+            } else {
+                w = std::max(22.f, lw + 16.f);
+                h = 22.f;
+                auto bg = box(w, h, on ? PEACH : FACE, on);
+                bg->setPosition({w / 2, h / 2});
+                this->addChild(bg);
+                label->setPosition({w / 2, h / 2});
+            }
+            this->addChild(label, 2);
+            this->setContentSize({w, h});
+
+            // keep the touch area the same size as what is drawn
+            if (auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(this->getParent())) {
+                item->setContentSize({w, h});
+                this->setPosition({w / 2, h / 2});
+            }
+        }
+    };
+
+    // one entry of the side list; the open one gets a peach bar
+    class TabLabel : public CCNode {
+        CCNode* m_bar = nullptr;
+        CCLabelBMFont* m_label = nullptr;
+    public:
+        static TabLabel* create(char const* name, float w) {
+            auto ret = new TabLabel();
+            if (ret->init()) {
+                ret->setContentSize({w, 26.f});
+                ret->setAnchorPoint({0.5f, 0.5f});
+                ret->m_bar = box(w, 26.f, PEACH);
+                ret->m_bar->setPosition({w / 2, 13.f});
+                ret->addChild(ret->m_bar);
+                ret->m_label = text(name, 0.75f, MUTED);
+                ret->m_label->setPosition({w / 2, 13.f});
+                ret->addChild(ret->m_label, 2);
+                ret->autorelease();
+                return ret;
+            }
+            delete ret;
+            return nullptr;
+        }
+
+        void select(bool on) {
+            m_bar->setVisible(on);
+            m_label->setColor(on ? INK : MUTED);
+        }
+    };
+}
 
 // ---------------------------------------------------------------
 // The mod menu window: tabs on the left, content on the right.
@@ -21,7 +158,7 @@ protected:
     struct Tab {
         std::string name;
         std::vector<CCNode*> nodes;
-        ButtonSprite* btn;
+        retro::TabLabel* btn;
     };
 
     struct Scan {
@@ -42,7 +179,7 @@ protected:
     CCLabelBMFont* m_pageLabel = nullptr;
     int m_listTab = -1;
     int m_page = 0;
-    ButtonSprite* m_trajSpr = nullptr;
+    retro::Button* m_trajSpr = nullptr;
     CCLabelBMFont* m_trajLenLbl = nullptr;
     bool m_dragging = false;
     CCPoint m_last = {0.f, 0.f};
@@ -51,7 +188,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v11");
+        this->buildFrame();
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -90,28 +227,50 @@ protected:
     }
 
     // ---------- layout helpers ----------
+    void buildFrame() {
+        m_bgSprite->setVisible(false); // still used to measure the window
+        m_closeBtn->setVisible(false);
+        m_closeBtn->setEnabled(false);
+
+        auto frame = retro::box(W, H, retro::FACE);
+        m_mainLayer->addChildAtPosition(frame, Anchor::Center, {0.f, 0.f});
+        frame->setZOrder(-10);
+
+        // title bar with scan lines on the right
+        float const barW = W - 10.f, barY = H - 34.f;
+        retro::fill(frame, 5.f, barY, barW, 29.f, retro::ORANGE, 1);
+        for (float y = barY + 3.f; y < barY + 27.f; y += 3.f)
+            retro::fill(frame, W * 0.4f, y, W * 0.6f - 6.f, 1.f, retro::STRIPE, 2);
+
+        // little window icon
+        retro::fill(frame, 13.f, barY + 7.f, 17.f, 15.f, retro::LIGHT, 3);
+        retro::fill(frame, 15.f, barY + 9.f, 13.f, 8.f, retro::ORANGE, 4);
+
+        auto title = retro::text("MOD MENU V11", 0.9f, retro::LIGHT);
+        title->setAnchorPoint({0.f, 0.5f});
+        title->setPosition({38.f, barY + 14.5f});
+        frame->addChild(title, 5);
+
+        auto close = this->makeBtn("X", menu_selector(ModMenuWindow::onClose), 1.f);
+        m_buttonMenu->addChildAtPosition(close, Anchor::Center, {W / 2 - 20.f, H / 2 - 19.5f});
+    }
+
+    // ---------- layout helpers ----------
     void addPanel(CCPoint center, CCSize size) {
-        auto p = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-        p->setContentSize(size);
-        p->setColor({0, 0, 0});
-        p->setOpacity(90);
-        m_buttonMenu->addChildAtPosition(p, Anchor::Center, center);
-        p->setZOrder(-5);
+        auto p = retro::box(size.width, size.height, retro::CREAM, true);
+        m_mainLayer->addChildAtPosition(p, Anchor::Center, center);
+        p->setZOrder(-8);
     }
 
     CCMenuItemSpriteExtra* addBtn(char const* text, CCPoint off, SEL_MenuHandler cb, float scale = 0.65f) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(scale);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
+        auto btn = this->makeBtn(text, cb, scale);
         m_buttonMenu->addChildAtPosition(btn, Anchor::Center, off);
         return btn;
     }
 
     int addTab(char const* name) {
         int i = static_cast<int>(m_tabs.size());
-        auto spr = ButtonSprite::create(name);
-        spr->setScale(std::min(0.65f, (TAB_W - 12.f) / spr->getContentSize().width));
-        spr->setCascadeColorEnabled(true);
+        auto spr = retro::TabLabel::create(name, TAB_W - 8.f);
         auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ModMenuWindow::onTab));
         btn->setTag(i);
         m_buttonMenu->addChildAtPosition(
@@ -126,7 +285,7 @@ protected:
         for (int t = 0; t < static_cast<int>(m_tabs.size()); t++) {
             bool on = (t == index);
             for (auto n : m_tabs[t].nodes) n->setVisible(on);
-            m_tabs[t].btn->setColor(on ? ccc3(255, 255, 255) : ccc3(120, 120, 120));
+            m_tabs[t].btn->select(on);
         }
         for (auto r : m_rows) r->setVisible(false);
         if (index == m_listTab) this->rebuildList(true);
@@ -161,7 +320,9 @@ protected:
             if (!s.empty()) onType(std::atoi(s.c_str()));
         });
 
-        label->setScale(0.6f);
+        label->setScale(0.65f);
+        label->setColor(retro::INK);
+        retro::darkField(in);
         m_mainLayer->addChildAtPosition(label, Anchor::Center, {cx - 90.f, y});
         m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 10.f, y});
         m_mainLayer->addChildAtPosition(in, Anchor::Center, {cx + 40.f, y});
@@ -183,9 +344,8 @@ protected:
         return out;
     }
 
-    CCMenuItemSpriteExtra* makeBtn(char const* text, SEL_MenuHandler cb, float scale) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(scale);
+    CCMenuItemSpriteExtra* makeBtn(char const* text, SEL_MenuHandler cb, float) {
+        auto spr = retro::Button::create(text);
         return CCMenuItemSpriteExtra::create(spr, this, cb);
     }
 
@@ -214,6 +374,8 @@ protected:
             "chatFont.fnt"
         );
         m_info->setScale(0.75f);
+        m_info->setColor(retro::INK);
+        retro::darkField(m_input);
         m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, 0.f});
         reg(m_info);
 
@@ -284,8 +446,7 @@ protected:
 
         auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
         auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
-        m_pageLabel = CCLabelBMFont::create("", "bigFont.fnt");
-        m_pageLabel->setScale(0.4f);
+        m_pageLabel = retro::text("");
         m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, -92.f});
         m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
         m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
@@ -343,10 +504,7 @@ protected:
             node->setContentSize({rowW, rowH});
             node->setAnchorPoint({0.5f, 0.5f});
 
-            auto bg = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-            bg->setContentSize({rowW, rowH});
-            bg->setColor({0, 0, 0});
-            bg->setOpacity(110);
+            auto bg = retro::box(rowW, rowH, retro::LIGHT);
             bg->setPosition({rowW / 2, rowH / 2});
             node->addChild(bg);
 
@@ -363,6 +521,7 @@ protected:
             node->addChild(num);
 
             auto cnt = CCLabelBMFont::create(fmt::format("{} obj", info.objs).c_str(), "chatFont.fnt");
+            cnt->setColor(retro::INK);
             cnt->setAnchorPoint({0.f, 0.5f});
             cnt->limitLabelWidth(40.f, 0.6f, 0.3f);
             cnt->setPosition({56.f, rowH / 2});
@@ -376,6 +535,7 @@ protected:
             }
             if (tr.empty()) tr = "no triggers";
             auto trl = CCLabelBMFont::create(tr.c_str(), "chatFont.fnt");
+            trl->setColor(retro::INK);
             trl->setAnchorPoint({0.f, 0.5f});
             trl->limitLabelWidth(190.f, 0.6f, 0.3f);
             trl->setPosition({102.f, rowH / 2});
@@ -419,9 +579,9 @@ protected:
         auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
         float cx = CX;
 
-        m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
-        m_trajSpr->setScale(0.6f);
-        auto tog = CCMenuItemSpriteExtra::create(m_trajSpr, this, menu_selector(ModMenuWindow::onTrajToggle));
+        auto tog = this->makeBtn(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF",
+            menu_selector(ModMenuWindow::onTrajToggle), 0.6f);
+        m_trajSpr = static_cast<retro::Button*>(tog->getNormalImage());
         m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
         reg(tog);
 
@@ -429,7 +589,8 @@ protected:
         auto note = CCLabelBMFont::create(
             "Green: keep holding  Red: let go\nLine stops at the screen edge.\nFollows the game's step size.", "chatFont.fnt"
         );
-        note->setScale(0.6f);
+        note->setScale(0.65f);
+        note->setColor(retro::INK);
         m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
         reg(note);
 
@@ -486,7 +647,7 @@ protected:
         auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
         int i = btn->getTag();
         Mod::get()->setSavedValue<bool>(HB_KEYS[i], !hbGet(HB_KEYS[i]));
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(hbText(i).c_str());
+        relabel(sender, hbText(i).c_str());
         // Infinite Trail changes what the length label says
         m_hbLenLbl->setString(hbLenText().c_str());
     }
@@ -537,7 +698,7 @@ protected:
         int t = this->addTab("Macro");
         float cx = CX;
         macro::migrate();
-        m_tpsIn = this->numberRow(t, 88.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
+        m_tpsIn = this->numberRow(t, 88.f, retro::text(fmt::format("Real TPS\n{}", macro::tps).c_str()), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
                 this->checkTps();
@@ -545,6 +706,7 @@ protected:
         m_tpsIn->setMaxCharCount(7);
         m_macroName = TextInput::create(170.f, "name");
         m_macroName->setScale(0.75f);
+        retro::darkField(m_macroName);
         // the "Name" preset drops typed numbers, so list what is allowed
         m_macroName->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
         m_macroName->setMaxCharCount(20);
@@ -567,12 +729,12 @@ protected:
         add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, 10.f);
         add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, 10.f);
 
-        auto speedLbl = CCLabelBMFont::create("Speedhack", "bigFont.fnt");
-        speedLbl->setScale(0.35f);
+        auto speedLbl = retro::text("Speedhack");
         m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -16.f});
         m_tabs[t].nodes.push_back(speedLbl);
         auto speedIn = TextInput::create(80.f, "1.0");
         speedIn->setScale(0.65f);
+        retro::darkField(speedIn);
         speedIn->setFilter("0123456789.");
         speedIn->setMaxCharCount(20);
         speedIn->setString(fmt::format("{}", g_speed));
@@ -598,12 +760,12 @@ protected:
             m_tabs[t].nodes.push_back(btn);
         }
 
-        auto stepsLbl = CCLabelBMFont::create("Steps per click", "bigFont.fnt");
-        stepsLbl->setScale(0.35f);
+        auto stepsLbl = retro::text("Steps per click");
         m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -94.f});
         m_tabs[t].nodes.push_back(stepsLbl);
         auto stepsIn = TextInput::create(80.f, "1");
         stepsIn->setScale(0.65f);
+        retro::darkField(stepsIn);
         stepsIn->setCommonFilter(CommonFilter::Uint);
         stepsIn->setMaxCharCount(9);
         stepsIn->setString(std::to_string(g_stepCount));
@@ -616,12 +778,12 @@ protected:
         m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -94.f});
         m_tabs[t].nodes.push_back(stepsIn);
 
-        auto holdLbl = CCLabelBMFont::create("Hold speed /s", "bigFont.fnt");
-        holdLbl->setScale(0.35f);
+        auto holdLbl = retro::text("Hold speed /s");
         m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, -120.f});
         m_tabs[t].nodes.push_back(holdLbl);
         auto holdIn = TextInput::create(80.f, "10");
         holdIn->setScale(0.65f);
+        retro::darkField(holdIn);
         holdIn->setCommonFilter(CommonFilter::Uint);
         holdIn->setMaxCharCount(4);
         holdIn->setString(std::to_string(g_holdRate));
@@ -701,11 +863,18 @@ protected:
         };
         for (int i = 0; i < 4; i++)
             add(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic),
-                i % 2 ? right : left, 60.f - (i / 2) * 36.f)->setTag(i);
-        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), left, -24.f);
-        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), left, -60.f);
-        add(editText(), menu_selector(ModMenuWindow::onEditLevel), right, -24.f);
-        add(permanentText(), menu_selector(ModMenuWindow::onPermanent), right, -60.f);
+                i % 2 ? right : left, 70.f - (i / 2) * 36.f)->setTag(i);
+        add(permanentText(), menu_selector(ModMenuWindow::onPermanent), CX, -2.f);
+
+        // three buttons spread along one row, measured before they are placed
+        auto editSpr = retro::Button::create(editText(), true);
+        auto width = [](char const* str) { return retro::Button::create(str)->getContentSize().width; };
+        auto xs = rowX({width("Instant Complete"), width("Uncomplete"), width("Edit Level")}, 10.f, CX);
+        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), xs[0], -56.f);
+        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), xs[1], -56.f);
+        auto edit = CCMenuItemSpriteExtra::create(editSpr, this, menu_selector(ModMenuWindow::onEditLevel));
+        m_buttonMenu->addChildAtPosition(edit, Anchor::Center, {xs[2], -56.f});
+        m_tabs[t].nodes.push_back(edit);
     }
 
     static char const* editText() { return editmode::on() ? "Edit Level: ON" : "Edit Level: OFF"; }
@@ -719,7 +888,7 @@ protected:
     }
 
     static char const* permanentText() {
-        return hbGet("edit-permanent") ? "Permanent Edits: ON" : "Permanent Edits: OFF";
+        return hbGet("edit-permanent") ? "My Edits: ON" : "My Edits: OFF";
     }
 
     void onPermanent(CCObject* sender) {
@@ -825,7 +994,7 @@ protected:
 
     static void relabel(CCObject* sender, char const* text) {
         auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
-        static_cast<ButtonSprite*>(btn->getNormalImage())->setString(text);
+        static_cast<retro::Button*>(btn->getNormalImage())->setString(text);
     }
 
     CCMenuItemSpriteExtra* m_botBtn = nullptr;
@@ -1145,9 +1314,7 @@ protected:
         if (!CCLayer::init()) return false;
         m_onTap = std::move(onTap);
 
-        auto spr = CCScale9Sprite::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
-        spr->setContentSize({40.f, 28.f});
-        spr->setColor({60, 200, 60});
+        auto spr = retro::box(40.f, 28.f, retro::ORANGE);
         auto size = spr->getContentSize();
         this->setContentSize(size);
         this->ignoreAnchorPointForPosition(false);
@@ -1155,8 +1322,7 @@ protected:
         spr->setPosition({size.width / 2, size.height / 2});
         this->addChild(spr);
 
-        auto lbl = CCLabelBMFont::create("Mod", "bigFont.fnt");
-        lbl->setScale(0.45f);
+        auto lbl = retro::text("Mod", 0.75f, retro::LIGHT);
         lbl->setPosition({size.width / 2, size.height / 2});
         this->addChild(lbl);
 
