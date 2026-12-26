@@ -15,6 +15,22 @@ static std::map<GameObject*, int> g_slow; // portals seen to act late, and by ho
 static std::multiset<GameObject*> g_late; // one entry per step already waited
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
 static std::map<GameObject*, int> g_swaps; // times a correction was taken back
+// gravity portals usually act late in the same way for a whole gamemode, so what
+// one portal showed is the first guess for the next (0 cube ... 7 swing)
+static int g_gravityLag[8] = {};
+static std::map<GameObject*, int> g_portalMode; // gamemode that last went through each gravity portal
+static bool gravityPortal(GameObject* obj) {
+    return obj->m_objectID == 10 || obj->m_objectID == 11 || obj->m_objectID == 2926;
+}
+static int modeOf(PlayerObject* p) {
+    return p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4
+        : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
+}
+static void countGravityLag(GameObject* obj, int by) {
+    auto const m = g_portalMode.find(obj);
+    if (m != g_portalMode.end())
+        g_gravityLag[m->second] = std::clamp(g_gravityLag[m->second] + by, -2, 3);
+}
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
@@ -46,7 +62,7 @@ static std::vector<KillZone> g_zones;
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -70,11 +86,15 @@ bool predictLate(int tick) {
             // "late" takes back an earlier "early" (a few times, never forever)
             if (auto e = g_early.find(obj); e != g_early.end()) {
                 if (++g_swaps[obj] > 6) return false;
-                if (--e->second <= 0) g_early.erase(e);
+                if (--e->second <= 0) {
+                    g_early.erase(e);
+                    g_slow.emplace(obj, 0); // known now: don't guess it again
+                }
                 return true;
             }
             int& wait = g_slow[obj];
             if (wait >= 30) return false;
+            if (wait == 0) countGravityLag(obj, 1);
             wait++;
             return true;
         }
@@ -85,7 +105,7 @@ bool predictEarly(int tick) {
         if (t == tick) {
             if (auto s = g_slow.find(obj); s != g_slow.end() && s->second > 0) {
                 if (++g_swaps[obj] > 6) return false;
-                if (--s->second <= 0) g_slow.erase(s);
+                if (--s->second == 0) countGravityLag(obj, -1); // stays as a known 0
                 return true;
             }
             int& step = g_early[obj];
@@ -649,7 +669,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             int id = object->m_objectID;
             // dash, trigger and teleport orbs can't be predicted safely
             if (id == 1594 || id == 3027) { // dash orbs are no longer refused
-                g_stopWhy = "special orb"; g_fakeStop = true; return;
+                g_stopWhy = id == 1594 ? "toggle orb" : "teleport orb"; g_fakeStop = true; return;
             }
             if (!g_used.insert(object).second) return;
             bool dash = id == 1704 || id == 1751; // a speed copy can't dash
@@ -768,6 +788,13 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
                 if (touches(box, obj) && !g_used.count(obj)) {
+                    if (g_predicting && gravityPortal(obj)) {
+                        int const mode = modeOf(player);
+                        g_portalMode[obj] = mode;
+                        // first visit: start from what this gamemode showed so far
+                        if (g_gravityLag[mode] > 0 && !g_slow.count(obj) && early == g_early.end())
+                            g_slow.emplace(obj, 1);
+                    }
                     auto const slow = g_slow.find(obj);
                     if (slow != g_slow.end() && static_cast<int>(g_late.count(obj)) < slow->second) {
                         g_late.insert(obj);
