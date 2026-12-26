@@ -1,4 +1,5 @@
 
+
 #include "shared.hpp"
 
 // ---------------------------------------------------------------
@@ -242,9 +243,17 @@ protected:
         for (float y = barY + 3.f; y < barY + 27.f; y += 3.f)
             retro::fill(frame, W * 0.4f, y, W * 0.6f - 6.f, 1.f, retro::STRIPE, 2);
 
-        // little window icon
-        retro::fill(frame, 13.f, barY + 7.f, 17.f, 15.f, retro::LIGHT, 3);
-        retro::fill(frame, 15.f, barY + 9.f, 13.f, 8.f, retro::ORANGE, 4);
+        // your own logo file if it is in the mod, else a little window icon
+        if (auto logo = CCSprite::create("claude-spark.png"_spr)) {
+            // cream tile, so the orange logo shows on the orange bar
+            retro::fill(frame, 10.f, barY + 2.5f, 24.f, 24.f, retro::LIGHT, 3);
+            logo->setScale(20.f / logo->getContentSize().height);
+            logo->setPosition({22.f, barY + 14.5f});
+            frame->addChild(logo, 4);
+        } else {
+            retro::fill(frame, 13.f, barY + 7.f, 17.f, 15.f, retro::LIGHT, 3);
+            retro::fill(frame, 15.f, barY + 9.f, 13.f, 8.f, retro::ORANGE, 4);
+        }
 
         auto title = retro::text("MOD MENU V11", 0.9f, retro::LIGHT);
         title->setAnchorPoint({0.f, 0.5f});
