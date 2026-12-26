@@ -148,7 +148,9 @@ bool predictEarly(int tick) {
             }
             int& step = g_early[obj];
             if (step >= 3) return false;
-            step++;
+            // step 1 only undoes the gravity portals' shrunken box: on size and mode
+            // portals it changes nothing, so start those at 2
+            step += step == 0 && !gravityPortal(obj) ? 2 : 1;
             return true;
         }
     return false;
