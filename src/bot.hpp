@@ -14,6 +14,7 @@ inline void copyOnQuit(std::string const& text) {
 
 namespace recorder {
     bool busy(); // recording, or about to
+    void taint(); // this attempt cheated (noclip etc.): don't learn from it
     // a finished recording: does this object ever move or toggle, and where is
     // it at level time t (1/240 s)
     bool changes(GameObject* obj);
