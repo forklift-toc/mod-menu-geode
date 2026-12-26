@@ -129,12 +129,15 @@ namespace {
         l.seen.erase(l.todo.back().key);
         l.todo.pop_back();
     }
+    // objects that killed the real player: they are certainly there
+    std::set<GameObject*> proven;
     // grouped and moving objects may not be there when the player arrives
     bool shaky() {
         int const id = predictKiller();
         auto const o = predictKillObject();
         // a recorded object is where the sim says: trust that death
-        return o && id != 99999 && id != 99998 && !recorder::changes(o) && (o->m_groupCount > 0 || bot::isMover(o));
+        // a grouped object that never moves is trusted
+        return o && id != 99999 && id != 99998 && !proven.count(o) && !recorder::changes(o) && bot::isMover(o);
     }
     // in a soft lane, such a death at the wall counts as "unknown from here"
     bool soften(Lane& l, int got, int end, bool& stopped) {
@@ -779,6 +782,7 @@ namespace {
         farKill.clear();
         relearn = false;
         bad.clear();
+        proven.clear();
         blind = false;
         if (treeLabel) treeLabel->removeFromParent();
         treeLabel = CCLabelBMFont::create("", "chatFont.fnt");
@@ -1256,7 +1260,13 @@ class $modify(TreePlayer, PlayerObject) {
             auto& ch = chunks.back();
             // the button can be lost after a respawn: match what the sim assumed
             if (tickNo == 0) {
-                if (jumpinput::holding(pl->m_player1) != held[0]) setHold(pl, 0, held[0]);
+                if (jumpinput::holding(pl->m_player1) != held[0]) {
+                    // on swing a second press flips gravity again: show when this happens
+                    note(fmt::format("REPRESS at chunk start, hold {}", +held[0]));
+                    setHold(pl, 0, held[0]);
+                }
+                if (m_isSwing) note(fmt::format("SWING start hold {} buffered {} ringjump {} flip {}",
+                    +held[0], +m_jumpBuffered, +m_stateRingJump, +m_isUpsideDown));
                 if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
             }
             for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
@@ -1465,6 +1475,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         bot::lookForMovers(this);
         note(fmt::format("DIED tick {} player {} killer id {} | {}", tickNo, second ? 2 : 1,
             obj ? obj->m_objectID : 0, where(this, player)));
+        if (obj) proven.insert(obj);
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
