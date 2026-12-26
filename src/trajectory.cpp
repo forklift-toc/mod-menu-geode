@@ -3,6 +3,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -1704,7 +1705,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 float const x = fake->getPositionX(), y = fake->getPositionY();
                 if (x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f)) {
                     g_fakeDead = true;
-                    g_killer = 0;
+                    g_killer = 99999; // log only: a learned kill height
                 }
             }
             if (g_fakeDead || g_fakeStop) break;
@@ -1930,6 +1931,10 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         auto orbTicks = g_fired;
         int miss = g_missTick;
         auto missObj = g_missObj;
+        // player 2's run resets these: keep player 1's
+        int const killer = g_killer;
+        auto killObj = g_killObj;
+        auto why = g_stopWhy;
         float y2 = 0.f, vy2 = 0.f;
         int flags2 = 0;
         bool stop2 = false;
@@ -1955,6 +1960,11 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
             stop = stop2;
             // y and vy stay player 1's: player 2's are in predictOther()
             if (flags) *flags = flags2;
+            g_killer = -g_killer; // log only: negative = player 2
+        } else {
+            g_killer = killer;
+            g_killObj = killObj;
+            g_stopWhy = why;
         }
     }
     if (stopped) *stopped = stop;
