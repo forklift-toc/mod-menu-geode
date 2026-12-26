@@ -13,9 +13,10 @@ public:
     static inline ModMenuWindow* s_instance = nullptr;
 
 protected:
-    static constexpr float W = 440.f;
-    static constexpr float H = 260.f;
-    static constexpr float TAB_W = 96.f;
+    static constexpr float W = 500.f;
+    static constexpr float H = 290.f;
+    static constexpr float TAB_W = 112.f;
+    static constexpr float CX = TAB_W / 2 + 3.f; // middle of the content panel
 
     struct Tab {
         std::string name;
@@ -50,7 +51,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v7");
+        this->setTitle("Mod Menu v8");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -109,7 +110,7 @@ protected:
     int addTab(char const* name) {
         int i = static_cast<int>(m_tabs.size());
         auto spr = ButtonSprite::create(name);
-        spr->setScale(0.65f);
+        spr->setScale(std::min(0.65f, (TAB_W - 12.f) / spr->getContentSize().width));
         spr->setCascadeColorEnabled(true);
         auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ModMenuWindow::onTab));
         btn->setTag(i);
@@ -145,7 +146,7 @@ protected:
     // label, "-", typeable value, "+" on one row
     TextInput* numberRow(int tab, float y, CCLabelBMFont* label, int value,
                          SEL_MenuHandler cb, int step, std::function<void(int)> onType) {
-        float cx = 51.f;
+        float cx = CX;
         auto minus = this->makeBtn("-", cb, 0.6f);
         auto plus = this->makeBtn("+", cb, 0.6f);
         minus->setTag(-step);
@@ -191,7 +192,7 @@ protected:
     void buildGroupsTab() {
         int g = this->addTab("Groups");
         auto reg = [&](CCNode* n) { m_tabs[g].nodes.push_back(n); };
-        float cx = 51.f; // centre of the content panel
+        float cx = CX; // centre of the content panel
 
         // row 1: input + View + Selected
         m_input = TextInput::create(90.f, "Group ID");
@@ -279,7 +280,7 @@ protected:
         m_listTab = this->addTab("Channels");
         int t = m_listTab;
         auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
+        float cx = CX;
 
         auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
         auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
@@ -331,7 +332,7 @@ protected:
                 : fmt::format("Page {}/{}  ({} groups)", m_page + 1, pages, total));
         m_pageLabel->setString(label.c_str());
 
-        float cx = 51.f, rowW = 300.f, rowH = 24.f;
+        float cx = CX, rowW = 300.f, rowH = 24.f;
         for (int i = 0; i < ROWS; i++) {
             int idx = m_page * ROWS + i;
             if (idx >= total) break;
@@ -416,7 +417,7 @@ protected:
     void buildTrajTab() {
         int t = this->addTab("Trajectory");
         auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
+        float cx = CX;
 
         m_trajSpr = ButtonSprite::create(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF");
         m_trajSpr->setScale(0.6f);
@@ -453,7 +454,7 @@ protected:
     void buildHitboxTab() {
         int t = this->addTab("Hitbox");
         auto reg = [&](CCNode* n) { m_tabs[t].nodes.push_back(n); };
-        float cx = 51.f;
+        float cx = CX;
         // 6 toggles: Player, Inner, Trail, Blocks, Infinite Trail, Optimize
         for (int i = 0; i < HB_COUNT; i++) {
             auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
@@ -534,9 +535,9 @@ protected:
 
     void buildMacroTab() {
         int t = this->addTab("Macro");
-        float cx = 51.f;
+        float cx = CX;
         macro::migrate();
-        m_tpsIn = this->numberRow(t, 75.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
+        m_tpsIn = this->numberRow(t, 88.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
                 this->checkTps();
@@ -552,23 +553,23 @@ protected:
             m_confirmDelete = false; // a different name needs its own confirmation
             if (!s.empty()) macro::name = s;
         });
-        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 49.f});
+        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 62.f});
         m_tabs[t].nodes.push_back(m_macroName);
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.6f);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
             m_tabs[t].nodes.push_back(btn);
         };
-        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 49.f);
-        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 49.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 23.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 23.f);
-        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -2.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -2.f);
+        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 62.f);
+        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 62.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 36.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 36.f);
+        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, 10.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, 10.f);
 
         auto speedLbl = CCLabelBMFont::create("Speedhack", "bigFont.fnt");
         speedLbl->setScale(0.35f);
-        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -28.f});
+        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -16.f});
         m_tabs[t].nodes.push_back(speedLbl);
         auto speedIn = TextInput::create(80.f, "1.0");
         speedIn->setScale(0.65f);
@@ -581,19 +582,25 @@ protected:
             g_speed = v;
             Mod::get()->setSavedValue<double>("speedhack", g_speed);
         });
-        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -28.f});
+        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -16.f});
         m_tabs[t].nodes.push_back(speedIn);
         auto pair = [&](char const* text, SEL_MenuHandler cb, float x) {
             auto btn = this->makeBtn(text, cb, 0.5f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -54.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -42.f});
             m_tabs[t].nodes.push_back(btn);
         };
         pair(stepperText(), menu_selector(ModMenuWindow::onStepper), cx - 75.f);
         pair(musicText(), menu_selector(ModMenuWindow::onMusic), cx + 75.f);
+        for (int i = 0; i < 2; i++) {
+            auto btn = this->makeBtn(noclipText(i).c_str(), menu_selector(ModMenuWindow::onNoclip), 0.5f);
+            btn->setTag(i);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {i ? cx + 75.f : cx - 75.f, -68.f});
+            m_tabs[t].nodes.push_back(btn);
+        }
 
         auto stepsLbl = CCLabelBMFont::create("Steps per click", "bigFont.fnt");
         stepsLbl->setScale(0.35f);
-        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -79.f});
+        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -94.f});
         m_tabs[t].nodes.push_back(stepsLbl);
         auto stepsIn = TextInput::create(80.f, "1");
         stepsIn->setScale(0.65f);
@@ -606,12 +613,12 @@ protected:
             g_stepCount = v;
             Mod::get()->setSavedValue<int>("step-count", v);
         });
-        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -79.f});
+        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -94.f});
         m_tabs[t].nodes.push_back(stepsIn);
 
         auto holdLbl = CCLabelBMFont::create("Hold speed /s", "bigFont.fnt");
         holdLbl->setScale(0.35f);
-        m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, -103.f});
+        m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, -120.f});
         m_tabs[t].nodes.push_back(holdLbl);
         auto holdIn = TextInput::create(80.f, "10");
         holdIn->setScale(0.65f);
@@ -624,7 +631,7 @@ protected:
             g_holdRate = std::min(v, 1000);
             Mod::get()->setSavedValue<int>("hold-rate", g_holdRate);
         });
-        m_mainLayer->addChildAtPosition(holdIn, Anchor::Center, {cx + 55.f, -103.f});
+        m_mainLayer->addChildAtPosition(holdIn, Anchor::Center, {cx + 55.f, -120.f});
         m_tabs[t].nodes.push_back(holdIn);
     }
 
@@ -683,14 +690,9 @@ protected:
         return fmt::format("{}: {}", BASIC_NAMES[i], hbGet(BASIC_KEYS[i]) ? "ON" : "OFF");
     }
 
-    static char const* noclipText() {
-        static char const* names[] = {"Noclip: OFF", "Noclip: P1", "Noclip: P2", "Noclip: P1+P2"};
-        return names[noclipMode()];
-    }
-
     void buildBasicsTab() {
         int t = this->addTab("Basics");
-        float const left = 51.f - 75.f, right = 51.f + 75.f;
+        float const left = CX - 88.f, right = CX + 88.f;
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.5f);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
@@ -699,22 +701,60 @@ protected:
         };
         for (int i = 0; i < 4; i++)
             add(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic),
-                i % 2 ? right : left, 50.f - (i / 2) * 40.f)->setTag(i);
-        add(noclipText(), menu_selector(ModMenuWindow::onNoclip), left, -30.f);
-        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), right, -30.f);
+                i % 2 ? right : left, 60.f - (i / 2) * 36.f)->setTag(i);
+        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), CX, -24.f);
+        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), CX, -60.f);
     }
 
     void onBasic(CCObject* sender) {
         int const i = static_cast<CCNode*>(sender)->getTag();
-        Mod::get()->setSavedValue<bool>(BASIC_KEYS[i], !hbGet(BASIC_KEYS[i]));
+        bool const on = !hbGet(BASIC_KEYS[i]);
+        Mod::get()->setSavedValue<bool>(BASIC_KEYS[i], on);
         relabel(sender, basicText(i).c_str());
-        if (i == 3 && hbGet(BASIC_KEYS[i])) macro::say("Reopen the level page to copy");
+        if (i != 3) return;
+        if (!on) restoreCopyPasswords();
+        macro::say("Reopen the level page to see it");
     }
 
-    // tap to cycle: off, player 1, player 2, both
+    static std::string noclipText(int i) {
+        return fmt::format("Noclip P{}: {}", i + 1, noclipMode() & (1 << i) ? "ON" : "OFF");
+    }
+
     void onNoclip(CCObject* sender) {
-        Mod::get()->setSavedValue<int>("noclip", (noclipMode() + 1) % 4);
-        relabel(sender, noclipText());
+        int const i = static_cast<CCNode*>(sender)->getTag();
+        char const* key = i ? "noclip-p2" : "noclip-p1";
+        Mod::get()->setSavedValue<bool>(key, !hbGet(key));
+        relabel(sender, noclipText(i).c_str());
+    }
+
+    // the level being played, or else the one whose page is open
+    static GJGameLevel* currentLevel() {
+        if (auto pl = PlayLayer::get()) return pl->m_level;
+        auto scene = CCDirector::get()->getRunningScene();
+        auto page = scene ? scene->getChildByType<LevelInfoLayer>(0) : nullptr;
+        return page ? page->m_level : nullptr;
+    }
+
+    // progress from before Instant Complete, so Uncomplete can put it back
+    static std::string beforeKey(GJGameLevel* level) {
+        return fmt::format("before-{}-{}", static_cast<int>(level->m_levelType),
+            static_cast<int>(level->m_levelID));
+    }
+
+    static void setProgress(GJGameLevel* level, int percent) {
+        level->m_normalPercent = percent;
+        level->m_newNormalPercent2 = percent;
+        level->m_orbCompletion = percent;
+        if (level->m_levelType == GJLevelType::Saved) GameLevelManager::sharedState()->saveLevel(level);
+    }
+
+    // written straight into the save: the game may not count a skipped run itself
+    static void saveCompletion(GJGameLevel* level) {
+        auto stats = GameStatsManager::sharedState();
+        if (static_cast<int>(level->m_stars) > 0) stats->completedStarLevel(level);
+        if (static_cast<int>(level->m_demon) > 0) stats->completedDemonLevel(level);
+        stats->completedLevel(level);
+        setProgress(level, 100);
     }
 
     void onComplete(CCObject*) {
@@ -725,8 +765,30 @@ protected:
         g_frozen = false;
         g_stepsLeft = 0;
         recorder::taint(); // not a real run, don't learn a route from it
+        Ref<GJGameLevel> level = pl->m_level;
+        int const before = static_cast<int>(level->m_normalPercent);
+        if (before < 100) Mod::get()->setSavedValue<int>(beforeKey(level), before);
         this->closeWindow();
         pl->levelComplete();
+        // editor and StartPos tests aren't the real level
+        if (level->m_levelType != GJLevelType::Editor) saveCompletion(level);
+    }
+
+    void onUncomplete(CCObject*) {
+        Ref<GJGameLevel> level = currentLevel();
+        if (!level) return macro::say("Open the level or its page first");
+        geode::createQuickPopup(
+            "Uncomplete?", "Remove this level's <cy>completion</c> and progress?",
+            "Cancel", "Uncomplete",
+            [level](auto, bool yes) {
+                if (!yes) return;
+                int const before = Mod::get()->getSavedValue<int>(beforeKey(level), 0);
+                GameStatsManager::sharedState()->uncompleteLevel(level);
+                setProgress(level, before);
+                Mod::get()->setSavedValue<int>(beforeKey(level), 0);
+                macro::say(fmt::format("Progress is now {}%. Reopen the page", before));
+            }
+        );
     }
 
     // ---------- the "Pathfinder" tab ----------
@@ -756,7 +818,7 @@ protected:
 
     void buildPathTab() {
         int t = this->addTab("Pathfinder");
-        float cx = 51.f, left = cx - 75.f, right = cx + 75.f;
+        float cx = CX, left = cx - 88.f, right = cx + 88.f;
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.5f);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
