@@ -1124,8 +1124,9 @@ namespace {
         // both players on one button: always replay. 2-player searches one at a time
         bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
-        // wave: resumed states disagree with the full replay, so always replay
-        bool const noSaves = dual || c.replayOnly || (cur ? pl->m_player2 : pl->m_player1)->m_isDart;
+        // wave resumes too: found() replays the whole route before playing it, and
+        // sets replayOnly if a saved state turns out to be wrong
+        bool const noSaves = dual || c.replayOnly;
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
@@ -1421,6 +1422,8 @@ class $modify(TreePlayer, PlayerObject) {
             // the sim changed speed at a mode portal and the game still has the old one
             else if (i > 0 && i < simVy.size() && i < simState.size()
                 && !((simState[i] ^ simState[i - 1]) & 2) // a gravity flip is not a mode portal
+                // nor is the tick after one, where a wave turns around
+                && !(i >= 2 && ((simState[i - 1] ^ simState[i - 2]) & 2))
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
                 && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
