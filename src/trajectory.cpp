@@ -36,7 +36,10 @@ void predictLenient(bool on) { g_lenient = on; }
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
 static std::vector<KillZone> g_zones;
-void predictForgetPortals() { g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
+// floor and ceiling the game really set after each dual portal
+static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
+static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_fired.clear(); g_zones.clear(); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -691,6 +694,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             return;
         }
         GJBaseGameLayer::toggleDualMode(object, dual, player, noEffects);
+        if (dual && object) g_dualEntered = object;
     }
     void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
         if (g_fakePlayer && player == g_fakePlayer) { g_stopWhy = "teleport"; g_fakeStop = true; return; }
@@ -1622,6 +1626,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                         || p2->m_isSpider || p2->m_isSwing);
                     g_corrHeight = p2->m_isBall ? 240.f : p2->m_isSpider || cube ? 270.f : 300.f;
                     g_corrFloor = std::max(90.f, std::floor((portal->getPositionY() - g_corrHeight / 2.f) / 30.f) * 30.f);
+                    // seen for real before: use that instead of the guess
+                    if (auto it = g_dualBounds.find(portal); it != g_dualBounds.end()) {
+                        g_corrFloor = it->second.first;
+                        g_corrHeight = it->second.second - it->second.first;
+                    }
                     float const height = g_corrHeight, floor = g_corrFloor;
                     twin.save();
                     main.load();
@@ -1781,6 +1790,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        // learn the real dual limits, one frame after the player entered
+        if (g_dualEntered && m_gameState.m_isDualMode) {
+            float const lo = this->getMinPortalY(), hi = this->getMaxPortalY();
+            if (hi - lo >= 200.f && hi - lo <= 330.f) g_dualBounds[g_dualEntered] = {lo, hi};
+            log::info("dual limits {} to {}", lo, hi);
+        }
+        g_dualEntered = nullptr;
         this->scanLevel(1500);
         this->drawHitboxes();
         this->updateTrajectory();
