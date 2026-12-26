@@ -713,7 +713,7 @@ namespace {
         bool const holds = c.startHeld != (flips.size() % 2 == 1);
         int const press = flips[flips.size() - (holds ? 1 : 2)];
         int const deepest = c.todo.empty() ? 0 : c.todo.back().tick;
-        int const end = std::min(std::max({press + 48 * k, flips.back() + 24 * k, deepest}), chunk);
+        int const end = std::min(std::max(press + 48 * k, flips.back() + 24 * k), chunk);
 
         // don't replay the whole route for every orb press: start from the deepest
         // saved state on this branch that shares its clicks and comes before the press
