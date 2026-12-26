@@ -149,6 +149,13 @@ inline EditorUI* currentEditorUI() {
 
 void restoreCopyPasswords(); // Copy Level switched off (basics.cpp)
 
+// Edit Level (editmode.cpp)
+namespace editmode {
+    bool open(PlayLayer* pl);
+    bool toggleUse(); // false when there are no edits yet
+    bool useEdits();
+}
+
 // trajectory settings, shared by the menu and the PlayLayer hook
 inline bool g_trajOn = false;
 inline int g_trajLen = 90;
