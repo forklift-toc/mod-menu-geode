@@ -86,12 +86,18 @@ bool predictEarly(int tick) {
 }
 bool predictSaved() { return g_saved; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
+// one place only: a death with no killer says nothing about the rest of the level
+void predictKillSpot(float x, float y, bool floor) { g_zones.push_back({y, x - 10.f, x + 10.f, floor}); }
 // could the hidden player still fire an orb with the press it is holding?
+static int g_otherBits = 0;       // shared dual: player state the last run can't show
+static std::vector<int> g_states2; // shared dual: player 2's ground and gravity per tick
+std::vector<int> const& predictStates2() { return g_states2; }
 int predictClick() {
     if (!g_fakePlayer) return 0;
     // mini and dashing go in too, or the tree merges them with normal states
     return (g_fakePlayer->m_stateRingJump ? 1 : 0) | (g_fakePlayer->m_jumpBuffered ? 2 : 0)
-        | (g_fakePlayer->m_vehicleSize < 1.f ? 4 : 0) | (g_fakePlayer->m_isDashing ? 8 : 0);
+        | (g_fakePlayer->m_vehicleSize < 1.f ? 4 : 0) | (g_fakePlayer->m_isDashing ? 8 : 0)
+        | g_otherBits;
 }
 static bool g_fakeDead = false;
 static bool g_fakeStop = false;  // prediction ends at things we must not activate
@@ -935,6 +941,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool dualsFound = false;
         int scanned = 0; // how far the level read has got
         std::vector<GameObject*> rounds; // hazards with a circle hitbox (saws)
+        std::vector<GameObject*> catchers; // what can stop or turn a falling player
         Ref<CCDrawNode> boxes;
         std::deque<TrailBox> trail;   // finite trail: one box per physics step
         // Infinite Trail: boxes are drawn once into their own node and never
@@ -1012,6 +1019,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             if (!obj) continue;
             if (obj->m_objectID == 286 || obj->m_objectID == 287) m_fields->duals.push_back(obj);
             if (wantedIds.count(obj->m_objectID)) m_fields->portals.push_back(obj);
+            // blocks, slopes, orbs, pads, gravity, mode and teleport portals
+            static std::set<int> const catchIds = {36, 84, 141, 1022, 1330, 1333, 1594, 1704, 1751, 3004, 3027,
+                35, 67, 140, 1332, 3005, 10, 11, 2926, 12, 13, 47, 111, 660, 745, 1331, 1933, 286, 747, 2902};
+            if (obj->m_objectType == GameObjectType::Solid || obj->m_objectType == GameObjectType::Slope
+                || catchIds.count(obj->m_objectID)) m_fields->catchers.push_back(obj);
             if (obj->m_objectRadius > 0.f && (obj->m_objectType == GameObjectType::Hazard
                 || obj->m_objectType == GameObjectType::AnimatedHazard)) m_fields->rounds.push_back(obj);
         }
@@ -1570,8 +1582,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto p2 = g_fakePlayer;
                 auto const in2 = std::move(g_touching);
                 g_touching.clear();
+                bool const ground2 = p2->m_isOnGround, flipped2 = p2->m_isUpsideDown;
+                bool pressed2 = false;
                 if (twinHeld != held) {
                     twinHeld = g_fakeHold = held;
+                    pressed2 = held;
                     if (held) {
                         p2->pushButton(PlayerButton::Jump);
                         for (auto ring : in2) this->playerTouchedRing(p2, ring);
@@ -1583,6 +1598,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 p2->updateInternalActions(g_realDt);
                 p2->m_totalTime += g_timeStep; // or a slope launch never builds up
                 p2->update(g_realDt);
+                if (pressed2 && p2->m_isSpider && ground2 && p2->m_isUpsideDown == flipped2)
+                    p2->spiderTestJump(false);
                 collideFake(this, p2, g_realDt);
                 p2->updateSpecial(g_realDt);
                 p2->updateRotation(g_realDt);
@@ -1722,6 +1739,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (o->m_isNoTouch || o->m_isGroupDisabled || bot::isMover(o)) continue;
                 if (std::abs(o->getPositionX() - fake->getPositionX()) > roundRadius(o) + 60.f) continue;
                 if (touches(body2, o)) { g_fakeDead = true; g_killer = o->m_objectID; }
+            }
+            // Upside down at full speed with nothing above: the player flies out of
+            // the level. That takes seconds, longer than the search looks ahead, so
+            // without this the route there counts as safe
+            if (i % 8 == 0 && !g_fakeDead && !g_fakeStop && g_corrHeight <= 0.f && !m_gameState.m_isDualMode
+                && fake->m_isUpsideDown && fake->m_yVelocity >= 14.0 && !fake->m_isDashing
+                && !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing)) {
+                float const px = fake->getPositionX(), py = fake->getPositionY();
+                bool caught = false;
+                for (auto o : m_fields->catchers) {
+                    float const ahead = (o->getPositionX() - px) * dir;
+                    if (ahead > -60.f && ahead < 1800.f && o->getPositionY() > py - 60.f
+                        && !o->m_isNoTouch && !o->m_isGroupDisabled) { caught = true; break; }
+                }
+                if (!caught) { g_fakeDead = true; g_killer = 99998; } // log only: fell out of the level
             }
             // no longer stops at triggers: keep looking, so portals past them are seen
             // only a cube in open air ignores a press
@@ -1955,6 +1987,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
     g_dashTicks.clear(); // filled by both players
+    g_otherBits = 0;
+    g_states2.clear();
     if (bot::split(pl)) { // separate buttons: only the player being searched
         auto p = bot::side() ? pl->m_player2 : pl->m_player1;
         int const life = layer->predict(p, true, ticks, flips, y, vy, flags, &stop);
@@ -1983,11 +2017,15 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         int const killer = g_killer;
         auto killObj = g_killObj;
         auto why = g_stopWhy;
+        int const click1 = predictClick(); // player 1's, before player 2 runs
         float y2 = 0.f, vy2 = 0.f;
         int flags2 = 0;
         bool stop2 = false;
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
         g_ys2 = g_ys;
+        g_states2 = g_states;
+        // whether each can act (spider: on ground) must keep branches apart
+        g_otherBits = (click1 << 4) | ((flags2 & 31) << 8);
         rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
         g_ringTicks = rings;
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
