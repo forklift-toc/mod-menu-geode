@@ -12,6 +12,7 @@
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include "bot.hpp"
@@ -189,6 +190,10 @@ inline bool g_stepper = false;    // toggle in the Macro tab
 inline bool g_frozen = false;     // stepper is holding the level still
 inline int g_stepsLeft = 0;       // ticks still to run after "Step"
 inline int g_stepCount = 1;       // ticks per tap
+inline int g_holdRate = 10;       // taps per second while "Step" is held
+
+// noclip: 0 = off, 1 = player 1, 2 = player 2, 3 = both
+inline int noclipMode() { return std::clamp(geode::Mod::get()->getSavedValue<int>("noclip", 0), 0, 3); }
 
 inline std::vector<TrailBox> g_steps; // one box per physics step, drawn each frame
 inline bool g_editorTest = false;     // an editor playtest is running
@@ -296,10 +301,22 @@ namespace macro {
         if (bot::isOn()) bot::toggle();
         if (tree::isOn()) tree::toggle();
         recording = false;
-        pl->resetLevelFromStart();
-        next = 0;
+        // start from where the level is now: skip the older clicks, but keep
+        // holding if the macro is holding at this moment
+        double const now = pl->m_gameState.m_levelTime + 0.25 / tps;
+        bool held[2] = {false, false};
+        for (next = 0; next < playing.size() && playing[next].t <= now; next++)
+            held[playing[next].p2] = playing[next].down;
         replaying = true;
-        say("Playing " + name + ". Close the menu");
+        sending = true;
+        if (pl->m_levelSettings->m_twoPlayerMode) {
+            pl->handleButton(held[0], jumpinput::jump(), true);
+            pl->handleButton(held[1], jumpinput::jump(), false);
+        }
+        else jumpinput::setHold(pl, held[0]);
+        sending = false;
+        if (next >= playing.size()) say(name + " has no clicks after this spot");
+        else say("Playing " + name + " from here. Close the menu");
     }
 
     inline void remove() {
