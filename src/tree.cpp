@@ -1686,7 +1686,7 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             sliceStart = t0;
             slicing = true;
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(25))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50)) // fewer redraws, more searching
                 advance(pl);
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
