@@ -258,7 +258,9 @@ namespace {
                 trackCount -= tracks[obj].size();
                 tracks.erase(obj);
             }
-            auto& w = watch.try_emplace(obj, Seen{pos, now}).first->second;
+            // a reload empties "watch", so a new entry counts as one too
+            auto const [entry, fresh] = watch.try_emplace(obj, Seen{pos, now});
+            auto& w = entry->second;
             double dt = now - w.t;
             if (dt > 1e-5) {
                 bool moved = std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f;
@@ -285,8 +287,15 @@ namespace {
             if (known) {
                 // a reload zeroes the measured speed: take it from the record
                 CCPoint next;
-                if (dt < -1e-5 && recorded(obj, nowKey + 8, next))
+                bool const reloaded = fresh || dt < -1e-5;
+                if (reloaded && recorded(obj, nowKey + 8, next))
                     w.vel = CCPoint((next.x - pos.x) * 30.f, (next.y - pos.y) * 30.f);
+                // nothing recorded ahead (a checkpoint at the end of the record):
+                // use the speed it arrived here with
+                else if (reloaded && recorded(obj, nowKey - 8, next)) {
+                    w.vel = CCPoint((pos.x - next.x) * 30.f, (pos.y - next.y) * 30.f);
+                    if (std::abs(w.vel.x) >= 1.f || std::abs(w.vel.y) >= 1.f) w.hot = 60;
+                }
                 // at rest now, but the record says it leaves within 1.5 s
                 auto const& t = tracks[obj];
                 for (auto it = t.upper_bound(nowKey); it != t.end() && it->first <= nowKey + 360 && !willMove; ++it)
