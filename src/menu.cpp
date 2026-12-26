@@ -51,7 +51,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v9");
+        this->setTitle("Mod Menu v11");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -702,25 +702,29 @@ protected:
         for (int i = 0; i < 4; i++)
             add(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic),
                 i % 2 ? right : left, 60.f - (i / 2) * 36.f)->setTag(i);
-        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), CX, -24.f);
-        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), CX, -60.f);
-        add("Edit Level", menu_selector(ModMenuWindow::onEditLevel), left, -100.f);
-        add(myEditsText(), menu_selector(ModMenuWindow::onMyEdits), right, -100.f);
+        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), left, -24.f);
+        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), left, -60.f);
+        add(editText(), menu_selector(ModMenuWindow::onEditLevel), right, -24.f);
+        add(permanentText(), menu_selector(ModMenuWindow::onPermanent), right, -60.f);
     }
 
-    static char const* myEditsText() { return editmode::useEdits() ? "My Edits: ON" : "My Edits: OFF"; }
+    static char const* editText() { return editmode::on() ? "Edit Level: ON" : "Edit Level: OFF"; }
 
-    void onEditLevel(CCObject*) {
-        auto pl = PlayLayer::get();
-        if (!pl) return macro::say("Open a level first");
-        this->closeWindow();
-        if (!editmode::open(pl)) macro::say("This level can't be edited");
+    void onEditLevel(CCObject* sender) {
+        editmode::toggle(currentLevel());
+        relabel(sender, editText());
+        if (!PlayLayer::get()) return;
+        macro::say(editmode::on() ? "Pause to find the edit button"
+                                  : "Edits reset. Reopen the level");
     }
 
-    void onMyEdits(CCObject* sender) {
-        if (!editmode::toggleUse()) return macro::say("No edits yet. Tap Edit Level");
-        relabel(sender, myEditsText());
-        macro::say("Leave the level and open it again");
+    static char const* permanentText() {
+        return hbGet("edit-permanent") ? "Permanent Edits: ON" : "Permanent Edits: OFF";
+    }
+
+    void onPermanent(CCObject* sender) {
+        editmode::togglePermanent();
+        relabel(sender, permanentText());
     }
 
     void onBasic(CCObject* sender) {
