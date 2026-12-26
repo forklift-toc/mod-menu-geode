@@ -29,6 +29,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+GameObject* predictPhantom(int tick, float x, float simY, bool flipped);
 bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
@@ -611,7 +612,9 @@ namespace {
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
-            c.replayOnly = c.replayOnly || !whole; // finer retry: exact replays (too slow on a whole level)
+            // exact replays are many times slower: keep them for the last, one tick pass.
+            // Every route is still replayed in full before it is played
+            c.replayOnly = c.replayOnly || (!whole && c.dec <= 1);
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
@@ -913,7 +916,7 @@ namespace {
             // the wave pass shallow enough to use saved states)
             auto p = cur ? pl->m_player2 : pl->m_player1;
             auto need = [](PlayerObject* q) {
-                return q->m_isDart ? (q->m_vehicleSize < 1.f ? 2 : 4) : q->m_isBall ? 2 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
+                return q->m_isDart ? (q->m_vehicleSize < 1.f ? 2 : 4) : q->m_isBall ? 4 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
             };
             int base = need(p);
             if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2) {
@@ -1020,7 +1023,8 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
-            if (playFarthest(pl, c)) return;
+            // stuck after two jumps back: half a chunk is worth playing too
+            if (playFarthest(pl, c, c.jumps >= 2 ? CHUNK / 2 : CHUNK * 3 / 4)) return;
             c.dry++;
             // a whole level tree never runs out, so the finer step in exhausted()
             // never comes: halve it here when stalls repeat (tight ship gaps)
@@ -1055,7 +1059,7 @@ namespace {
         int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
         bool const mini = std::get<5>(n.key) & 0x400; // size can change inside a chunk
         auto limit = [&](int m) {
-            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 2 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
+            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
         };
         int const step = std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
@@ -1293,6 +1297,19 @@ class $modify(TreePlayer, PlayerObject) {
                                 late ? "late" : "early", getPositionX(), err));
                         }
                     }
+                }
+            }
+            // the sim landed on something the game fell straight through
+            if (i > 0 && i < simState.size() && i < simY.size() && i < simVy.size()
+                && (simState[i] & 1) && !(simState[i - 1] & 1) && !m_isOnGround
+                && std::abs(getPositionY() - simY[i]) > 1.5f
+                && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f) {
+                if (auto o = predictPhantom(static_cast<int>(i), getPositionX(), simY[i], simState[i] & 2)) {
+                    relearn = !realRun;
+                    auto const r = o->getObjectRect();
+                    note(fmt::format("LEARNED phantom block {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {}",
+                        o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height,
+                        static_cast<int>(o->m_groupCount)));
                 }
             }
             // count the steps until the game takes a slow portal, and learn them all at once
@@ -1717,4 +1734,4 @@ class $modify(TreeScheduler, CCScheduler) {
         }
         CCScheduler::update(dt);
     }
-};
+}; 
