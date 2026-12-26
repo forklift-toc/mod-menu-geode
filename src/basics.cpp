@@ -23,9 +23,33 @@ class $modify(BasicsNoclip, PlayLayer) {
     }
 };
 
-// Copy Level: password 1 means "free to copy" to the game
+// Copy Level: password 1 means "free to copy" to the game. The real password is
+// kept (also on disk, the game saves levels) so switching off puts it back
+static std::vector<Ref<GJGameLevel>> s_unlocked;
+
+static std::string passKey(GJGameLevel* level) {
+    return fmt::format("pass-{}", static_cast<int>(level->m_levelID));
+}
+
 static void freeCopy(GJGameLevel* level) {
-    if (level && hbGet("copy-level")) level->m_password = 1;
+    if (!level) return;
+    int const now = level->m_password;
+    int const saved = Mod::get()->getSavedValue<int>(passKey(level), -1);
+    if (hbGet("copy-level")) {
+        if (now == 1) return;
+        Mod::get()->setSavedValue<int>(passKey(level), now);
+        level->m_password = 1;
+        s_unlocked.push_back(level);
+    }
+    else if (saved >= 0 && now == 1) level->m_password = saved;
+}
+
+void restoreCopyPasswords() {
+    for (auto& level : s_unlocked) {
+        int const saved = Mod::get()->getSavedValue<int>(passKey(level), -1);
+        if (saved >= 0) level->m_password = saved;
+    }
+    s_unlocked.clear();
 }
 
 class $modify(BasicsCopy, LevelInfoLayer) {
@@ -34,6 +58,7 @@ class $modify(BasicsCopy, LevelInfoLayer) {
         return LevelInfoLayer::init(level, challenge);
     }
     void levelDownloadFinished(GJGameLevel* level) {
+        // a fresh download carries the real password again
         freeCopy(level);
         LevelInfoLayer::levelDownloadFinished(level);
     }
