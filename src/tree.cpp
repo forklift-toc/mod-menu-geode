@@ -1424,6 +1424,19 @@ class $modify(TreePlayLayer, PlayLayer) {
         lane.bestFlips.clear();
         if (lane.fails.size() <= 8) { reached = ch.time; reachedAt = searchSec; } // fresh give-up timer
         while (lane.todo.size() > 1 && lane.todo.back().tick >= keep) drop(lane);
+        // a guess that left the simulated route shows the sim was wrong, so what it
+        // marked as already searched can't be trusted: start this chunk afresh
+        if (realRun && mismatched) {
+            lane.dec = lane.sims = lane.best = lane.stale = lane.jumps = lane.dry = 0;
+            lane.coarse = lane.refinedAt = 0;
+            lane.replayOnly = false;
+            lane.seen.clear();
+            lane.orbs.clear();
+            lane.orbSeen.clear();
+            lane.late.clear();
+            lane.shelf.clear();
+            lane.todo = {root(lane.startHeld)};
+        }
         forget(chunks.back());
         trim(this);
     }
