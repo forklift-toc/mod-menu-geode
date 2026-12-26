@@ -30,6 +30,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+bool predictStacked(int tick);
 GameObject* predictPhantom(int tick, float x, float simY, bool flipped);
 bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
@@ -716,7 +717,9 @@ namespace {
         static int wallHits = 0;
         if (failed.x > wallX + 200.f || failed.x < wallX - 1200.f) { wallX = failed.x; wallHits = 0; }
         else wallHits++;
-        int extra = failed.flies ? std::min(wallHits, 3) : 0;
+        // falling away at full speed is also set up long before it shows
+        bool const flung = std::abs(failed.vy) >= 14.f;
+        int extra = failed.flies || flung ? std::min(wallHits, 3) : 0;
         // a chunk that only moved a few ticks holds no real choice: go back past it
         while (chunks.size() > 1 && (chunks.back().lane[twoP ? stuck : 0].commit < 48 * k || extra-- > 0)) {
             trim(pl);
@@ -1121,9 +1124,11 @@ namespace {
         // both players on one button: always replay. 2-player searches one at a time
         bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
-        int const resume = dual || c.replayOnly || !fresh ? -1 : n.slot;
+        // wave: resumed states disagree with the full replay, so always replay
+        bool const noSaves = dual || c.replayOnly || (cur ? pl->m_player2 : pl->m_player1)->m_isDart;
+        int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
-        predictResume(resume, !dual && !c.replayOnly ? depth % SLOTS : -1);
+        predictResume(resume, noSaves ? -1 : depth % SLOTS);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         int const slot = predictSaved() ? depth % SLOTS : resume;
@@ -1438,6 +1443,14 @@ class $modify(TreePlayer, PlayerObject) {
                 && static_cast<bool>(simMini[i + 1]) == mini && predictEarly(static_cast<int>(i) + offset - rebase)) {
                 relearn = !realRun;
                 note(fmt::format("LEARNED early size portal at x {:.1f}", getPositionX()));
+            }
+            // stacked orbs: the game didn't end up where firing all of them would
+            if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
+                int const now = static_cast<int>(i) + offset - rebase;
+                if (predictStacked(now) || predictStacked(now - 1)) {
+                    relearn = !realRun;
+                    note(fmt::format("LEARNED stacked orb does not fire at x {:.1f}", getPositionX()));
+                }
             }
             // the sim fired an orb 2 ticks ago and the game didn't
             if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
