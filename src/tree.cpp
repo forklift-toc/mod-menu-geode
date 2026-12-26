@@ -90,6 +90,7 @@ namespace {
         int trustLen = 0;
         int probes = 0;              // guesses already handed to the real game
         std::set<std::vector<int>> orbSeen;
+        std::map<int, size_t> orbCount; // orb presses queued per half second
         std::deque<std::vector<int>> late; // presses late in an orb, only when stuck
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
@@ -766,9 +767,14 @@ namespace {
         int const first = whole ? reach - CHUNK * k : 0; // older spots were already tried
         int const stride = std::clamp(l.dec, 1, k); // every tick on the finest pass
         size_t const most = (whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS) * (k / stride);
+        if (l.orbSeen.empty()) l.orbCount.clear(); // a new pass starts over
         auto press = [&](int t, bool dash = false, bool isLate = false) {
             // late presses have their own room, so they never push out normal ones
-            if (t < 0 || t < first || l.orbSeen.size() >= (isLate ? most * 2 : most)) return;
+            if (t < 0 || t < first) return;
+            // one pot for the whole chunk ran out on the first orbs, and the ones
+            // further on never got a timed press
+            size_t& used = l.orbCount[isLate ? -1 - t / (120 * k) : t / (120 * k)];
+            if (used >= most / 2) return;
             auto& q = isLate ? l.late : l.orbs;
             std::vector<int> f;
             for (int x : flips) if (x < t - k) f.push_back(x);
@@ -788,7 +794,7 @@ namespace {
                 }
             }
             f.push_back(t + 4 * k);
-            if (l.orbSeen.insert(f).second) q.push_back(std::move(f));
+            if (l.orbSeen.insert(f).second) { q.push_back(std::move(f)); used++; }
         };
         for (int ring : predictRings()) {
             // every 4th press first, then the gaps: same presses, but a wide
@@ -907,7 +913,7 @@ namespace {
             // the wave pass shallow enough to use saved states)
             auto p = cur ? pl->m_player2 : pl->m_player1;
             auto need = [](PlayerObject* q) {
-                return q->m_isDart ? (q->m_vehicleSize < 1.f ? 2 : 4) : q->m_isBall ? 4 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
+                return q->m_isDart ? (q->m_vehicleSize < 1.f ? 2 : 4) : q->m_isBall ? 2 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
             };
             int base = need(p);
             if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2) {
@@ -1049,7 +1055,7 @@ namespace {
         int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
         bool const mini = std::get<5>(n.key) & 0x400; // size can change inside a chunk
         auto limit = [&](int m) {
-            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
+            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 2 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
         };
         int const step = std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
@@ -1127,7 +1133,7 @@ namespace {
         if (!whole && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flyMode(mode) ? 0.5f : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
+        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
         // below 1/240 s, branches one tick apart differ by very little
         Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         if (c.seen.insert(key).second) {
