@@ -907,7 +907,7 @@ namespace {
             // the wave pass shallow enough to use saved states)
             auto p = cur ? pl->m_player2 : pl->m_player1;
             auto need = [](PlayerObject* q) {
-                return q->m_isDart ? 4 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
+                return q->m_isDart ? (q->m_vehicleSize < 1.f ? 2 : 4) : q->m_isBall ? 4 : q->m_isShip || q->m_isBird || q->m_isSwing || q->m_isSpider ? 8 : 12;
             };
             int base = need(p);
             if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2) {
@@ -1047,8 +1047,9 @@ namespace {
         int const from = n.tick;
         // a mode change inside a chunk: step as finely as the mode here needs
         int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
+        bool const mini = std::get<5>(n.key) & 0x400; // size can change inside a chunk
         auto limit = [&](int m) {
-            return m == 4 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
+            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
         };
         int const step = std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
@@ -1291,7 +1292,7 @@ class $modify(TreePlayer, PlayerObject) {
             // count the steps until the game takes a slow portal, and learn them all at once
             if (lateAt >= 0) {
                 float const vy = static_cast<float>(m_yVelocity);
-                if (tickNo <= lateAt || tickNo - lateAt > 30) lateAt = -1;
+                if (tickNo <= lateAt || tickNo - lateAt > 3 * bot::tickScale()) lateAt = -1;
                 else if (lateUp < 0 ? std::abs(vy - lateVy) > 1.f
                     : lateUp < 2 ? static_cast<int>(m_isUpsideDown) == lateUp
                     : static_cast<int>(m_vehicleSize < 1.f) == lateUp - 2) {
@@ -1299,7 +1300,7 @@ class $modify(TreePlayer, PlayerObject) {
                     note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
                     // one step off on gravity is only a couple of units: note it
                     // and play on, instead of restarting at every portal
-                    if (lateUp >= 0 && lateUp < 2 && tickNo - lateAt == 1) tolerated = true;
+                    if (lateUp >= 0 && tickNo - lateAt == 1) tolerated = true; // gravity or size
                     else relearn = !realRun;
                     lateAt = -1;
                 }
