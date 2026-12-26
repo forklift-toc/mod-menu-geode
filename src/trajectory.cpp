@@ -4,6 +4,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -1791,7 +1792,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             CCRect wide = me; // no padding
             bool wave = fake->m_isDart;
             for (auto const& m : bot::movers()) {
-                if (m.obj->m_isNoTouch || m.obj->m_isGroupDisabled) continue;
+                if (m.obj->m_isNoTouch || bot::offAt(m.obj, i + 1)) continue;
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
