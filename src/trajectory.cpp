@@ -95,6 +95,7 @@ static bool g_fakeStop = false;  // prediction ends at things we must not activa
 static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
+static float g_tpX = -1e9f, g_tpY = 0.f; // where this path last teleported
 static char const* g_stopWhy = "";
 static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
@@ -539,6 +540,10 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
         // classic teleport: move to the height of the linked exit
         case 747:
             if (auto out = static_cast<TeleportPortalObject*>(portal)->m_orangePortal) {
+                // the game doesn't fire a second teleport to the same exit right away
+                if (std::abs(p->getPositionX() - g_tpX) < 30.f && std::abs(out->getPositionY() - g_tpY) < 1.f) break;
+                g_tpX = p->getPositionX();
+                g_tpY = out->getPositionY();
                 p->setPosition({p->getPositionX(), out->getPositionY()});
                 p->m_position.y = out->getPositionY();
                 // the game keeps the ground flag through a teleport
@@ -865,6 +870,7 @@ struct SimRun {
     std::set<GameObject*> used;
     std::multiset<GameObject*> late;
     int ringClickTick = -1, srcMode = 0;
+    float tpX = -1e9f, tpY = 0.f;
     char const* why = "";
     std::vector<RingObject*> touching;
     float corrFloor = 0.f, corrHeight = 0.f;
@@ -872,6 +878,7 @@ struct SimRun {
         player = g_fakePlayer; src = g_src;
         dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
         used = g_used; late = g_late;
+        tpX = g_tpX; tpY = g_tpY;
         ringClickTick = g_ringClickTick; srcMode = g_srcMode;
         why = g_stopWhy;
         touching = g_touching;
@@ -881,6 +888,7 @@ struct SimRun {
         g_fakePlayer = player; g_src = src;
         g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
         g_used = used; g_late = late;
+        g_tpX = tpX; g_tpY = tpY;
         g_ringClickTick = ringClickTick; g_srcMode = srcMode;
         g_stopWhy = why;
         g_touching = touching;
@@ -1036,6 +1044,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeHold = hold;
         g_used.clear();
         g_late.clear();
+        g_tpX = -1e9f;
         g_ringClickTick = -1;
         g_stopWhy = "";
         g_corrHeight = 0.f;
@@ -1105,6 +1114,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_preLastGroundObject = src->m_preLastGroundObject;
         fake->m_collidedTopMinY = src->m_collidedTopMinY;
         fake->m_collidedBottomMaxY = src->m_collidedBottomMaxY;
+        // a teleport portal the source is already inside has fired: don't fire it again
+        for (auto o : m_fields->portals) {
+            if (o->m_objectID != 747 || !touches(src->getObjectRect(), o)) continue;
+            if (auto out = static_cast<TeleportPortalObject*>(o)->m_orangePortal) {
+                g_used.insert(o);
+                g_tpX = src->getPositionX();
+                g_tpY = out->getPositionY();
+            }
+        }
         // forget what the last simulation was touching
         for (auto log : {fake->m_collisionLogTop, fake->m_collisionLogBottom,
                          fake->m_collisionLogLeft, fake->m_collisionLogRight}) {
