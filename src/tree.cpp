@@ -693,6 +693,9 @@ namespace {
     // so a wrong one can't block the only route
     void avoid(PlayLayer* pl, Lane const& l, int& got, bool& stopped) {
         if (l.dec <= bot::tickScale()) return;
+        // wave dies on slopes: don't walk up to a moving one blind. The finest
+        // pass still does, as the sim's slope box can be too big
+        if (stopped && std::string(predictWhy()) == "moving slope") stopped = false;
         int const i = lessons::hit(pl);
         if (i >= 0 && predictResumeTick() + i < got) { got = predictResumeTick() + i; stopped = false; }
     }
