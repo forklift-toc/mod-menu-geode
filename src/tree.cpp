@@ -34,6 +34,7 @@ int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
 void predictKillZone(float x, float y, bool floor);
 void predictKillSpot(float x, float y, bool floor);
+cocos2d::CCPoint predictDeadSize();
 void predictLenient(bool on);
 bool predictSaved();
 int predictClick();
@@ -204,6 +205,8 @@ namespace {
     float lateVy = 0;
     int lateUp = -1;                  // -1 = mode portal, 0/1 = gravity, 2/3 = size the game should end up with
     bool realRun = false;             // playing without the sim's approval
+    int doubtAt = -1;                 // such a run: tick where the sim says it dies
+    std::string doubt;                // and what the sim says does it
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
 
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
@@ -453,6 +456,7 @@ namespace {
         note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {} at {:.0f}/s, clicks{}",
             chunks.size(), upTo, end, stopped ? predictWhy() : "", total, rate(), clicks));
         realRun = false;
+        doubtAt = -1;
         auto& ch = chunks.back();
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
@@ -486,8 +490,19 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
-        predictPlan(pl, len + 1, flips, nullptr, nullptr, nullptr, &stopped);
+        int const lives = predictPlan(pl, len + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
+        doubtAt = -1;
+        if (lives < len && !stopped) {
+            doubtAt = lives;
+            auto const size = predictDeadSize();
+            doubt = fmt::format("sim hitbox {:.1f} x {:.1f}", size.x, size.y);
+            if (auto o = predictKillObject()) {
+                auto const r = o->getObjectRect();
+                doubt += fmt::format(", killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f}",
+                    o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height);
+            }
+        }
         simX = predictXs();
         simY = predictYs();
         simVy = predictVys();
@@ -610,6 +625,9 @@ namespace {
             int const kind = c.probes++;
             // nothing got even one step in: blind guesses only waste a death
             if (kind > 0 && c.best == 0) continue;
+            // on the ground modes these guesses have died exactly where the sim said
+            auto const who = cur ? game->m_player2 : game->m_player1;
+            if (kind > 0 && !(who->m_isShip || who->m_isDart || who->m_isBird || who->m_isSwing)) continue;
             std::vector<int> flips;
             int len = COMMIT * k;
             if (kind == 0) {
@@ -1335,6 +1353,13 @@ class $modify(TreePlayer, PlayerObject) {
                             why == 1 ? "orb needs a fresh click" : "orb is not there", getPositionX()));
                     }
                 }
+            }
+            // the real player outlived the prediction: the sim is wrong, show how
+            if (doubtAt >= 0 && tickNo > doubtAt + 2) {
+                auto const box = getObjectRect();
+                note(fmt::format("SIM WRONG: alive past tick {} | {} | real hitbox {:.1f} x {:.1f} at x {:.1f} y {:.1f}",
+                    doubtAt, doubt, box.size.width, box.size.height, getPositionX(), getPositionY()));
+                doubtAt = -1;
             }
             tickNo++;
         }
