@@ -147,12 +147,16 @@ inline EditorUI* currentEditorUI() {
     return lel ? lel->m_editorUI : nullptr;
 }
 
+void restoreCopyPasswords(); // Copy Level switched off (basics.cpp)
+
 // trajectory settings, shared by the menu and the PlayLayer hook
 inline bool g_trajOn = false;
 inline int g_trajLen = 90;
 
 // hitbox tab settings
 inline bool hbGet(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
+// noclip has its own switch per player: 1 = player 1, 2 = player 2, 3 = both
+inline int noclipMode() { return (hbGet("noclip-p1") ? 1 : 0) | (hbGet("noclip-p2") ? 2 : 0); }
 inline int hbTrailLen() { return std::clamp(Mod::get()->getSavedValue<int>("hb-len", 120), 30, 480); }
 // the first four keep their old order, the two new ones are added at the end
 inline char const* HB_KEYS[] = {"hb-player", "hb-inner", "hb-trail", "hb-objects", "hb-inf", "hb-opt", "hb-paths"};
@@ -192,8 +196,6 @@ inline int g_stepsLeft = 0;       // ticks still to run after "Step"
 inline int g_stepCount = 1;       // ticks per tap
 inline int g_holdRate = 10;       // taps per second while "Step" is held
 
-// noclip: 0 = off, 1 = player 1, 2 = player 2, 3 = both
-inline int noclipMode() { return std::clamp(geode::Mod::get()->getSavedValue<int>("noclip", 0), 0, 3); }
 
 inline std::vector<TrailBox> g_steps; // one box per physics step, drawn each frame
 inline bool g_editorTest = false;     // an editor playtest is running
