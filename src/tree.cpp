@@ -1380,6 +1380,9 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         bool const second = player == m_player2;
+        // record where the movers were at the moment of death. Without this the
+        // record stops a frame short, and the sim repeats the same death
+        bot::lookForMovers(this);
         note(fmt::format("DIED tick {} player {} killer id {} | {}", tickNo, second ? 2 : 1,
             obj ? obj->m_objectID : 0, where(this, player)));
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
