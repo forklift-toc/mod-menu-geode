@@ -547,7 +547,11 @@ namespace {
                 return;
             }
         }
-        if (c.dec > 1) { // try again with finer timing, down to one physics tick
+        // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
+        // finest pass. Not for wave, where single ticks do matter
+        auto lead = PlayLayer::get()->m_player1;
+        bool const doomed = c.dec <= k && c.best < 48 * k && chunks.size() > 1 && !lead->m_isDart;
+        if (c.dec > 1 && !doomed) { // try again with finer timing, down to one physics tick
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
