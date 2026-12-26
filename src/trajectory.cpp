@@ -101,9 +101,9 @@ GameObject* predictPhantom(int tick, float x, float simY, bool flipped) {
     if (!obj || bot::isMover(obj)) return nullptr;
     auto const r = obj->getObjectRect();
     float const top = flipped ? r.getMinY() : r.getMaxY();
-    float const depth = std::abs(simY - top); // half the hitbox: 15, or 9 when mini
+    float const depth = std::abs(simY - top); // half the hitbox: 15, 9 mini, 5 or 3 wave
     bool const under = x > r.getMinX() - 12.f && x < r.getMaxX() + 12.f;
-    if (!under || depth < 7.f || depth > 17.f) return nullptr;
+    if (!under || depth < 3.f || depth > 17.f) return nullptr;
     return g_phantom.insert(obj).second ? obj : nullptr;
 }
 bool predictLate(int tick) {
@@ -1828,7 +1828,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                         if (drop > 0.f && gap > 0.f && gap <= drop + 0.01f) hit = 1;
                     }
                     // a box guess: the finest search pass lets the real game decide
-                    if (hit == 2 && !g_lenient) { g_fakeDead = true; g_killer = m.obj->m_objectID; }
+                    if (hit == 2 && !g_lenient) { g_fakeDead = true; g_killer = m.obj->m_objectID; g_killObj = m.obj; }
                     if (hit == 3) {
                         float down = head - bottom;
                         fake->setPosition({fake->getPositionX(), fake->getPositionY() + (flip ? down : -down)});
@@ -1853,7 +1853,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     if (type == GameObjectType::Slope) {
                         g_stopWhy = "moving slope";
                         g_fakeStop = true;
-                    } else { g_fakeDead = true; g_killer = m.obj->m_objectID; }
+                    } else { g_fakeDead = true; g_killer = m.obj->m_objectID; g_killObj = m.obj; }
                 }
             }
             // still saws: don't rely on the game's collision call to report them
@@ -1861,7 +1861,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             for (auto o : saws) {
                 if (o->m_isNoTouch || o->m_isGroupDisabled || bot::isMover(o)) continue;
                 if (std::abs(o->getPositionX() - fake->getPositionX()) > roundRadius(o) + 60.f) continue;
-                if (touches(body2, o)) { g_fakeDead = true; g_killer = o->m_objectID; }
+                if (touches(body2, o)) { g_fakeDead = true; g_killer = o->m_objectID; g_killObj = o; }
             }
             // Upside down at full speed with nothing above: the player flies out of
             // the level. That takes seconds, longer than the search looks ahead, so
