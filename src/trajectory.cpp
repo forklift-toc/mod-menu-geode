@@ -85,6 +85,8 @@ bool predictEarly(int tick) {
     return false;
 }
 bool predictSaved() { return g_saved; }
+static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it last died
+cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
 // one place only: a death with no killer says nothing about the rest of the level
 void predictKillSpot(float x, float y, bool floor) { g_zones.push_back({y, x - 10.f, x + 10.f, floor}); }
@@ -1829,6 +1831,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0) | (mode << 2);
         g_simulating = false;
         // only count the ticks that were really checked
+        if (g_fakeDead) {
+            auto const box = fake->getObjectRect();
+            g_deadW = box.size.width;
+            g_deadH = box.size.height;
+        }
         int life = g_fakeDead || g_fakeStop ? i : ticks;
         if (stopped) *stopped = g_fakeStop && !g_fakeDead;
         return life;
