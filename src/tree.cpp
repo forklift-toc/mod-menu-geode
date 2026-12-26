@@ -133,7 +133,8 @@ namespace {
     bool shaky() {
         int const id = predictKiller();
         auto const o = predictKillObject();
-        return o && id != 99999 && id != 99998 && (o->m_groupCount > 0 || bot::isMover(o));
+        // a recorded object is where the sim says: trust that death
+        return o && id != 99999 && id != 99998 && !recorder::changes(o) && (o->m_groupCount > 0 || bot::isMover(o));
     }
     // in a soft lane, such a death at the wall counts as "unknown from here"
     bool soften(Lane& l, int got, int end, bool& stopped) {
@@ -1228,6 +1229,7 @@ namespace tree {
         if (bot::isOn()) bot::toggle();
 
         makeDrawing(pl);
+        note(fmt::format("TAPE {} moving objects", recorder::movingCount()));
 
         cur = 0;
         relearn = false;
@@ -1630,7 +1632,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             rebase = offset + tickNo;
             firstOff = -1;
             // closer than 0.1 s is too late to steer
-            if (got >= 24 * tk && got < 120 * tk && !stopped && shaky()) {
+            auto const hit = predictKillObject();
+            if (got >= 24 * tk && got < 120 * tk && !stopped && hit && (shaky() || recorder::changes(hit))) {
                 note(fmt::format("DODGE tick {}: {} hits in {} ticks, searching again", tickNo, predictKiller(), got));
                 commit = lane.commit = tickNo;
                 lane.checked = 0;
