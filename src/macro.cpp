@@ -152,6 +152,10 @@ class $modify(PracticeMusic, PlayLayer) {
 class StepButtons : public CCMenu {
 public:
     ButtonSprite* m_toggle = nullptr;
+    CCMenuItemSpriteExtra* m_step = nullptr;
+    float m_heldFor = 0.f, m_due = 0.f;
+    bool m_repeated = false; // this hold already stepped, so letting go must not
+    static constexpr float HOLD_DELAY = 0.25f;
 
     static StepButtons* create() {
         auto ret = new StepButtons();
@@ -164,14 +168,41 @@ public:
             auto btn = CCMenuItemSpriteExtra::create(spr, ret, cb);
             btn->setPosition({x, 25.f});
             ret->addChild(btn);
+            return btn;
         };
-        add(ButtonSprite::create("Step"), 35.f, menu_selector(StepButtons::onStep));
+        ret->m_step = add(ButtonSprite::create("Step"), 35.f, menu_selector(StepButtons::onStep));
         ret->m_toggle = ButtonSprite::create("Resume");
         add(ret->m_toggle, 105.f, menu_selector(StepButtons::onResume));
         return ret;
     }
 
+    bool ccTouchBegan(CCTouch* touch, CCEvent* event) override {
+        m_heldFor = m_due = 0.f;
+        m_repeated = false;
+        return CCMenu::ccTouchBegan(touch, event);
+    }
+
+    // called every frame with the real (not speedhacked) frame time
+    void holdTick(float dt) {
+        bool const held = g_stepper && m_eState == kCCMenuStateTrackingTouch &&
+            m_pSelectedItem == m_step && m_step->isSelected();
+        if (!held) { m_heldFor = m_due = 0.f; return; }
+        dt = std::min(dt, 0.1f);
+        float const before = m_heldFor;
+        m_heldFor += dt;
+        if (m_heldFor < HOLD_DELAY) return;
+        if (before < HOLD_DELAY) m_due = 1.f;
+        else m_due = std::min(m_due + dt * g_holdRate, std::max(1.f, g_holdRate * 0.1f));
+        if (m_due < 1.f || g_stepsLeft > 0) return;
+        int const taps = static_cast<int>(m_due);
+        m_due -= taps;
+        g_stepsLeft = static_cast<int>(std::min<long long>(static_cast<long long>(taps) * g_stepCount, 1000000000));
+        g_frozen = true;
+        m_repeated = true;
+    }
+
     void onStep(CCObject*) {
+        if (m_repeated) return;
         if (g_frozen) g_stepsLeft = g_stepCount;
         g_frozen = true; // while running, the first tap only freezes
     }
@@ -218,6 +249,7 @@ class $modify(SpeedScheduler, CCScheduler) {
                 pl->m_uiLayer->addChild(menu, 1000);
             }
             if (menu) {
+                if (playing) menu->holdTick(dt);
                 menu->setVisible(g_stepper);
                 menu->m_toggle->setString(g_frozen ? "Resume" : "Freeze");
             }
