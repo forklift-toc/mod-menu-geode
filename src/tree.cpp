@@ -90,6 +90,9 @@ namespace {
         std::deque<std::vector<int>> late; // presses late in an orb, only when stuck
         std::vector<Node> shelf;     // set aside by a jump back, searched later
         std::vector<Fail> fails;     // real deaths in this chunk
+        std::vector<int> retry;      // route played when a correction was learned
+        int retryLen = 0, retryPlay = 0;
+        bool rolled = false;         // branches were cut: restart fully if they run out
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -471,6 +474,20 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
+        // the kept branches ran out: now restart this chunk fully
+        if (c.rolled) {
+            c.rolled = false;
+            c.dec = c.sims = c.best = c.stale = c.jumps = c.dry = c.coarse = c.refinedAt = 0;
+            c.replayOnly = false;
+            c.bestFlips.clear();
+            c.seen.clear();
+            c.orbs.clear();
+            c.orbSeen.clear();
+            c.late.clear();
+            c.shelf.clear();
+            c.todo = {root(c.startHeld)};
+            return;
+        }
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
         if (c.dec > 1) { // try again with finer timing, down to one physics tick
@@ -811,6 +828,45 @@ namespace {
                 c.orbSeen.erase(f);
                 c.orbs.pop_back();
             }
+        }
+        // after a correction: the old clicks first. If they now die, branch
+        // from shortly before that
+        if (c.retryLen) {
+            int const len = std::min(c.retryLen, horizon());
+            c.retryLen = 0;
+            auto old = std::move(c.retry);
+            float y = 0.f, vy = 0.f;
+            int flags = 0;
+            bool stopped = false;
+            points.clear();
+            simulating = true;
+            int got = predictPlan(pl, len, old, &y, &vy, &flags, &stopped);
+            int const dies = repeats(c.fails, old, got);
+            if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
+            if (got >= len && !stopped) {
+                simulating = false;
+                return found(pl, old, std::min(c.retryPlay, len), len);
+            }
+            int const t = std::min(got, len) - 60 * k;
+            if (t > c.todo.back().tick) {
+                std::vector<int> prefix;
+                for (int x : old) if (x < t) prefix.push_back(x);
+                stopped = false;
+                got = predictPlan(pl, t, prefix, &y, &vy, &flags, &stopped);
+                bool const down = c.startHeld != (prefix.size() % 2 == 1);
+                if (got >= t && !stopped) {
+                    Key const key = makeKey(t, y, vy, 0.05f, flags, down);
+                    if (c.seen.insert(key).second) {
+                        c.best = t;
+                        c.bestFlips = prefix;
+                        c.todo.push_back(Node{std::move(prefix), t, down, 0, -1, key});
+                    }
+                }
+            }
+            simulating = false;
+            c.sims++;
+            total++;
+            return;
         }
         // stuck: now try the late orb presses too
         if (c.orbs.empty() && !c.late.empty() && (c.stale >= STALL || c.todo.empty())) c.orbs.swap(c.late);
@@ -1345,22 +1401,37 @@ class $modify(TreeScheduler, CCScheduler) {
         if (relearn && phase == PLAY && pl && !pl->m_isPaused && !chunks.empty()) {
             relearn = false;
             auto& ch = chunks.back();
+            // a correction only changes what comes after it: keep the branches
+            // from before (with room, the sim can reach a portal a bit early)
+            int const cut = tickNo - 40 * bot::tickScale();
             for (auto& l : ch.lane) {
-                l.todo = {root(l.startHeld)};
+                l.retry = l.plan;
+                l.retryLen = l.commit ? std::max(l.checked, l.commit) : 0;
+                l.retryPlay = l.commit;
+                if (l.todo.empty()) l.todo = {root(l.startHeld)};
+                while (l.todo.size() > 1 && l.todo.back().tick >= cut) l.todo.pop_back();
+                // keep only the branches still in the list as "seen", so ones
+                // that died under the old guess can be tried again
                 l.seen.clear();
+                for (auto& n : l.todo) { n.next = 0; l.seen.insert(n.key); }
+                l.rolled = l.todo.size() > 1;
                 l.orbs.clear();
                 l.orbSeen.clear();
                 l.late.clear();
                 l.shelf.clear();
                 l.carry.clear();
                 l.carryLen = l.trustLen = 0;
-                l.commit = l.dec = l.sims = l.best = l.stale = l.jumps = l.dry = 0;
+                l.commit = l.sims = l.stale = l.jumps = l.dry = 0;
+                if (!l.rolled) l.dec = 0;
+                l.best = l.todo.back().tick;
                 l.tried = true; // the remembered route was checked with the old guess
                 // records from the old guess must not block routes found now
                 l.farPlayed = l.coarse = l.refinedAt = l.rejects = 0;
-                l.bestFlips.clear();
-                l.playedPart = l.replayOnly = false;
+                l.bestFlips = l.todo.back().flips;
+                l.playedPart = false;
+                if (!l.rolled) l.replayOnly = false;
             }
+            forget(ch); // saved states hold the old guess
             reached = ch.time;
             reachedAt = searchSec;
             rescues = 0;
