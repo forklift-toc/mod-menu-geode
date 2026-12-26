@@ -608,13 +608,16 @@ namespace {
             && game->m_player2->m_isDart);
         bool const doomed = chunks.size() > 1 && !wave
             && ((c.dec <= k && c.best < 48 * k) || (c.dec <= 4 * k && c.best < 24 * k));
-        if (c.dec > 1 && !doomed) { // try again with finer timing, down to one physics tick
-            c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : 1;
+        // above 960 TPS single ticks are far finer than any input needs, and a
+        // pass at that step took most of the search time
+        int const finest = std::max(1, k / 4);
+        if (c.dec > finest && !doomed) { // try again with finer timing
+            c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
             c.sims = 0;
             c.best = c.stale = c.jumps = c.dry = 0;
             // exact replays are many times slower: keep them for the last, one tick pass.
             // Every route is still replayed in full before it is played
-            c.replayOnly = c.replayOnly || (!whole && c.dec <= 1);
+            c.replayOnly = c.replayOnly || (!whole && c.dec <= finest);
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
@@ -1023,8 +1026,11 @@ namespace {
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL) {
             c.stale = 0;
-            // stuck after two jumps back: half a chunk is worth playing too
-            if (playFarthest(pl, c, c.jumps >= 2 ? CHUNK / 2 : CHUNK * 3 / 4)) return;
+            // flying: half a chunk is worth playing at the first stall. Waiting for
+            // jumps back didn't work, as every small gain reset their count
+            auto const lead = cur ? pl->m_player2 : pl->m_player1;
+            bool const air = lead->m_isDart || lead->m_isShip || lead->m_isBird || lead->m_isSwing;
+            if (playFarthest(pl, c, air || c.jumps >= 2 ? CHUNK / 2 : CHUNK * 3 / 4)) return;
             c.dry++;
             // a whole level tree never runs out, so the finer step in exhausted()
             // never comes: halve it here when stalls repeat (tight ship gaps)
@@ -1044,7 +1050,7 @@ namespace {
             while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
         }
         // finest step and still no farther after many jumps: the mistake is earlier
-        if (c.dec <= 1 && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
+        if (c.dec <= std::max(1, k / 4) && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
         auto& n = c.todo.back();
         if (n.next > 1) { c.todo.pop_back(); return; }
         // after failures, try some splits press-first, so the search doesn't
