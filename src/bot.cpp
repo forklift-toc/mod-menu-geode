@@ -256,11 +256,16 @@ namespace {
         for (auto obj : close) {
             auto pos = obj->getPosition();
             CCPoint was;
-            // moved differently this time: that record is wrong
-            if (recorded(obj, nowKey, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
+            // moved differently this time: the record is wrong from here on.
+            // Keep the past, and don't judge the first frame after a reload
+            auto const seen = watch.find(obj);
+            bool const jumped = seen == watch.end() || now < seen->second.t - 1e-5;
+            if (!jumped && recorded(obj, nowKey, was) && (std::abs(was.x - pos.x) > 3.f || std::abs(was.y - pos.y) > 3.f))
             {
-                trackCount -= tracks[obj].size();
-                tracks.erase(obj);
+                auto& t = tracks[obj];
+                auto const from = t.lower_bound(nowKey);
+                trackCount -= static_cast<size_t>(std::distance(from, t.end()));
+                t.erase(from, t.end());
             }
             // a reload empties "watch", so a new entry counts as one too
             auto const [entry, fresh] = watch.try_emplace(obj, Seen{pos, now});
@@ -952,9 +957,24 @@ namespace bot {
     bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
     CCPoint shift(Mover const& m, float, int ticks) {
         CCPoint then;
-        if (recorded(m.obj, nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f)), then)) {
+        int const key = nowKey + static_cast<int>(std::lround(ticks * stepDt * 4.f));
+        if (recorded(m.obj, key, then)) {
             auto at = m.obj->getPosition();
             return {then.x - at.x, then.y - at.y};
+        }
+        // past the end of the record: carry on from where the record stops, at
+        // the speed it had there, not at the speed it has now
+        if (auto t = tracks.find(m.obj); t != tracks.end() && t->second.size() > 1) {
+            auto const last = std::prev(t->second.end());
+            if (key > last->first && last->first > nowKey) {
+                auto first = std::prev(last);
+                while (first != t->second.begin() && last->first - first->first < 8) --first;
+                float const span = static_cast<float>(last->first - first->first);
+                float const more = static_cast<float>(std::min(key - last->first, 96));
+                auto const at = m.obj->getPosition();
+                return {last->second.x + (last->second.x - first->second.x) / span * more - at.x,
+                        last->second.y + (last->second.y - first->second.y) / span * more - at.y};
+            }
         }
         float sec = std::min(ticks * stepDt / 60.f, 0.4f); // unknown: assume it keeps its speed for a bit
         return {m.vel.x * sec, m.vel.y * sec};
