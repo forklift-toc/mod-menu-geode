@@ -888,6 +888,40 @@ static bool touches(CCRect const& r, GameObject* obj) {
     return true;
 }
 
+// a slope is a triangle: half of its box is open air. Tilted ones use the box test
+static bool touchesSlope(CCRect const& r, GameObject* obj) {
+    if (tiltedBox(obj)) return touches(r, obj);
+    auto const box = obj->getObjectRect();
+    float const sx = obj->m_isFlipX ? -1.f : 1.f, sy = obj->m_isFlipY ? -1.f : 1.f;
+    float const a = obj->getRotation() * 0.0174532925f;
+    auto corner = [&](float x, float y) {
+        x *= sx; y *= sy;
+        float const rx = x * std::cos(a) + y * std::sin(a), ry = y * std::cos(a) - x * std::sin(a);
+        return CCPoint{box.getMidX() + rx * box.size.width / 2.f, box.getMidY() + ry * box.size.height / 2.f};
+    };
+    CCPoint const tri[3] = {corner(-1.f, -1.f), corner(1.f, -1.f), corner(1.f, 1.f)};
+    CCPoint const mine[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()},
+                             {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+    // apart if any side of either shape separates them
+    CCPoint const axes[5] = {{1.f, 0.f}, {0.f, 1.f},
+        {tri[0].y - tri[1].y, tri[1].x - tri[0].x},
+        {tri[1].y - tri[2].y, tri[2].x - tri[1].x},
+        {tri[2].y - tri[0].y, tri[0].x - tri[2].x}};
+    for (auto const& axis : axes) {
+        float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
+        for (auto const& c : mine) {
+            float const d = c.x * axis.x + c.y * axis.y;
+            a0 = std::min(a0, d); a1 = std::max(a1, d);
+        }
+        for (auto const& c : tri) {
+            float const d = c.x * axis.x + c.y * axis.y;
+            b0 = std::min(b0, d); b1 = std::max(b1, d);
+        }
+        if (a1 < b0 || b1 < a0) return false;
+    }
+    return true;
+}
+
 // The preview builds a line over several frames and the bot can simulate in
 // between, so the preview keeps its own copy of the run state
 struct SimRun {
@@ -1742,7 +1776,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 // moving the object forward is the same as moving the player back
                 CCRect ahead(wide.origin.x - move.x, wide.origin.y - move.y,
                              wide.size.width, wide.size.height);
-                if (touches(ahead, m.obj)) {
+                if (type == GameObjectType::Slope ? touchesSlope(ahead, m.obj) : touches(ahead, m.obj)) {
                     if (type == GameObjectType::Slope) {
                         g_stopWhy = "moving slope";
                         g_fakeStop = true;
