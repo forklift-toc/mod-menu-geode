@@ -820,6 +820,11 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 else if (id == 10 || id == 11 || id == 2926)
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
+                // a gravity portal the real player already used won't fire again
+                if (g_src && gravityPortal(obj)) {
+                    auto used = static_cast<EffectGameObject*>(obj);
+                    if (!used->m_isMultiActivate && used->hasBeenActivatedByPlayer(g_src)) continue;
+                }
                 if (touches(box, obj) && !g_used.count(obj)) {
                     if (g_predicting && gravityPortal(obj)) {
                         int const mode = modeOf(player);
