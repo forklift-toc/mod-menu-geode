@@ -35,7 +35,9 @@ static void countGravityLag(GameObject* obj, int by) {
 }
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
-static std::set<GameObject*> g_fresh; // orbs seen to ignore a click held from earlier
+// orbs seen to ignore a held click: the oldest press (in steps) they may still take
+static std::map<GameObject*, int> g_fresh;
+static std::map<GameObject*, int> g_firedAge; // press age when the sim last fired each orb
 static std::set<GameObject*> g_ghost; // orbs the game doesn't have where the sim does
 // grouped orbs can be switched on and off, so these are only missing around one x
 static std::map<GameObject*, float> g_ghostAt;
@@ -64,14 +66,23 @@ static std::vector<KillZone> g_zones;
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
     for (auto const& [t, obj] : g_fired) {
         if (t != tick) continue;
         bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
-        if (touching) return g_fresh.insert(obj).second ? 1 : 0;
+        if (touching) {
+            // held since before this search: any press made during it is still fine.
+            // Pressed during it and refused all the same: it has to be newer than that
+            auto const age = g_firedAge.find(obj);
+            int const limit = (age == g_firedAge.end() ? 1 << 30 : age->second) - 1;
+            auto const had = g_fresh.find(obj);
+            if (had != g_fresh.end() && had->second <= limit) return 0;
+            g_fresh[obj] = limit;
+            return 1;
+        }
         // fake orbs are often grouped (toggled off later, so the sim still sees them)
         if (obj->m_groupCount > 0) {
             if (!real || ghostOrb(obj, real->getPositionX())) return 0;
@@ -677,7 +688,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                     if (f.first == g_simTick && f.second->m_objectID == 84) return;
             // toggled off, or proven missing in the real game
             if (object->m_isGroupDisabled || object->m_isNoTouch || (g_predicting && ghostOrb(object, player->getPositionX()))) return;
-            if (g_predicting && g_fresh.count(object) && g_simTick - g_pressTick > 0) return;
+            if (g_predicting) {
+                auto const fresh = g_fresh.find(object);
+                if (fresh != g_fresh.end() && (g_pressTick < 0 || g_simTick - g_pressTick > fresh->second)) return;
+            }
             // the real player already used this one, so it will not fire again
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (shared) player->m_stateRingJump = true;
@@ -698,7 +712,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 }
                 player->m_stateRingJump = false; // click used up
                 g_ringClickTick = g_simTick;
-                if (g_predicting) g_fired.push_back({g_simTick, object});
+                if (g_predicting) {
+                    g_fired.push_back({g_simTick, object});
+                    g_firedAge[object] = g_pressTick < 0 ? 1 << 30 : g_simTick - g_pressTick;
+                }
             }
             else { g_stopWhy = "new orb (hit it once)"; g_fakeStop = true; }
             return;
@@ -983,7 +1000,7 @@ struct SimRun {
     bool dead = false, stop = false, hold = false;
     std::set<GameObject*> used;
     std::multiset<GameObject*> late;
-    int ringClickTick = -1, srcMode = 0;
+    int ringClickTick = -1, srcMode = 0, pressTick = -1000;
     float tpX = -1e9f, tpY = 0.f;
     char const* why = "";
     std::vector<RingObject*> touching;
@@ -993,7 +1010,7 @@ struct SimRun {
         dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
         used = g_used; late = g_late;
         tpX = g_tpX; tpY = g_tpY;
-        ringClickTick = g_ringClickTick; srcMode = g_srcMode;
+        ringClickTick = g_ringClickTick; srcMode = g_srcMode; pressTick = g_pressTick;
         why = g_stopWhy;
         touching = g_touching;
         corrFloor = g_corrFloor; corrHeight = g_corrHeight;
@@ -1003,7 +1020,7 @@ struct SimRun {
         g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
         g_used = used; g_late = late;
         g_tpX = tpX; g_tpY = tpY;
-        g_ringClickTick = ringClickTick; g_srcMode = srcMode;
+        g_ringClickTick = ringClickTick; g_srcMode = srcMode; g_pressTick = pressTick;
         g_stopWhy = why;
         g_touching = touching;
         g_corrFloor = corrFloor; g_corrHeight = corrHeight;
@@ -1166,6 +1183,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_late.clear();
         g_tpX = -1e9f;
         g_ringClickTick = -1;
+        g_pressTick = -1000;
         g_stopWhy = "";
         g_corrHeight = 0.f;
         g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
@@ -1539,7 +1557,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_live.clear();
         g_flips.clear();
         g_fired.clear();
-        g_pressTick = -1000;
         if (from && from->tick > 0) { // keep tick numbers lined up after resuming
             g_live.assign(from->tick, 0);
             g_live.back() = from->live;
