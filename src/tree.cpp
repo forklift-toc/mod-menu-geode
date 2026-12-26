@@ -31,6 +31,7 @@ void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
 bool predictStacked(int tick);
+void predictHeld(int held);
 GameObject* predictPhantom(int tick, float x, float simY, bool flipped);
 bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
@@ -989,7 +990,7 @@ namespace {
         if (!c.tried) { // the remembered route first
             c.tried = true;
             std::vector<int> known;
-            bool const h = jumpinput::holding(cur ? pl->m_player2 : pl->m_player1);
+            bool const h = c.startHeld; // the game can drop a held button on respawn
             if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), CHUNK * k, known)) {
                 // check a full chunk, play only half: never commit up to the edge of what was checked
                 found(pl, known, ahead, CHUNK * k);
@@ -1361,7 +1362,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (std::abs(err) > 0.5f) drifted = true;
                 if (i >= 3) {
                     float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
-                    if (std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 1.5f) {
+                    if (std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
                         if (late ? predictLate(at) : predictEarly(at)) {
@@ -1818,8 +1819,13 @@ class $modify(TreeScheduler, CCScheduler) {
             auto const t0 = std::chrono::steady_clock::now();
             sliceStart = t0;
             slicing = true;
-            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50)) // fewer redraws, more searching
+            while (phase == SEARCH && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50)) { // fewer redraws, more searching
+                // simulate from the button state the clicks assume, not the
+                // real player's: a respawn can drop it and invert every click
+                predictHeld(chunks.back().lane[cur].startHeld);
                 advance(pl);
+            }
+            predictHeld(-1);
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // don't grind forever during a rescue: give the live bot another go
