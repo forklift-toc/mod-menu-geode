@@ -944,8 +944,10 @@ namespace {
                 if (extensions < 3) { extensions++; reachedAt = searchSec; } // time to use it
                 note(fmt::format("FINER step {} at tick {}", c.dec, c.best));
             }
-            // never back past halfway: in short stretches this emptied the whole tree
-            int const target = std::max(c.best / 2, c.best - 90 * k * ++c.jumps);
+            // back at most halfway at first. Still stuck after two jumps: the wrong
+            // turn is earlier (wrong side of a wall), so allow going back to the start
+            c.jumps++;
+            int const target = std::max(c.jumps > 2 ? 0 : c.best / 2, c.best - 90 * k * c.jumps);
             while (c.todo.size() > 1 && c.todo.back().tick > target) shelve(c);
         }
         // finest step and still no farther after many jumps: the mistake is earlier
