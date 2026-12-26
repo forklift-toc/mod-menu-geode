@@ -50,7 +50,7 @@ protected:
         if (!Popup::init(W, H)) return false;
         m_ui = ui;
         s_instance = this;
-        this->setTitle("Mod Menu v6");
+        this->setTitle("Mod Menu v7");
 
         // no dark overlay behind the window
         this->setOpacity(0);
@@ -536,13 +536,14 @@ protected:
         int t = this->addTab("Macro");
         float cx = 51.f;
         macro::migrate();
-        m_tpsIn = this->numberRow(t, 64.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
+        m_tpsIn = this->numberRow(t, 75.f, CCLabelBMFont::create(fmt::format("Real TPS\n{}", macro::tps).c_str(), "bigFont.fnt"), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
                 this->checkTps();
             });
         m_tpsIn->setMaxCharCount(7);
         m_macroName = TextInput::create(170.f, "name");
+        m_macroName->setScale(0.75f);
         // the "Name" preset drops typed numbers, so list what is allowed
         m_macroName->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-");
         m_macroName->setMaxCharCount(20);
@@ -551,23 +552,23 @@ protected:
             m_confirmDelete = false; // a different name needs its own confirmation
             if (!s.empty()) macro::name = s;
         });
-        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 32.f});
+        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 49.f});
         m_tabs[t].nodes.push_back(m_macroName);
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.6f);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
             m_tabs[t].nodes.push_back(btn);
         };
-        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 32.f);
-        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 32.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 4.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 4.f);
-        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -22.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -22.f);
+        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 49.f);
+        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 49.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 23.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 23.f);
+        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, -2.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, -2.f);
 
         auto speedLbl = CCLabelBMFont::create("Speedhack", "bigFont.fnt");
         speedLbl->setScale(0.35f);
-        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -48.f});
+        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -28.f});
         m_tabs[t].nodes.push_back(speedLbl);
         auto speedIn = TextInput::create(80.f, "1.0");
         speedIn->setScale(0.65f);
@@ -580,11 +581,11 @@ protected:
             g_speed = v;
             Mod::get()->setSavedValue<double>("speedhack", g_speed);
         });
-        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -48.f});
+        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -28.f});
         m_tabs[t].nodes.push_back(speedIn);
         auto pair = [&](char const* text, SEL_MenuHandler cb, float x) {
             auto btn = this->makeBtn(text, cb, 0.5f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -74.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -54.f});
             m_tabs[t].nodes.push_back(btn);
         };
         pair(stepperText(), menu_selector(ModMenuWindow::onStepper), cx - 75.f);
@@ -592,7 +593,7 @@ protected:
 
         auto stepsLbl = CCLabelBMFont::create("Steps per click", "bigFont.fnt");
         stepsLbl->setScale(0.35f);
-        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -100.f});
+        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -79.f});
         m_tabs[t].nodes.push_back(stepsLbl);
         auto stepsIn = TextInput::create(80.f, "1");
         stepsIn->setScale(0.65f);
@@ -605,8 +606,26 @@ protected:
             g_stepCount = v;
             Mod::get()->setSavedValue<int>("step-count", v);
         });
-        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -100.f});
+        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -79.f});
         m_tabs[t].nodes.push_back(stepsIn);
+
+        auto holdLbl = CCLabelBMFont::create("Hold speed /s", "bigFont.fnt");
+        holdLbl->setScale(0.35f);
+        m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, -103.f});
+        m_tabs[t].nodes.push_back(holdLbl);
+        auto holdIn = TextInput::create(80.f, "10");
+        holdIn->setScale(0.65f);
+        holdIn->setCommonFilter(CommonFilter::Uint);
+        holdIn->setMaxCharCount(4);
+        holdIn->setString(std::to_string(g_holdRate));
+        holdIn->setCallback([](std::string const& s) {
+            int const v = std::atoi(s.c_str());
+            if (v <= 0) return;
+            g_holdRate = std::min(v, 1000);
+            Mod::get()->setSavedValue<int>("hold-rate", g_holdRate);
+        });
+        m_mainLayer->addChildAtPosition(holdIn, Anchor::Center, {cx + 55.f, -103.f});
+        m_tabs[t].nodes.push_back(holdIn);
     }
 
     static char const* stepperText() { return g_stepper ? "Frame Stepper: ON" : "Frame Stepper: OFF"; }
@@ -657,27 +676,57 @@ protected:
     }
 
     // ---------- the "Basics" tab (hooks are in basics.cpp) ----------
-    static constexpr char const* BASIC_KEYS[] = {"no-mirror", "no-hide", "show-triggers"};
-    static constexpr char const* BASIC_NAMES[] = {"No Mirror", "No Hide Trigger", "Show Triggers"};
+    static constexpr char const* BASIC_KEYS[] = {"no-mirror", "no-hide", "show-triggers", "copy-level"};
+    static constexpr char const* BASIC_NAMES[] = {"No Mirror", "No Hide Trigger", "Show Triggers", "Copy Level"};
 
     static std::string basicText(int i) {
         return fmt::format("{}: {}", BASIC_NAMES[i], hbGet(BASIC_KEYS[i]) ? "ON" : "OFF");
     }
 
+    static char const* noclipText() {
+        static char const* names[] = {"Noclip: OFF", "Noclip: P1", "Noclip: P2", "Noclip: P1+P2"};
+        return names[noclipMode()];
+    }
+
     void buildBasicsTab() {
         int t = this->addTab("Basics");
-        for (int i = 0; i < 3; i++) {
-            auto btn = this->makeBtn(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic), 0.6f);
-            btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {51.f, 50.f - i * 40.f});
+        float const left = 51.f - 75.f, right = 51.f + 75.f;
+        auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
+            auto btn = this->makeBtn(text, cb, 0.5f);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
             m_tabs[t].nodes.push_back(btn);
-        }
+            return btn;
+        };
+        for (int i = 0; i < 4; i++)
+            add(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic),
+                i % 2 ? right : left, 50.f - (i / 2) * 40.f)->setTag(i);
+        add(noclipText(), menu_selector(ModMenuWindow::onNoclip), left, -30.f);
+        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), right, -30.f);
     }
 
     void onBasic(CCObject* sender) {
         int const i = static_cast<CCNode*>(sender)->getTag();
         Mod::get()->setSavedValue<bool>(BASIC_KEYS[i], !hbGet(BASIC_KEYS[i]));
         relabel(sender, basicText(i).c_str());
+        if (i == 3 && hbGet(BASIC_KEYS[i])) macro::say("Reopen the level page to copy");
+    }
+
+    // tap to cycle: off, player 1, player 2, both
+    void onNoclip(CCObject* sender) {
+        Mod::get()->setSavedValue<int>("noclip", (noclipMode() + 1) % 4);
+        relabel(sender, noclipText());
+    }
+
+    void onComplete(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return macro::say("Open a level first");
+        if (pl->m_isPaused) return macro::say("Resume the level first");
+        if (pl->m_hasCompletedLevel) return;
+        g_frozen = false;
+        g_stepsLeft = 0;
+        recorder::taint(); // not a real run, don't learn a route from it
+        this->closeWindow();
+        pl->levelComplete();
     }
 
     // ---------- the "Pathfinder" tab ----------
