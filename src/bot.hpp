@@ -17,6 +17,8 @@ namespace recorder {
 }
 
 namespace bot {
+    // saved sim states: the tree search owns the first 96, the live bot the rest
+    constexpr int LIVE_SLOT_FIRST = 96, LIVE_SLOTS = 384;
     bool isOn();
     int side(); // 2-player dual: which player is being searched (0 or 1)
     // 2-player level in dual mode: each player has its own button
@@ -116,7 +118,8 @@ namespace tree {
     void toggle(); // needs practice mode to switch on
     char const* text();
     std::vector<cocos2d::CCPoint>* trace();
-    void rescue(PlayLayer* pl, double diedAt); // the live bot is stuck: get it past this spot
+    // the live bot is stuck: get it past this spot. effort grows on repeat visits
+    void rescue(PlayLayer* pl, double diedAt, int effort);
     bool rescuing();
 }
 
