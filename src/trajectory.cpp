@@ -1637,6 +1637,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     double fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
                     int hit = platformContact(foot, head, top, bottom, across, fall,
                         fake->m_isShip || fake->m_isBird || fake->m_isSwing);
+                    // ride a sinking platform: stay on it if the gap is no more
+                    // than it moved away this tick
+                    if (hit == 0 && wasGround && across && fall <= 0.0 && flip == wasFlipped) {
+                        float const was = bot::shift(m, fake->getPositionX(), i).y;
+                        float const drop = flip ? move.y - was : was - move.y;
+                        float const gap = foot - top;
+                        if (drop > 0.f && gap > 0.f && gap <= drop + 0.01f) hit = 1;
+                    }
                     // a box guess: the finest search pass lets the real game decide
                     if (hit == 2 && !g_lenient) { g_fakeDead = true; g_killer = m.obj->m_objectID; }
                     if (hit == 3) {
