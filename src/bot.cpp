@@ -32,6 +32,11 @@ std::vector<char> const& predictLive();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictYs2();
 
+// defined in trajectory.cpp: saved states
+void predictResume(int from, int save);
+int predictResumeTick();
+bool predictSaved();
+
 // Path bot. Follows one path and only tries a new click when that path dies.
 
 namespace {
@@ -82,7 +87,7 @@ namespace {
 
     constexpr int MAX_PATHS = 24;
     Ref<CCDrawNode> swarm;
-    std::vector<CCPoint> path, bestPath;
+    std::vector<CCPoint> path;
     int drawn = 0;
 
     bool trialOn() { return Mod::get()->getSavedValue<bool>("bot-trial", false); }
@@ -96,7 +101,6 @@ namespace {
         if (swarm) swarm->removeFromParent();
         swarm = nullptr;
         drawn = 0;
-        bestPath.clear();
         if (!pl || !swarmOn() || !pl->m_objectLayer) return;
         swarm = CCDrawNode::create();
         pl->m_objectLayer->addChild(swarm, 999);
@@ -326,6 +330,10 @@ namespace {
     std::vector<Click> clicksMade[2];  // clicks really made in this attempt, per lane
     std::vector<Fail> fails;  // click histories that really killed the player
     int stuck = 0;            // deaths since the last real progress
+    constexpr int RESCUE_AFTER = 3; // hybrid: then hand the spot to the tree search
+    double rescueAt = 0.0;          // farthest spot that needed it
+    int rescueCount = 0;            // times in a row for that spot
+    bool hybridOn() { return Mod::get()->getSettingValue<bool>("hybrid"); }
 
     // would this plan repeat a death? Walks the clicks already made, then the
     // planned flips, without copying either
@@ -352,8 +360,8 @@ namespace {
     }
 
     // tick where a predicted path would walk into a remembered death (-1 = none)
-    int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held) {
-        int const size = static_cast<int>(xs.size());
+    int knownDeath(std::vector<int> const& flips, std::vector<float> const& xs, bool held, int base) {
+        int const size = base + static_cast<int>(xs.size());
         int hit = -1;
         for (auto const& f : fails) {
             int const i = static_cast<int>(std::lround((f.t - planStart) / tickSec()));
@@ -381,7 +389,8 @@ namespace {
     constexpr size_t MAX_BRANCHES = 3000;
 
     struct Eval { int got = 0, flags = 0; float y = 0.f, vy = 0.f, two = 0.f; bool stopped = false; };
-    struct Cand { std::vector<int> flips; float y = 0.f, vy = 0.f, two = 0.f, vy2 = 0.f; };
+    struct Cand { std::vector<int> flips; float y = 0.f, vy = 0.f, two = 0.f, vy2 = 0.f, x = 0.f; int slot = -1; unsigned stamp = 0; };
+    unsigned liveStamp[bot::LIVE_SLOTS] = {}, liveWrites = 0; // who last wrote each saved state
     enum Phase { QUIET, SINGLE, RHYTHM, TREE };
 
     struct Search {
@@ -395,7 +404,7 @@ namespace {
         std::vector<std::pair<int, std::vector<Cand>>> past; // earlier layers
         int choice = 0, tick = 0, seg = 12, fineUntil = 0;
         // states that died even when deciding every tick: tick, height, speed, held
-        std::set<std::tuple<int, long, long, long, long, bool>> dead;
+        std::set<std::tuple<int, long, long, long, long, long, bool>> dead;
         // result, read by finish()
         std::vector<int> best;
         int life = -1, sims = 0, flySims = 0;
@@ -446,12 +455,13 @@ namespace {
         e.two = predictOther().x;
         int const miss = predictMissed();
         if (miss >= 0 && miss < e.got) e.got = miss;
-        int const known = knownDeath(flips, predictXs(), cur().held);
+        int const base = predictResumeTick(); // xs starts here after a resume
+        int const known = knownDeath(flips, predictXs(), cur().held, base);
         if (known >= 0 && known < e.got) { e.got = known; e.stopped = false; }
         // ignored when stuck, so a wrong lesson can't block the only route
         if (stuck < 2) {
             int const learnt = lessons::hit(pl);
-            if (learnt >= 0 && learnt < e.got) { e.got = learnt; e.stopped = false; }
+            if (learnt >= 0 && base + learnt < e.got) { e.got = base + learnt; e.stopped = false; }
         }
         if (branches.size() < MAX_BRANCHES)
             branches.push_back({flips, e.got, e.y, e.vy, predictWhy(), q.phase == TREE});
@@ -465,7 +475,6 @@ namespace {
             q.missed = miss >= 0;
             q.skipped = predictMissedPortal();
             q.missTick = miss;
-            bestPath = path;
         }
         return e;
     }
@@ -576,7 +585,7 @@ namespace {
         auto key = [](int tick, Cand const& c) {
             bool const down = cur().held != (c.flips.size() % 2 == 1);
             return std::make_tuple(tick, std::lround(c.y * 4.f), std::lround(c.vy * 2.f),
-                std::lround(c.two * 4.f), std::lround(c.vy2 * 2.f), down);
+                std::lround(c.two * 4.f), std::lround(c.vy2 * 2.f), std::lround(c.x * 4.f), down);
         };
         // don't walk into a dead end again, or backing up one layer just rebuilds it
         int const nextTick = std::min(q.tick + q.seg, horizon());
@@ -602,18 +611,20 @@ namespace {
             return false;
         }
         // same height and speed: keep the one with fewer clicks
-        std::map<std::tuple<long, long, long, long, bool>, size_t> cells;
+        std::map<std::tuple<long, long, long, long, long, bool>, size_t> cells;
         std::vector<Cand> uniq;
-        float const cell = q.seg == 1 || stuck >= 2 ? 0.25f : 1.f;
+        // flight gaps are decided by fractions of a unit: don't merge as much
+        auto const p = subject(PlayLayer::get());
+        float const cell = q.seg == 1 || stuck >= 2 || flying(p) ? 0.25f : 1.f;
         for (auto& c : q.next) {
             bool const down = cur().held != (c.flips.size() % 2 == 1);
             auto [it, fresh] = cells.try_emplace({std::lround(c.y / cell), std::lround(c.vy * 2.f),
-                std::lround(c.two / cell), std::lround(c.vy2 * 2.f), down}, uniq.size());
+                std::lround(c.two / cell), std::lround(c.vy2 * 2.f), std::lround(c.x * 4.f), down}, uniq.size());
             if (fresh) uniq.push_back(std::move(c));
             else if (c.flips.size() < uniq[it->second].flips.size()) uniq[it->second] = std::move(c);
         }
         std::sort(uniq.begin(), uniq.end(), [](Cand const& a, Cand const& b) { return a.y < b.y; });
-        size_t const n = uniq.size(), w = (deepOn() ? 40 : 20) * (stuck >= 2 ? 3 : 1);
+        size_t const n = uniq.size(), w = (deepOn() ? 64 : 32) * (stuck >= 2 ? 3 : 1);
         q.past.emplace_back(q.tick, std::move(q.beam));
         q.beam.clear();
         for (size_t i = 0; i < std::min(n, w); i++)
@@ -639,10 +650,26 @@ namespace {
         }
         if (q.phase == TREE) {
             if (q.at >= q.beam.size()) return layerDone();
-            Cand c{q.beam[q.at].flips};
+            Cand const& parent = q.beam[q.at];
+            Cand c{parent.flips};
             if (q.choice == 1) c.flips.push_back(q.tick); // choice 0 = leave the button alone
             int const end = std::min(q.tick + q.seg, horizon());
+            // carry on from the parent's saved state instead of replaying from now.
+            // Exact replays when stuck, and in one-button dual (a state holds one player)
+            bool const reuse = stuck < 2 && !(pl->m_gameState.m_isDualMode && !s.split);
+            int save = -1;
+            if (reuse) {
+                bool const fresh = parent.slot >= 0
+                    && liveStamp[parent.slot - bot::LIVE_SLOT_FIRST] == parent.stamp;
+                save = bot::LIVE_SLOT_FIRST + static_cast<int>(liveWrites % bot::LIVE_SLOTS);
+                predictResume(fresh ? parent.slot : -1, save);
+            }
             Eval e = eval(pl, c.flips, end);
+            if (reuse && predictSaved()) {
+                c.slot = save;
+                c.stamp = liveStamp[save - bot::LIVE_SLOT_FIRST] = ++liveWrites;
+            }
+            c.x = predictXs().empty() ? 0.f : predictXs().back();
             c.y = e.y;
             c.vy = e.vy;
             c.two = predictOther().x; // dual: both players must match to be twins
@@ -811,7 +838,6 @@ namespace {
         // only give up on a portal once it is too close to reach. Farther
         // ones get another try at the next check
         if (q.missed && q.skipped && q.missTick < 60 * stepsPer240()) predictIgnore(q.skipped);
-        if (swarm) drawPath(bestPath, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
         searchText = summary();
         Lane& lane = cur();
         lane.plan = q.best;
@@ -824,11 +850,13 @@ namespace {
         auto pl = PlayLayer::get();
         if (pl) {
             bool stopped = false;
+            path.clear();
             int const got = predictPlan(pl, horizon(), lane.plan, nullptr, nullptr, nullptr, &stopped);
             // takeWindow() can pick a timing that was only safe up to something
             // unknown, so don't call it fully safe (or checkpoint on it)
             lane.life = std::min(lane.life, got);
             lane.blind = lane.blind || stopped;
+            if (swarm) drawPath(path, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
             if (g_side == 0) { // the log follows player 1
                 planLife = got;
                 planX = predictXs();
@@ -1019,8 +1047,13 @@ namespace bot {
         }
         s = State();
         g_side = 0;
-        tracks.clear();
-        trackCount = 0;
+        // movement recorded earlier stays valid unless the start position changed
+        if (startAt != static_cast<void*>(pl->m_startPosObject)) {
+            tracks.clear();
+            trackCount = 0;
+        }
+        rescueAt = 0.0;
+        rescueCount = 0;
         for (auto& c : clicksMade) c.clear();
         for (auto& f : framePerfects) f.clear();
         fails.clear();
@@ -1079,7 +1112,22 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (s.off < s.lane[side].life) lessons::add(this, player, obj); // the sim said this was safe
         if (died > spot + 0.1) { spot = died; same = 0; stuck = 0; }
         else stuck++;
-        // no rescue: just respawn and try again, avoiding recorded deaths
+        // otherwise just respawn and try again, avoiding recorded deaths
+        if (!hybridOn() || stuck < RESCUE_AFTER) return;
+        if (died > rescueAt + 0.5) rescueCount = 0;
+        rescueAt = std::max(rescueAt, died);
+        rescueCount = std::min(rescueCount + 1, 6);
+        // the last rescue from here wasn't enough: start one checkpoint earlier
+        if (rescueCount > 1 && m_checkpointArray && m_checkpointArray->count() > 1) {
+            this->removeCheckpoint(false);
+            mine.clear();
+            lastSave = 0.f;
+        }
+        jumpinput::setHold(this, false);
+        if (bot::split(this)) jumpinput::setSide(this, 1, false);
+        s.on = false; // the tree search calls bot::resume when it is done
+        q.active = false;
+        tree::rescue(this, died, rescueCount);
     }
 
     void resetLevel() {
