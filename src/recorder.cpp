@@ -106,6 +106,7 @@ namespace {
 namespace recorder {
     bool busy() { return pending || recording; }
     bool tainted() { return noclipped; }
+    void taint() { noclipped = true; }
     bool changes(GameObject* obj) {
         if (!finished || recording || pending) return false;
         if (auto c = changed.find(obj); c != changed.end()) return c->second;
