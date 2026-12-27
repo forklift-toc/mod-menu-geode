@@ -1,8 +1,10 @@
 
 
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include "bot.hpp"
 inline std::string g_treeLessons; // same variable as in shared.hpp
 #include <Geode/ui/Notification.hpp>
@@ -22,6 +24,7 @@ using namespace geode::prelude;
 
 // defined in main.cpp
 int predictMissed();
+int predictTickNow();
 bool predictStepKnown();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
@@ -283,12 +286,59 @@ namespace {
     bool p2Taken = false;
     int p2Life = 0;
 
+    // Freeze recorder. The log is written to tree-live.txt while searching, and a
+    // second thread reports where the game stopped if it hangs: a frozen or
+    // force closed game never reaches saveLog
+    std::mutex logLock;
+    bool logDirty = false;
+    std::atomic<unsigned> beat{0};
+    std::atomic<char const*> stage{"idle"};
+    std::atomic<int> atChunk{0}, atTries{0}, atStep{0};
+    std::atomic<bool> watching{false};
+
+    auto liveFile(char const* name) { return Mod::get()->getSaveDir() / name; }
+
+    void flushLive() {
+        if (!logDirty) return;
+        std::lock_guard<std::mutex> lock(logLock);
+        (void)utils::file::writeString(liveFile("tree-live.txt"), treeLog);
+        logDirty = false;
+    }
+
+    void startWatchdog() {
+        static bool started = false;
+        if (started) return;
+        started = true;
+        auto const file = liveFile("tree-hang.txt");
+        std::thread([file] {
+            unsigned last = 0;
+            int still = 0;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                unsigned const now = beat.load();
+                if (!watching.load() || now != last) {
+                    // it came back (slow, or the app was in the background)
+                    if (still >= 4) (void)utils::file::writeString(file, "");
+                    last = now;
+                    still = 0;
+                    continue;
+                }
+                if (++still != 4) continue;
+                (void)utils::file::writeString(file, fmt::format(
+                    "HANG: no frame for 4 s | in {} | chunk {} tries {} step {} | sim tick {}\n",
+                    stage.load(), atChunk.load(), atTries.load(), atStep.load(), predictTickNow()));
+            }
+        }).detach();
+    }
+
     void note(std::string const& line) {
         // kept for Copy Learned, even with logging off
         if (line.rfind("LEARNED", 0) == 0 && g_treeLessons.size() < 8000) g_treeLessons += line + "\n";
         if (!logging()) return;
+        std::lock_guard<std::mutex> lock(logLock);
         treeLog += line + "\n";
         while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
+        logDirty = true;
     }
 
     // special blocks, pads and gravity portals next to a problem, for the log
@@ -383,6 +433,8 @@ namespace {
             say("Tree log copied");
         }
         treeLog.clear();
+        logDirty = false;
+        (void)utils::file::writeString(liveFile("tree-live.txt"), "");
     }
 
     void setHold(PlayLayer* pl, int side, bool want) {
@@ -443,6 +495,7 @@ namespace {
 
     void found(PlayLayer* pl, std::vector<int> flips, int upTo, int end) {
         // replay the whole route once without saved states before trusting it
+        stage = "route replay";
         bool stopped = false;
         points.clear();
         simulating = true;
@@ -676,6 +729,7 @@ namespace {
 
     // nothing left in this chunk
     void exhausted(PlayLayer* pl) {
+        stage = "dead end handling";
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         if (farthest > 0) drawMap(PlayLayer::get(), farX, farY, farXs, farYs);
@@ -1131,6 +1185,10 @@ namespace {
         auto& c = chunks.back().lane[cur];
         int const k = bot::tickScale();
         int const chunk = horizon(), ahead = COMMIT * k;
+        stage = "search step";
+        atChunk = static_cast<int>(chunks.size());
+        atTries = total;
+        atStep = c.dec;
         predictLenient(c.dec && c.dec <= k);
         if (!c.dec) {
             // wave and ship need finer timing from the start (this also keeps
@@ -2027,6 +2085,10 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        beat++;
+        watching = phase != OFF && logging() && pl && !pl->m_isPaused;
+        if (watching) { startWatchdog(); flushLive(); }
+        stage = "game update";
         // early, late, early... at one portal never settles: after 3 restarts
         // at the same spot, play on and let the real game decide
         if (relearn && phase == PLAY && pl && pl->m_player1) {
@@ -2092,8 +2154,10 @@ class $modify(TreeScheduler, CCScheduler) {
                 // simulate from the button state the clicks assume, not the
                 // real player's: a respawn can drop it and invert every click
                 predictHeld(chunks.back().lane[cur].startHeld);
+                flushLive(); // before the step, so a crash inside it keeps the log
                 advance(pl);
             }
+            stage = "game update";
             predictHeld(-1);
             slicing = false;
             searchSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
