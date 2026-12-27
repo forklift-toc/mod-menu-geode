@@ -34,6 +34,10 @@ static void countGravityLag(GameObject* obj, int by) {
         g_gravityLag[m->second] = std::clamp(g_gravityLag[m->second] + by, -2, 3);
 }
 static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, last prediction
+// teleports: the ones the last prediction used, and where the game really put us
+static std::vector<std::pair<int, GameObject*>> g_tps;
+struct Landing { float y; bool flipped; };
+static std::map<GameObject*, Landing> g_landings;
 static bool g_lenient = false; // ignore guessed crashes into moving blocks
 // orbs seen to ignore a held click: the oldest press (in steps) they may still take
 static std::map<GameObject*, int> g_fresh;
@@ -95,7 +99,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -656,6 +660,19 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     g_corrFloor = std::max(90.f, std::floor(bottom / 30.f) * 30.f);
 }
 
+// The sim teleported on this tick and the real player ended up somewhere else:
+// remember the real height and gravity for this portal
+bool predictTeleport(int tick, float y, bool flipped) {
+    for (auto const& [t, obj] : g_tps) {
+        if (t != tick) continue;
+        auto const it = g_landings.find(obj);
+        if (it != g_landings.end() && std::abs(it->second.y - y) <= 2.f && it->second.flipped == flipped) return false;
+        g_landings[obj] = {y, flipped};
+        return true;
+    }
+    return false;
+}
+
 static void usePortal(PlayerObject* p, GameObject* portal) {
     switch (portal->m_objectID) {
         case 10: p->flipGravity(false, true); break;
@@ -676,8 +693,15 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
                 if (std::abs(p->getPositionX() - g_tpX) < 30.f && std::abs(out->getPositionY() - g_tpY) < 1.f) break;
                 g_tpX = p->getPositionX();
                 g_tpY = out->getPositionY();
-                p->setPosition({p->getPositionX(), out->getPositionY()});
-                p->m_position.y = out->getPositionY();
+                float y = out->getPositionY();
+                auto const seen = g_landings.find(portal);
+                if (seen != g_landings.end()) {
+                    y = seen->second.y;
+                    if (p->m_isUpsideDown != seen->second.flipped) p->flipGravity(seen->second.flipped, true);
+                }
+                if (g_predicting) g_tps.push_back({g_simTick, portal});
+                p->setPosition({p->getPositionX(), y});
+                p->m_position.y = y;
                 // the game keeps the ground flag through a teleport
             } else { g_stopWhy = "teleport"; g_fakeStop = true; }
             break;
@@ -1684,6 +1708,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_minis.clear();
         g_live.clear();
         g_flips.clear();
+        g_tps.clear();
         g_fired.clear();
         if (from && from->tick > 0) { // keep tick numbers lined up after resuming
             g_live.assign(from->tick, 0);
