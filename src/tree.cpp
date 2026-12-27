@@ -755,7 +755,9 @@ namespace {
         bool const flung = std::abs(failed.vy) >= 14.f;
         int extra = failed.flies || flung ? std::min(wallHits, 3) : 0;
         // a chunk that only moved a few ticks holds no real choice: go back past it
-        while (chunks.size() > 1 && (chunks.back().lane[twoP ? stuck : 0].commit < 48 * k || extra-- > 0)) {
+        // chunks from before the 2-player part only ever fill lane 0: their lane 1
+        // is always empty and would drop every one of them, back to the start
+        while (chunks.size() > 1 && (chunks.back().lane[chunks.back().split ? stuck : 0].commit < 48 * k || extra-- > 0)) {
             trim(pl);
             if (list && list->count() > 0) pl->removeCheckpoint(false);
             Spot const spot = chunks.back().start;
