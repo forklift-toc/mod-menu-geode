@@ -10,6 +10,8 @@ namespace {
         double x[2], y[2], vy[2];
         int flags[2];
         unsigned long long objects; // 0 = not sampled on this tick
+        double time;  // the game's own level clock
+        float step;   // dt of this physics step
     };
 
     Phase phase = OFF;
@@ -64,6 +66,9 @@ namespace {
 
     // first value that differs, or empty
     std::string differs(State const& a, State const& b) {
+        // checked first: these tell a counting problem from a physics one
+        if (a.step != b.step) return fmt::format("step size {} vs {}", a.step, b.step);
+        if (a.time != b.time) return fmt::format("level time {} vs {} (p1 x {} vs {})", a.time, b.time, a.x[0], b.x[0]);
         for (int i = 0; i < 2; i++) {
             char const* who = i ? "p2" : "p1";
             if (a.x[i] != b.x[i]) return fmt::format("{} x {} vs {}", who, a.x[i], b.x[i]);
@@ -102,6 +107,8 @@ class $modify(DetPlayer, PlayerObject) {
             sending = false;
         };
         State now{};
+        now.time = pl->m_gameState.m_levelTime;
+        now.step = dt;
         read(pl->m_player1, now, 0);
         if (pl->m_gameState.m_isDualMode) read(pl->m_player2, now, 1);
         if (tick % 24 == 0) now.objects = objectsNear(pl);
