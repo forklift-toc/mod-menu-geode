@@ -1273,6 +1273,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_pressTick = -1000;
         g_stopWhy = "";
         g_corrHeight = 0.f;
+        // already in a dual: hold the hidden players inside the game's real floor and ceiling
+        if (m_gameState.m_isDualMode) {
+            float const lo = this->getMinPortalY(), hi = this->getMaxPortalY();
+            if (hi - lo >= 200.f && hi - lo <= 330.f) { g_corrFloor = lo; g_corrHeight = hi - lo; }
+        }
         g_ledge = false;
         g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
             : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12;
@@ -2404,4 +2409,4 @@ void refreshTrajectory(PlayLayer* pl) {
     static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
 }
   
- 
+  
