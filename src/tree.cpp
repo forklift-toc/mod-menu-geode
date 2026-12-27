@@ -1682,7 +1682,10 @@ class $modify(TreePlayer, PlayerObject) {
                 }
             }
             // the sim fired an orb 2 ticks ago and the game didn't
-            if (onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
+            // a wave is over 3 units off 2 ticks after a missed dash orb: compare with
+            // the height from before the sim fired it, or the miss is never learned
+            if (i >= 2 && i < simY.size() && i < simVy.size() && std::abs(getPositionY() - simY[i - 2]) <= 12.f
+                && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (firstOff < 0) firstOff = now;
                 // blame the orb only if the game carried on as if nothing fired
