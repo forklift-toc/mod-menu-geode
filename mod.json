@@ -44,7 +44,7 @@
       "name": "Tree Search: playback speed",
       "description": "Game updates per frame while playing a found route. 1 = normal.",
       "type": "int",
-      "default": 2,
+      "default": 1,
       "min": 1,
       "max": 4
     },
