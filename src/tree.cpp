@@ -292,12 +292,17 @@ namespace {
     // special blocks, pads and gravity portals next to a problem, for the log
     void noteNearby(PlayLayer* pl, PlayerObject* p) {
         if (!logging() || !pl->m_objects) return;
-        static std::set<int> const ids = {1755, 1813, 1829, 1859, 2866, 35, 67, 140, 1332, 3005, 10, 11, 2926};
+        static std::set<int> const ids = {1755, 1813, 1829, 1859, 2866, 35, 67, 140, 1332, 3005, 10, 11, 99, 101, 2926};
         int shown = 0;
         for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
             if (!ids.count(o->m_objectID) || std::abs(o->getPositionX() - p->getPositionX()) > 60.f
                 || std::abs(o->getPositionY() - p->getPositionY()) > 60.f) continue;
-            note(fmt::format("  near {} at x {:.1f} y {:.1f}", o->m_objectID, o->getPositionX(), o->getPositionY()));
+            auto const box = o->getObjectRect();
+            auto const me = p->getObjectRect();
+            note(fmt::format("  near {} at x {:.1f} y {:.1f} rot {:.1f} box {:.2f} {:.2f} {:.2f} {:.2f} player {:.2f} {:.2f} {:.2f} {:.2f}",
+                o->m_objectID, o->getPositionX(), o->getPositionY(), o->getRotation(),
+                box.getMinX(), box.getMinY(), box.size.width, box.size.height,
+                me.getMinX(), me.getMinY(), me.size.width, me.size.height));
             if (++shown >= 12) break;
         }
     }
