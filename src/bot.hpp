@@ -68,6 +68,8 @@ namespace bot {
 // flips at the given ticks (counted from now). "stopped" is set when the
 // prediction hit something it can't simulate: unknown from there, not safe
 std::vector<cocos2d::CCPoint> const& predictPath2(); // shared dual: player 2's line
+// platformer: {tick, -1 left / 0 idle / 1 right} changes; nullptr = classic
+void predictWalk(std::vector<std::pair<int, int>> const* walk);
 int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips,
                 float* y = nullptr, float* vy = nullptr,
                 int* flags = nullptr, bool* stopped = nullptr);
