@@ -18,6 +18,7 @@ namespace {
     int tick = 0;
     size_t next = 0;
     bool sending = false, wasReplaying = false;
+    bool diedOne = false; // did pass 1 end in a death?
 
     void say(std::string const& text) {
         Notification::create(text, NotificationIcon::Info, 4.f)->show();
@@ -115,7 +116,7 @@ class $modify(DetPlayer, PlayerObject) {
             pending.clear();
         } else {
             if (tick >= static_cast<int>(states.size())) {
-                finish("MATCH");
+                finish(diedOne ? "DIFFERENT: run 2 survived past where run 1 died" : "MATCH");
                 return PlayerObject::update(dt);
             }
             auto const diff = differs(states[tick], now);
@@ -144,6 +145,8 @@ class $modify(DetPlayLayer, PlayLayer) {
             tick = 0;
         } else if (phase == ONE && tick > 0) {
             phase = TWO;
+            diedOne = (m_player1 && m_player1->m_isDead)
+                || (m_gameState.m_isDualMode && m_player2 && m_player2->m_isDead);
             wasReplaying = macro::replaying;
             macro::replaying = false;
             tick = 0;
@@ -151,7 +154,7 @@ class $modify(DetPlayLayer, PlayLayer) {
             say("Pass 2: replaying, don't touch");
         } else if (phase == TWO && tick > 0) {
             // pass 2 ended sooner than pass 1
-            finish(tick + 1 >= static_cast<int>(states.size()) ? std::string("MATCH")
+            finish(tick >= static_cast<int>(states.size()) ? std::string("MATCH")
                 : fmt::format("DIFFERENT: run 2 ended at tick {}", tick));
         }
         PlayLayer::resetLevel();
