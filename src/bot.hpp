@@ -20,6 +20,7 @@ namespace recorder {
     bool changes(GameObject* obj);
     bool at(GameObject* obj, int t, float& x, float& y, bool& off);
     int movingCount();
+    bool differsAfter(GameObject* obj, int t, float x, float y, bool off);
 }
 
 namespace bot {
