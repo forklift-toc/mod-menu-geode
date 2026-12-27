@@ -1954,7 +1954,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 || fake->m_isRobot || fake->m_isSpider || fake->m_isSwing);
             g_live.push_back(!cube || fake->m_isOnGround || g_ledge || g_onRing);
             // flew past a wanted portal? (taking a twin stacked beside it counts)
-            if (g_missTick < 0) {
+            // shared dual: a portal this player passes can be the other player's
+            if (g_missTick < 0 && !shared) {
                 auto rect = fake->getObjectRect();
                 float back = dir > 0.f ? rect.getMinX() : -rect.getMaxX();
                 for (; nextEdge < edges.size() && back > edges[nextEdge].first; nextEdge++) {
