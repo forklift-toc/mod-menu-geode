@@ -62,9 +62,13 @@ static bool g_saved = false;
 static std::vector<std::pair<int, float>> g_speedsBack;
 static bool g_redoSpeeds = false;
 // walked off an edge: the game still takes a ground jump while the fall is this slow
-// (seen for real at 0.57; a MISMATCH with sim st 1, real st 0 means it's too high)
+// (real jumps seen at 0.57 and 1.48; the exact limit is an estimate. A MISMATCH
+// with sim st 1, real st 0 while nothing is pressed means it's too high)
 static bool g_ledge = false;
-static constexpr double LEDGE_FALL = 0.65;
+static constexpr double LEDGE_FALL = 1.9;
+// shared dual: player 2's line, drawn beside player 1's
+static std::vector<cocos2d::CCPoint> g_path2;
+std::vector<cocos2d::CCPoint> const& predictPath2() { return g_path2; }
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
@@ -1576,6 +1580,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (!this->trajReady()) return 0;
         auto fake = m_fields->botFake.data();
         auto path = draw ? bot::trace() : nullptr;
+        if (!draw && src == m_player2 && bot::trace()) {
+            g_path2.clear();
+            path = &g_path2;
+        }
         bool held = g_heldAtStart >= 0 ? g_heldAtStart == 1
             : src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         float startX = src->getPositionX();
@@ -1691,6 +1699,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     g_fakeHold = true;
                     for (auto ring : inside) this->playerTouchedRing(fake, ring);
                     if (orb && g_used.size() == before) fake->m_isOnGround = ground; // none fired
+                    g_ledge = false;
                 }
                 else fake->releaseButton(PlayerButton::Jump);
                 pos++;
@@ -2188,6 +2197,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     }
     // dual on one button: each player is saved in its own half of the slots
     bool const pair = pl->m_gameState.m_isDualMode && pl->m_player2;
+    g_path2.clear();
     int from = g_resumeSlot;
     int const save = g_saveSlot;
     if (pair && from >= 0 && !layer->pairReady(from)) from = -1;
