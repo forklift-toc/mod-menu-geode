@@ -905,7 +905,7 @@ namespace {
         // don't replay the whole route for every orb press: start from the deepest
         // saved state on this branch that shares its clicks and comes before the press
         int from = -1;
-        if (!c.replayOnly && (!pl->m_gameState.m_isDualMode || bot::split(pl))) {
+        if (!c.replayOnly) {
             for (size_t d = c.todo.size(); d-- > 0;) {
                 auto const& n = c.todo[d];
                 if (n.tick > press - k || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
@@ -1124,12 +1124,10 @@ namespace {
         points.clear();
         simulating = true;
         int const depth = static_cast<int>(c.todo.size());
-        // both players on one button: always replay. 2-player searches one at a time
-        bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
         // wave resumes too: found() replays the whole route before playing it, and
         // sets replayOnly if a saved state turns out to be wrong
-        bool const noSaves = dual || c.replayOnly;
+        bool const noSaves = c.replayOnly;
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
