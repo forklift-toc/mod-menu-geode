@@ -566,7 +566,8 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         if (real && (m_yVelocity != oldY || m_isUpsideDown != oldFlip)) {
             g_ghost.erase(object);
             g_ghostAt.erase(object);
-            g_fresh.erase(object);
+            // keep g_fresh: firing on a new click doesn't disprove "needs a fresh
+            // click", and dropping it here made the same lesson repeat forever
         }
     }
 
@@ -1826,7 +1827,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     size_t const before = g_used.size();
                     fake->pushButton(PlayerButton::Jump);
                     g_fakeHold = true;
+                    // these touches were already tested where the orb is on this tick.
+                    // Without the flag a moving orb ignores the click until after the step
+                    g_movedRing = true;
                     for (auto ring : inside) this->playerTouchedRing(fake, ring);
+                    g_movedRing = false;
                     if (orb && g_used.size() == before && g_ringClickTick != i) fake->m_isOnGround = ground; // none fired
                     g_ledge = false;
                 }
