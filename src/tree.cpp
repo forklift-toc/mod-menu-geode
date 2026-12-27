@@ -444,9 +444,9 @@ namespace {
         int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
         if (soften(chunks.back().lane[cur], got, end + 1, stopped)) {
-            // stop 60 steps short of the predicted hit. No room for that: don't
-            // play this branch, or the next checkpoint is already lost
-            if (got < 72 * bot::tickScale()) return;
+            // stop 60 steps short of the predicted hit. Don't walk less than 48
+            // steps: a dead end throws such a short chunk away again
+            if (got < 108 * bot::tickScale()) return;
             upTo = std::min(upTo, got - 60 * bot::tickScale());
         }
         got = std::min(got, end);
@@ -675,6 +675,8 @@ namespace {
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
         // the kept branches ran out: now restart this chunk fully
         if (c.rolled) {
+            // the restart drops the best route: play its start first
+            if (playFarthest(pl, c, CHUNK / 2)) return;
             c.rolled = false;
             c.dec = c.sims = c.best = c.stale = c.jumps = c.dry = c.coarse = c.refinedAt = 0;
             c.replayOnly = false;
