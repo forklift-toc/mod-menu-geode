@@ -1797,8 +1797,16 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             bool const wasSlope = fake->m_isOnSlope || fake->m_wasOnSlope;
             size_t const usedBefore = g_used.size();
             g_simTick = i;
-            auto const inside = std::move(g_touching);
+            auto inside = std::move(g_touching);
             g_touching.clear();
+            // the game dashes on the click itself if we're already on a dash orb. The
+            // touch list can miss that first contact, so test the boxes directly
+            for (auto o : m_fields->catchers) {
+                if ((o->m_objectID != 1704 && o->m_objectID != 1751) || bot::isMover(o)) continue;
+                if (!touches(fake->getObjectRect(), o)) continue;
+                auto const ring = static_cast<RingObject*>(o);
+                if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
+            }
             while (pos < flips.size() && flips[pos] <= i) {
                 held = !held;
                 pressed = held;
