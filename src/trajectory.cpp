@@ -90,7 +90,7 @@ static void walkFake(PlayerObject* p, int dir) {
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; bool off = false; };
 static std::vector<KillZone> g_zones;
-struct KillBox { cocos2d::CCRect box; float x; };
+struct KillBox { cocos2d::CCRect box; float x; GameObject* obj; };
 static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
@@ -188,7 +188,7 @@ static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it la
 cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
 void predictForgetZones() { g_zones.clear(); g_boxes.clear(); }
-void predictKillBox(cocos2d::CCRect const& box, float x) { g_boxes.push_back({box, x}); }
+void predictKillBox(GameObject* obj, float x) { g_boxes.push_back({obj->getObjectRect(), x, obj}); }
 // one place only: a death with no killer says nothing about the rest of the level
 void predictKillSpot(float x, float y, bool floor) { g_zones.push_back({y, x - 10.f, x + 10.f, floor}); }
 // could the hidden player still fire an orb with the press it is holding?
@@ -1795,6 +1795,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_grounds.push_back(fake->m_isOnGround ? static_cast<GameObject*>(fake->m_lastGroundObject) : nullptr);
             g_minis.push_back(fake->m_vehicleSize < 1.f);
             float const speedWas = fake->m_playerSpeed;
+            // the game steps player 1 first, so a portal it takes has already
+            // turned player 2 before player 2 moves on this same tick
+            if (shared && src == m_player2) {
+                int const mode = fake->m_isShip ? 1 : fake->m_isBall ? 2 : fake->m_isBird ? 3
+                    : fake->m_isDart ? 4 : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
+                for (auto const& e : g_gravs)
+                    if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
+            }
             // same order as the game's own physics step
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
@@ -1899,8 +1907,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 }
                 if (portal && first) g_gravs.push_back({i, fake->m_isUpsideDown, mode});
                 else if (portal) g_gravsBack.push_back({i, fake->m_isUpsideDown, mode});
-                for (auto const& e : first ? g_gravsBack : g_gravs)
-                    if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
+                // player 2's portals turn player 1 after it has already moved
+                if (first)
+                    for (auto const& e : g_gravsBack)
+                        if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
             }
             // already dual: player 2 is predicted after player 1, on its speeds
             if (shared && src == m_player1) {
@@ -2078,6 +2088,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 }
             }
             for (auto const& k : g_boxes) {
+                // switched off since (toggle orb or trigger): it can't kill now
+                if (k.obj && k.obj->m_isGroupDisabled) continue;
                 if (std::abs(fake->getPositionX() - k.x) <= 8.f && fake->getObjectRect().intersectsRect(k.box)) {
                     g_fakeDead = true;
                     g_killer = 99999;
