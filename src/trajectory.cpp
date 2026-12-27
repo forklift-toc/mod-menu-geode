@@ -210,6 +210,7 @@ static bool g_fakeStop = false;  // prediction ends at things we must not activa
 static bool g_simulating = false;
 static bool g_fakeHold = false;          // is this path holding jump?
 static std::set<GameObject*> g_used;     // pads/orbs already used by this path
+static std::map<GameObject*, int> g_usedAt; // tick each orb last fired on
 static float g_tpX = -1e9f, g_tpY = 0.f; // where this path last teleported
 static char const* g_stopWhy = "";
 static PlayerObject* g_src = nullptr; // real player the hidden one is copying
@@ -771,7 +772,11 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             // orbs touched on the same tick share one click
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
-            if (g_used.count(object)) return;
+            // a multi-activate orb fires again on a new click, never twice in one tick
+            if (g_used.count(object)) {
+                auto const at = g_usedAt.find(object);
+                if (!object->m_isMultiActivate || (at != g_usedAt.end() && at->second == g_simTick)) return;
+            }
             // one click fires one blue orb: two overlapping ones would flip gravity back
             if (shared && object->m_objectID == 84)
                 for (auto const& f : g_fired)
@@ -792,7 +797,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (id == 1594 || id == 3027) { // dash orbs are no longer refused
                 g_stopWhy = id == 1594 ? "toggle orb" : "teleport orb"; g_fakeStop = true; return;
             }
-            if (!g_used.insert(object).second) return;
+            g_used.insert(object);
+            g_usedAt[object] = g_simTick;
             bool dash = id == 1704 || id == 1751; // a speed copy can't dash
             bool const wasUp = player->m_isUpsideDown;
             if (nativeBoost(this, player, object, true) || (!dash && applyBoost(player, object))) {
@@ -1303,6 +1309,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_killObj = nullptr;
         g_fakeHold = hold;
         g_used.clear();
+        g_usedAt.clear();
         g_late.clear();
         g_tpX = -1e9f;
         g_ringClickTick = -1;
@@ -1804,7 +1811,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     bool const ground = fake->m_isOnGround;
                     bool orb = false;
                     for (auto ring : inside)
-                        if (ring && !g_used.count(ring) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
+                        if (ring && (!g_used.count(ring) || ring->m_isMultiActivate) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
                             && !ghostOrb(ring, fake->getPositionX())
                             && (ring->m_isMultiActivate || !g_src || !ring->hasBeenActivatedByPlayer(g_src))) orb = true;
                     if (orb) fake->m_isOnGround = false;
@@ -1812,7 +1819,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     fake->pushButton(PlayerButton::Jump);
                     g_fakeHold = true;
                     for (auto ring : inside) this->playerTouchedRing(fake, ring);
-                    if (orb && g_used.size() == before) fake->m_isOnGround = ground; // none fired
+                    if (orb && g_used.size() == before && g_ringClickTick != i) fake->m_isOnGround = ground; // none fired
                     g_ledge = false;
                 }
                 else fake->releaseButton(PlayerButton::Jump);
