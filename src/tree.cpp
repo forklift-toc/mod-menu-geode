@@ -1555,8 +1555,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             predictKillBox(obj->getObjectRect(), player->getPositionX());
             note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
         }
-        // a wave that died with no killer: don't let the sim slide through there again
-        if (!obj && player->m_isDart) {
+        // a sliding wave crushed with no killer: don't let the sim slide through there again
+        if (!obj && player->m_isDart && player->m_isOnGround) {
             float const px = player->getPositionX(), py = player->getPositionY();
             bool const rising = player->m_yVelocity > 0.0;
             predictKillSpot(px, py, !rising);
