@@ -697,7 +697,7 @@ namespace {
             } else if (repeats(c.fails, c.known, len) < 0) {
                 note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
                 // stop 0.2 s early: its last ticks can already be a lost position
-                playReal(pl, c, c.known, std::max(24 * k, len - 48 * k), 0);
+                playReal(pl, c, c.known, std::min(len, std::max(24 * k, len - 48 * k)), 0);
                 return;
             }
         }
