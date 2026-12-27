@@ -88,7 +88,7 @@ static void walkFake(PlayerObject* p, int dir) {
 }
 // hazards that follow the player aren't where the sim looks: remember the height
 // at which they killed the real one, around the place it happened
-struct KillZone { float y, from, to; bool floor; };
+struct KillZone { float y, from, to; bool floor; bool off = false; };
 static std::vector<KillZone> g_zones;
 struct KillBox { cocos2d::CCRect box; float x; };
 static std::vector<KillBox> g_boxes; // where moving objects really killed
@@ -187,6 +187,7 @@ bool predictSaved() { return g_saved; }
 static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it last died
 cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
+void predictForgetZones() { g_zones.clear(); g_boxes.clear(); }
 void predictKillBox(cocos2d::CCRect const& box, float x) { g_boxes.push_back({box, x}); }
 // one place only: a death with no killer says nothing about the rest of the level
 void predictKillSpot(float x, float y, bool floor) { g_zones.push_back({y, x - 10.f, x + 10.f, floor}); }
@@ -577,7 +578,7 @@ static void keepInCorridor(PlayerObject* p) {
     if (g_corrHeight <= 0.f) return;
     bool const mini = p->m_vehicleSize < 1.f;
     // the real wave rests 10 from the floor, not 15 like the other modes
-    float half = mini ? 9.f : p->m_isDart ? 10.f : 15.f;
+    float half = p->m_isDart ? (mini ? 6.f : 10.f) : (mini ? 9.f : 15.f);
     float y = p->getPositionY();
     float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
     // far outside in one tick means the limits are wrong: drop them
@@ -1278,6 +1279,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_pressTick = -1000;
         g_stopWhy = "";
         g_corrHeight = 0.f;
+        // the player is alive here, so a zone that already covers this spot is wrong
+        for (auto& z : g_zones) {
+            float const x = src->getPositionX(), y = src->getPositionY();
+            z.off = x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f);
+        }
         // already in a dual: hold the hidden players inside the game's real floor and ceiling
         if (m_gameState.m_isDualMode) {
             float const lo = this->getMinPortalY(), hi = this->getMaxPortalY();
@@ -2062,7 +2068,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             for (auto const& z : g_zones) {
                 float const x = fake->getPositionX(), y = fake->getPositionY();
-                if (x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f)) {
+                if (!z.off && x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f)) {
                     g_fakeDead = true;
                     g_killer = 99999; // log only: a learned kill height
                 }
