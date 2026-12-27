@@ -284,6 +284,8 @@ namespace {
     int p2Life = 0;
 
     void note(std::string const& line) {
+        // kept for Copy Learned, even with logging off
+        if (line.rfind("LEARNED", 0) == 0 && g_treeLessons.size() < 8000) g_treeLessons += line + "\n";
         if (!logging()) return;
         treeLog += line + "\n";
         while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
