@@ -9,7 +9,7 @@
 // Eclipse Menu's TPS bypass). If the code isn't found, the game stays at 240.
 
 class $modify(TpsLayer, GJBaseGameLayer) {
-    struct Fields { double left = 0.0; double extra = 0.0; };
+    struct Fields { double left = 0.0; double extra = 0.0; double exact = -1.0; };
 
     int wantedTps() {
         auto pl = PlayLayer::get();
@@ -22,6 +22,9 @@ class $modify(TpsLayer, GJBaseGameLayer) {
             --m_resumeTimer;
             dt = 0.f;
         }
+        // update() already chose the step count: a second rounding here could be
+        // one step off, which changed the length of every step in that frame
+        if (m_fields->exact >= 0.0 && dt > 0.f) return m_fields->exact;
         double const step = std::min(1.f, m_gameState.m_timeWarp) / static_cast<double>(this->wantedTps());
         double const total = dt + m_fields->extra;
         double const used = std::round(total / step) * step;
@@ -43,7 +46,9 @@ class $modify(TpsLayer, GJBaseGameLayer) {
         left -= count * step;
         if (count < 1) return; // below the frame rate, some frames have no physics step
         tpsctl::ticks = static_cast<float>(count);
+        m_fields->exact = static_cast<float>(count * step);
         GJBaseGameLayer::update(static_cast<float>(count * step));
+        m_fields->exact = -1.0;
     }
 };
 
