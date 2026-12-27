@@ -21,16 +21,79 @@ namespace retro {
         to->addChild(r, z);
     }
 
-    // a box with a 3D edge: raised like a button, or sunken like a field
+    using Stops = std::vector<std::pair<float, ccColor3B>>; // position from the top, colour
+
+    static CCDrawNode* canvas() {
+        auto d = CCDrawNode::create();
+        d->setBlendFunc({GL_ONE, GL_ONE_MINUS_SRC_ALPHA});
+        return d;
+    }
+
+    static ccColor3B mix(Stops const& s, float t) {
+        for (size_t i = 1; i < s.size(); i++) {
+            if (t > s[i].first) continue;
+            float const k = std::clamp((t - s[i - 1].first) / (s[i].first - s[i - 1].first), 0.f, 1.f);
+            auto const& a = s[i - 1].second;
+            auto const& b = s[i].second;
+            return {static_cast<GLubyte>(a.r + (b.r - a.r) * k),
+                    static_cast<GLubyte>(a.g + (b.g - a.g) * k),
+                    static_cast<GLubyte>(a.b + (b.b - a.b) * k)};
+        }
+        return s.back().second;
+    }
+
+    // rounded rectangle with a vertical gradient, drawn as thin strips
+    static void round(CCDrawNode* d, float x, float y, float w, float h, float rTop, float rBottom,
+                      Stops const& stops, float alpha = 1.f) {
+        int const n = std::max(1, static_cast<int>(std::ceil(h * 2.f)));
+        float const step = h / n;
+        auto inset = [&](float at) {
+            float r = 0.f, edge = 0.f;
+            if (at < rBottom) { r = rBottom; edge = at; }
+            else if (at > h - rTop) { r = rTop; edge = h - at; }
+            if (r <= 0.f) return 0.f;
+            float const k = r - std::max(0.f, edge);
+            return r - std::sqrt(std::max(0.f, r * r - k * k));
+        };
+        for (int i = 0; i < n; i++) {
+            float const lo = i * step, hi = lo + step;
+            float const a = inset(lo), b = inset(hi);
+            CCPoint v[4] = {{x + a, y + lo}, {x + w - a, y + lo}, {x + w - b, y + hi}, {x + b, y + hi}};
+            auto const c = mix(stops, 1.f - (lo + step / 2) / h);
+            ccColor4F const f = {c.r / 255.f * alpha, c.g / 255.f * alpha, c.b / 255.f * alpha, alpha};
+            d->drawPolygon(v, 4, f, 0.f, f);
+        }
+    }
+
+    static Stops solid(ccColor3B c) { return {{0.f, c}, {1.f, c}}; }
+    static Stops const ORANGE_GEL = {{0.f, {246, 162, 124}}, {0.5f, {217, 103, 63}}, {1.f, {238, 138, 92}}};
+    static Stops const CREAM_GEL = {{0.f, {255, 253, 248}}, {1.f, {229, 223, 208}}};
+    static Stops const CHROME = {{0.f, {253, 253, 252}}, {0.45f, {214, 211, 204}},
+                                 {0.55f, {238, 236, 231}}, {1.f, {185, 181, 171}}};
+    static ccColor3B const EDGE = {183, 173, 155};
+    static ccColor3B const SHADOW = {60, 40, 20};
+
+    // glossy pill when raised, flat pressed field when sunken
     static CCNode* box(float w, float h, ccColor3B face, bool sunken = false) {
         auto n = CCNode::create();
         n->setContentSize({w, h});
         n->setAnchorPoint({0.5f, 0.5f});
-        auto top = sunken ? SHADE : LIGHT;
-        auto bottom = sunken ? LIGHT : SHADE;
-        fill(n, 0.f, 0.f, w, h, bottom);
-        fill(n, 0.f, 1.5f, w - 1.5f, h - 1.5f, top);
-        fill(n, 1.5f, 1.5f, w - 3.f, h - 3.f, face);
+        auto d = canvas();
+        bool const on = face.r == PEACH.r && face.g == PEACH.g && face.b == PEACH.b;
+        float const r = std::min(sunken ? 5.f : 11.f, h / 2);
+        if (sunken) {
+            round(d, 0.f, 0.f, w, h, r, r, solid(EDGE));
+            round(d, 1.f, 1.f, w - 2.f, h - 2.f, r - 1.f, r - 1.f, solid(face));
+            round(d, 3.f, h - 3.f, w - 6.f, 2.f, 1.f, 1.f, solid(SHADOW), 0.12f);
+        } else {
+            round(d, 0.f, -2.f, w, h, r, r, solid(SHADOW), 0.28f);
+            round(d, 0.f, 0.f, w, h, r, r, solid(on ? ccColor3B{184, 90, 56} : EDGE));
+            round(d, 1.f, 1.f, w - 2.f, h - 2.f, r - 1.f, r - 1.f, on ? ORANGE_GEL : CREAM_GEL);
+            float const gr = std::min(5.f, h * 0.2f);
+            round(d, 4.f, h * 0.55f - 1.f, w - 8.f, h * 0.45f, gr, gr,
+                  solid({255, 255, 255}), on ? 0.22f : 0.6f);
+        }
+        n->addChild(d);
         return n;
     }
 
@@ -42,8 +105,11 @@ namespace retro {
     }
 
     static void darkField(TextInput* in) {
-        in->getBGSprite()->setColor({62, 54, 48});
+        in->getBGSprite()->setColor({255, 253, 248});
         in->getBGSprite()->setOpacity(255);
+        in->getInputNode()->setLabelNormalColor(INK);
+        in->getInputNode()->setLabelPlaceholderColor(MUTED);
+        in->setString(in->getString());
     }
 
     // Text ending in ": ON" / ": OFF" shows as a checkbox, anything else as a button.
@@ -77,9 +143,9 @@ namespace retro {
             float w, h;
             if (toggle && !m_asButton) {
                 w = lw + 23.f;
-                h = 18.f;
+                h = 24.f;
                 label->setPosition({lw / 2, h / 2});
-                auto b = box(16.f, 16.f, on ? PEACH : LIGHT, true);
+                auto b = box(16.f, 16.f, LIGHT, true);
                 b->setPosition({w - 8.f, h / 2});
                 this->addChild(b);
                 if (on) {
@@ -96,6 +162,7 @@ namespace retro {
                 bg->setPosition({w / 2, h / 2});
                 this->addChild(bg);
                 label->setPosition({w / 2, h / 2});
+                if (on) label->setColor(LIGHT);
             }
             this->addChild(label, 2);
             this->setContentSize({w, h});
@@ -116,13 +183,13 @@ namespace retro {
         static TabLabel* create(char const* name, float w) {
             auto ret = new TabLabel();
             if (ret->init()) {
-                ret->setContentSize({w, 26.f});
+                ret->setContentSize({w, 24.f});
                 ret->setAnchorPoint({0.5f, 0.5f});
-                ret->m_bar = box(w, 26.f, PEACH);
-                ret->m_bar->setPosition({w / 2, 13.f});
+                ret->m_bar = box(w, 24.f, PEACH);
+                ret->m_bar->setPosition({w / 2, 12.f});
                 ret->addChild(ret->m_bar);
-                ret->m_label = text(name, 0.75f, MUTED);
-                ret->m_label->setPosition({w / 2, 13.f});
+                ret->m_label = text(name, 0.72f, INK);
+                ret->m_label->setPosition({w / 2, 12.f});
                 ret->addChild(ret->m_label, 2);
                 ret->autorelease();
                 return ret;
@@ -133,7 +200,7 @@ namespace retro {
 
         void select(bool on) {
             m_bar->setVisible(on);
-            m_label->setColor(on ? INK : MUTED);
+            m_label->setColor(on ? LIGHT : INK);
         }
     };
 }
@@ -150,7 +217,7 @@ public:
 
 protected:
     static constexpr float W = 500.f;
-    static constexpr float H = 290.f;
+    static constexpr float H = 266.f;
     static constexpr float TAB_W = 112.f;
     static constexpr float CX = TAB_W / 2 + 3.f; // middle of the content panel
 
@@ -214,7 +281,13 @@ protected:
     // a closed window can outlive the tap (the popup holds a Ref), so forget it now
     void onClose(CCObject* sender) override {
         if (s_instance == this) s_instance = nullptr;
-        Popup::onClose(sender);
+        if (m_closing) return;
+        m_closing = true;
+        m_dragging = false;
+        m_buttonMenu->setEnabled(false);
+        // if dragged, shrink towards the corner where the window is now
+        m_rest = m_mainLayer->getPosition();
+        this->zoomTo(SMALL, 0.1f, CCCallFunc::create(this, callfunc_selector(ModMenuWindow::finishClose)));
     }
 
     void update(float) override {
@@ -231,35 +304,32 @@ protected:
         m_closeBtn->setVisible(false);
         m_closeBtn->setEnabled(false);
 
-        auto frame = retro::box(W, H, retro::FACE);
+        auto frame = CCNode::create();
+        frame->setContentSize({W, H});
+        frame->setAnchorPoint({0.5f, 0.5f});
         m_mainLayer->addChildAtPosition(frame, Anchor::Center, {0.f, 0.f});
         frame->setZOrder(-10);
 
-        // title bar with scan lines on the right
-        float const barW = W - 10.f, barY = H - 34.f;
-        retro::fill(frame, 5.f, barY, barW, 29.f, retro::ORANGE, 1);
-        for (float y = barY + 3.f; y < barY + 27.f; y += 3.f)
-            retro::fill(frame, W * 0.4f, y, W * 0.6f - 6.f, 1.f, retro::STRIPE, 2);
+        auto d = retro::canvas();
+        // soft shadow under the whole window
+        for (int i = 1; i <= 4; i++)
+            retro::round(d, -i * 1.f, -3.f - i * 1.5f, W + i * 2.f, H, 12.f + i, 12.f + i,
+                         retro::solid(retro::SHADOW), 0.09f);
+        // chrome rim
+        retro::round(d, 0.f, 0.f, W, H, 12.f, 12.f, retro::solid({143, 138, 128}));
+        retro::round(d, 1.f, 1.f, W - 2.f, H - 2.f, 11.f, 11.f, retro::CHROME);
+        // glassy title bar
+        retro::round(d, 1.f, H - 32.f, W - 2.f, 31.f, 11.f, 0.f, retro::ORANGE_GEL);
+        retro::round(d, 3.f, H - 15.f, W - 6.f, 12.f, 9.f, 0.f, retro::solid({255, 255, 255}), 0.22f);
+        frame->addChild(d);
 
-        // your own logo file if it is in the mod, else a little window icon
-        if (auto logo = CCSprite::create("claude-spark.png"_spr)) {
-            // cream tile, so the orange logo shows on the orange bar
-            retro::fill(frame, 10.f, barY + 2.5f, 24.f, 24.f, retro::LIGHT, 3);
-            logo->setScale(20.f / logo->getContentSize().height);
-            logo->setPosition({22.f, barY + 14.5f});
-            frame->addChild(logo, 4);
-        } else {
-            retro::fill(frame, 13.f, barY + 7.f, 17.f, 15.f, retro::LIGHT, 3);
-            retro::fill(frame, 15.f, barY + 9.f, 13.f, 8.f, retro::ORANGE, 4);
-        }
-
-        auto title = retro::text("MOD MENU V11", 0.9f, retro::LIGHT);
+        auto title = retro::text("Mod Menu V11", 0.9f, retro::LIGHT);
         title->setAnchorPoint({0.f, 0.5f});
-        title->setPosition({38.f, barY + 14.5f});
+        title->setPosition({14.f, H - 16.f});
         frame->addChild(title, 5);
 
         auto close = this->makeBtn("X", menu_selector(ModMenuWindow::onClose), 1.f);
-        m_buttonMenu->addChildAtPosition(close, Anchor::Center, {W / 2 - 20.f, H / 2 - 19.5f});
+        m_buttonMenu->addChildAtPosition(close, Anchor::Center, {W / 2 - 19.f, H / 2 - 16.f});
     }
 
     // ---------- layout helpers ----------
@@ -281,7 +351,7 @@ protected:
         auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ModMenuWindow::onTab));
         btn->setTag(i);
         m_buttonMenu->addChildAtPosition(
-            btn, Anchor::Center, {-W / 2 + 8.f + TAB_W / 2, 74.f - i * 29.f}
+            btn, Anchor::Center, {-W / 2 + 8.f + TAB_W / 2, 70.f - i * 27.f}
         );
         m_tabs.push_back({name, {}, spr});
         return i;
@@ -310,6 +380,9 @@ protected:
     }
 
     // label, "-", typeable value, "+" on one row
+    // rows are pulled towards the panel centre for a slightly compact look
+    static constexpr float rowY(float y) { return -14.f + (y + 14.f) * 0.88f; }
+
     TextInput* numberRow(int tab, float y, CCLabelBMFont* label, int value,
                          SEL_MenuHandler cb, int step, std::function<void(int)> onType) {
         float cx = CX;
@@ -330,10 +403,10 @@ protected:
         label->setScale(0.65f);
         label->setColor(retro::INK);
         retro::darkField(in);
-        m_mainLayer->addChildAtPosition(label, Anchor::Center, {cx - 90.f, y});
-        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 10.f, y});
-        m_mainLayer->addChildAtPosition(in, Anchor::Center, {cx + 40.f, y});
-        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 90.f, y});
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, {cx - 90.f, rowY(y)});
+        m_buttonMenu->addChildAtPosition(minus, Anchor::Center, {cx - 10.f, rowY(y)});
+        m_mainLayer->addChildAtPosition(in, Anchor::Center, {cx + 40.f, rowY(y)});
+        m_buttonMenu->addChildAtPosition(plus, Anchor::Center, {cx + 90.f, rowY(y)});
         for (CCNode* n : {static_cast<CCNode*>(label), static_cast<CCNode*>(minus),
                           static_cast<CCNode*>(in), static_cast<CCNode*>(plus)})
             m_tabs[tab].nodes.push_back(n);
@@ -370,9 +443,9 @@ protected:
         auto view = this->makeBtn("View", menu_selector(ModMenuWindow::onView), 0.5f);
         auto used = this->makeBtn("Selected", menu_selector(ModMenuWindow::onUseSelected), 0.5f);
         auto xs = rowX({90.f, view->getScaledContentSize().width, used->getScaledContentSize().width}, 8.f, cx);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {xs[0], 62.f});
-        m_buttonMenu->addChildAtPosition(view, Anchor::Center, {xs[1], 62.f});
-        m_buttonMenu->addChildAtPosition(used, Anchor::Center, {xs[2], 62.f});
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {xs[0], rowY(62.f)});
+        m_buttonMenu->addChildAtPosition(view, Anchor::Center, {xs[1], rowY(62.f)});
+        m_buttonMenu->addChildAtPosition(used, Anchor::Center, {xs[2], rowY(62.f)});
         reg(m_input); reg(view); reg(used);
 
         m_info = CCLabelBMFont::create(
@@ -383,7 +456,7 @@ protected:
         m_info->setScale(0.75f);
         m_info->setColor(retro::INK);
         retro::darkField(m_input);
-        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, 0.f});
+        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {cx, rowY(0.f)});
         reg(m_info);
 
         // bottom row: Select Objects / Select Triggers / Go To
@@ -395,9 +468,9 @@ protected:
             bt->getScaledContentSize().width,
             bg->getScaledContentSize().width
         }, 10.f, cx);
-        m_buttonMenu->addChildAtPosition(bo, Anchor::Center, {bx[0], -75.f});
-        m_buttonMenu->addChildAtPosition(bt, Anchor::Center, {bx[1], -75.f});
-        m_buttonMenu->addChildAtPosition(bg, Anchor::Center, {bx[2], -75.f});
+        m_buttonMenu->addChildAtPosition(bo, Anchor::Center, {bx[0], rowY(-75.f)});
+        m_buttonMenu->addChildAtPosition(bt, Anchor::Center, {bx[1], rowY(-75.f)});
+        m_buttonMenu->addChildAtPosition(bg, Anchor::Center, {bx[2], rowY(-75.f)});
         reg(bo); reg(bt); reg(bg);
     }
 
@@ -454,13 +527,13 @@ protected:
         auto prev = this->makeBtn("<", menu_selector(ModMenuWindow::onPrevPage), 0.5f);
         auto next = this->makeBtn(">", menu_selector(ModMenuWindow::onNextPage), 0.5f);
         m_pageLabel = retro::text("");
-        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, -92.f});
-        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, -92.f});
-        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, -92.f});
+        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {cx - 95.f, rowY(-92.f)});
+        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {cx + 95.f, rowY(-92.f)});
+        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {cx, rowY(-92.f)});
         reg(prev); reg(next); reg(m_pageLabel);
 
         auto free = this->makeBtn("Next Free Group", menu_selector(ModMenuWindow::onNextFree), 0.45f);
-        m_buttonMenu->addChildAtPosition(free, Anchor::Center, {cx, -73.f});
+        m_buttonMenu->addChildAtPosition(free, Anchor::Center, {cx, rowY(-73.f)});
         reg(free);
     }
 
@@ -550,7 +623,7 @@ protected:
 
             auto btn = CCMenuItemSpriteExtra::create(node, this, menu_selector(ModMenuWindow::onRow));
             btn->setTag(gid);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 62.f - i * 28.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, rowY(62.f - i * 28.f)});
             m_rows.push_back(btn);
         }
     }
@@ -589,7 +662,7 @@ protected:
         auto tog = this->makeBtn(g_trajOn ? "Trajectory: ON" : "Trajectory: OFF",
             menu_selector(ModMenuWindow::onTrajToggle), 0.6f);
         m_trajSpr = static_cast<retro::Button*>(tog->getNormalImage());
-        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, 66.f});
+        m_buttonMenu->addChildAtPosition(tog, Anchor::Center, {cx, rowY(50.f)});
         reg(tog);
 
 
@@ -598,11 +671,11 @@ protected:
         );
         note->setScale(0.65f);
         note->setColor(retro::INK);
-        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, 6.f});
+        m_mainLayer->addChildAtPosition(note, Anchor::Center, {cx, rowY(-14.f)});
         reg(note);
 
         m_trajLenLbl = CCLabelBMFont::create(lenText().c_str(), "chatFont.fnt");
-        m_trajIn = this->numberRow(t, -38.f, m_trajLenLbl, g_trajLen,
+        m_trajIn = this->numberRow(t, -74.f, m_trajLenLbl, g_trajLen,
             menu_selector(ModMenuWindow::onTrajLen), 30, [this](int v) {
                 g_trajLen = std::clamp(v, 30, 1200);
                 Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
@@ -627,18 +700,18 @@ protected:
         for (int i = 0; i < HB_COUNT; i++) {
             auto btn = this->makeBtn(hbText(i).c_str(), menu_selector(ModMenuWindow::onHbToggle), 0.5f);
             btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {cx, 82.f - i * 20.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {i % 2 ? cx + 88.f : cx - 88.f, rowY(74.f - (i / 2) * 32.f)});
             reg(btn);
         }
         m_hbLenLbl = CCLabelBMFont::create(hbLenText().c_str(), "chatFont.fnt");
-        m_hbLenIn = this->numberRow(t, -68.f, m_hbLenLbl, hbTrailLen(),
+        m_hbLenIn = this->numberRow(t, -62.f, m_hbLenLbl, hbTrailLen(),
             menu_selector(ModMenuWindow::onHbLen), 30, [](int v) {
                 Mod::get()->setSavedValue<int>("hb-len", std::clamp(v, 30, 480));
             });
 
         // how many boxes may overlap (used by Optimize)
         m_hbOvLbl = CCLabelBMFont::create("Overlap (0-20)", "chatFont.fnt");
-        m_hbOvIn = this->numberRow(t, -92.f, m_hbOvLbl, hbOverlap(),
+        m_hbOvIn = this->numberRow(t, -96.f, m_hbOvLbl, hbOverlap(),
             menu_selector(ModMenuWindow::onHbOverlap), 1, [](int v) {
                 Mod::get()->setSavedValue<int>("hb-overlap", std::clamp(v, 0, 20));
             });
@@ -705,7 +778,7 @@ protected:
         int t = this->addTab("Macro");
         float cx = CX;
         macro::migrate();
-        m_tpsIn = this->numberRow(t, 88.f, retro::text(fmt::format("Real TPS\n{}", macro::tps).c_str()), tpsctl::get(),
+        m_tpsIn = this->numberRow(t, 91.f, retro::text(fmt::format("Real TPS\n{}", macro::tps).c_str()), tpsctl::get(),
             menu_selector(ModMenuWindow::onTps), 60, [this](int v) {
                 tpsctl::set(v);
                 this->checkTps();
@@ -722,22 +795,22 @@ protected:
             m_confirmDelete = false; // a different name needs its own confirmation
             if (!s.empty()) macro::name = s;
         });
-        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, 62.f});
+        m_mainLayer->addChildAtPosition(m_macroName, Anchor::Center, {cx, rowY(61.f)});
         m_tabs[t].nodes.push_back(m_macroName);
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.6f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, rowY(y)});
             m_tabs[t].nodes.push_back(btn);
         };
-        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 62.f);
-        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 62.f);
-        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 60.f, 36.f);
-        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx + 60.f, 36.f);
-        add("New", menu_selector(ModMenuWindow::onMacroNew), cx - 55.f, 10.f);
-        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 55.f, 10.f);
+        add("<", menu_selector(ModMenuWindow::onMacroPrev), cx - 110.f, 61.f);
+        add(">", menu_selector(ModMenuWindow::onMacroNext), cx + 110.f, 61.f);
+        add(recordText(), menu_selector(ModMenuWindow::onMacroRecord), cx - 128.f, 31.f);
+        add(playText(), menu_selector(ModMenuWindow::onMacroPlay), cx - 30.f, 31.f);
+        add("New", menu_selector(ModMenuWindow::onMacroNew), cx + 50.f, 31.f);
+        add("Delete", menu_selector(ModMenuWindow::onMacroDelete), cx + 115.f, 31.f);
 
         auto speedLbl = retro::text("Speedhack");
-        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, -16.f});
+        m_mainLayer->addChildAtPosition(speedLbl, Anchor::Center, {cx - 55.f, rowY(1.f)});
         m_tabs[t].nodes.push_back(speedLbl);
         auto speedIn = TextInput::create(80.f, "1.0");
         speedIn->setScale(0.65f);
@@ -751,11 +824,11 @@ protected:
             g_speed = v;
             Mod::get()->setSavedValue<double>("speedhack", g_speed);
         });
-        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, -16.f});
+        m_mainLayer->addChildAtPosition(speedIn, Anchor::Center, {cx + 35.f, rowY(1.f)});
         m_tabs[t].nodes.push_back(speedIn);
         auto pair = [&](char const* text, SEL_MenuHandler cb, float x) {
             auto btn = this->makeBtn(text, cb, 0.5f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, -42.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, rowY(-29.f)});
             m_tabs[t].nodes.push_back(btn);
         };
         pair(stepperText(), menu_selector(ModMenuWindow::onStepper), cx - 75.f);
@@ -763,12 +836,12 @@ protected:
         for (int i = 0; i < 2; i++) {
             auto btn = this->makeBtn(noclipText(i).c_str(), menu_selector(ModMenuWindow::onNoclip), 0.5f);
             btn->setTag(i);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {i ? cx + 75.f : cx - 75.f, -68.f});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {i ? cx + 75.f : cx - 75.f, rowY(-59.f)});
             m_tabs[t].nodes.push_back(btn);
         }
 
         auto stepsLbl = retro::text("Steps per click");
-        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, -94.f});
+        m_mainLayer->addChildAtPosition(stepsLbl, Anchor::Center, {cx - 55.f, rowY(-89.f)});
         m_tabs[t].nodes.push_back(stepsLbl);
         auto stepsIn = TextInput::create(80.f, "1");
         stepsIn->setScale(0.65f);
@@ -782,11 +855,11 @@ protected:
             g_stepCount = v;
             Mod::get()->setSavedValue<int>("step-count", v);
         });
-        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, -94.f});
+        m_mainLayer->addChildAtPosition(stepsIn, Anchor::Center, {cx + 55.f, rowY(-89.f)});
         m_tabs[t].nodes.push_back(stepsIn);
 
         auto holdLbl = retro::text("Hold speed /s");
-        m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, -120.f});
+        m_mainLayer->addChildAtPosition(holdLbl, Anchor::Center, {cx - 55.f, rowY(-119.f)});
         m_tabs[t].nodes.push_back(holdLbl);
         auto holdIn = TextInput::create(80.f, "10");
         holdIn->setScale(0.65f);
@@ -800,7 +873,7 @@ protected:
             g_holdRate = std::min(v, 1000);
             Mod::get()->setSavedValue<int>("hold-rate", g_holdRate);
         });
-        m_mainLayer->addChildAtPosition(holdIn, Anchor::Center, {cx + 55.f, -120.f});
+        m_mainLayer->addChildAtPosition(holdIn, Anchor::Center, {cx + 55.f, rowY(-119.f)});
         m_tabs[t].nodes.push_back(holdIn);
     }
 
@@ -864,23 +937,23 @@ protected:
         float const left = CX - 88.f, right = CX + 88.f;
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.5f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, rowY(y)});
             m_tabs[t].nodes.push_back(btn);
             return btn;
         };
         for (int i = 0; i < 4; i++)
             add(basicText(i).c_str(), menu_selector(ModMenuWindow::onBasic),
-                i % 2 ? right : left, 70.f - (i / 2) * 36.f)->setTag(i);
-        add(permanentText(), menu_selector(ModMenuWindow::onPermanent), CX, -2.f);
+                i % 2 ? right : left, 43.f - (i / 2) * 38.f)->setTag(i);
+        add(permanentText(), menu_selector(ModMenuWindow::onPermanent), CX, -33.f);
 
         // three buttons spread along one row, measured before they are placed
         auto editSpr = retro::Button::create(editText(), true);
         auto width = [](char const* str) { return retro::Button::create(str)->getContentSize().width; };
         auto xs = rowX({width("Instant Complete"), width("Uncomplete"), width("Edit Level")}, 10.f, CX);
-        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), xs[0], -56.f);
-        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), xs[1], -56.f);
+        add("Instant Complete", menu_selector(ModMenuWindow::onComplete), xs[0], -71.f);
+        add("Uncomplete", menu_selector(ModMenuWindow::onUncomplete), xs[1], -71.f);
         auto edit = CCMenuItemSpriteExtra::create(editSpr, this, menu_selector(ModMenuWindow::onEditLevel));
-        m_buttonMenu->addChildAtPosition(edit, Anchor::Center, {xs[2], -56.f});
+        m_buttonMenu->addChildAtPosition(edit, Anchor::Center, {xs[2], rowY(-71.f)});
         m_tabs[t].nodes.push_back(edit);
     }
 
@@ -1018,25 +1091,25 @@ protected:
         float cx = CX, left = cx - 88.f, right = cx + 88.f;
         auto add = [&](char const* text, SEL_MenuHandler cb, float x, float y) {
             auto btn = this->makeBtn(text, cb, 0.5f);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, rowY(y)});
             m_tabs[t].nodes.push_back(btn);
             return btn;
         };
-        m_botBtn = add(bot::text(), menu_selector(ModMenuWindow::onBot), left, 72.f);
-        m_treeBtn = add(tree::text(), menu_selector(ModMenuWindow::onTree), right, 72.f);
+        m_botBtn = add(bot::text(), menu_selector(ModMenuWindow::onBot), left, 81.f);
+        m_treeBtn = add(tree::text(), menu_selector(ModMenuWindow::onTree), right, 81.f);
         auto label = CCLabelBMFont::create("Speed (1-20)", "chatFont.fnt");
-        m_speedIn = this->numberRow(t, 42.f, label, bot::speed(),
+        m_speedIn = this->numberRow(t, 43.f, label, bot::speed(),
             menu_selector(ModMenuWindow::onSpeed), 1, [](int v) {
                 bot::setSpeed(v);
             });
-        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), left, 12.f);
-        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), right, 12.f);
-        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), left, -16.f);
-        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), right, -16.f);
-        add(trackText(), menu_selector(ModMenuWindow::onTracker), left, -44.f);
-        add("Drift Test", menu_selector(ModMenuWindow::onDriftTest), right, -44.f);
-        add(wholeText(), menu_selector(ModMenuWindow::onWhole), left, -72.f);
-        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), right, -72.f);
+        add(bot::methodText(), menu_selector(ModMenuWindow::onMethod), left, 5.f);
+        add(bot::boostText(), menu_selector(ModMenuWindow::onBoost), right, 5.f);
+        add(bot::spreadText(), menu_selector(ModMenuWindow::onSpread), left, -33.f);
+        add(bot::swarmText(), menu_selector(ModMenuWindow::onSwarm), right, -33.f);
+        add(trackText(), menu_selector(ModMenuWindow::onTracker), left, -71.f);
+        add("Drift Test", menu_selector(ModMenuWindow::onDriftTest), right, -71.f);
+        add(wholeText(), menu_selector(ModMenuWindow::onWhole), left, -109.f);
+        add("Copy Learned", menu_selector(ModMenuWindow::onCopyLearned), right, -109.f);
     }
 
     void onTree(CCObject*) {
@@ -1241,6 +1314,36 @@ protected:
         this->focusOn(list);
     }
 
+    // ---------- open / close animation ----------
+    static constexpr float SMALL = 0.05f;
+    bool m_closing = false;
+    CCPoint m_rest = {0.f, 0.f};
+
+    // where the layer must sit at scale s so the top left corner stays put
+    CCPoint cornerPos(float s) const {
+        return {m_rest.x - W / 2 * (1.f - s), m_rest.y + H / 2 * (1.f - s)};
+    }
+
+    void zoomTo(float scale, float time, CCFiniteTimeAction* then) {
+        m_mainLayer->stopAllActions();
+        auto zoom = CCSpawn::createWithTwoActions(
+            CCEaseOut::create(CCScaleTo::create(time, scale), 2.f),
+            CCEaseOut::create(CCMoveTo::create(time, this->cornerPos(scale)), 2.f));
+        if (then) m_mainLayer->runAction(CCSequence::createWithTwoActions(zoom, then));
+        else m_mainLayer->runAction(zoom);
+    }
+
+    void show() override {
+        m_noElasticity = true;
+        Popup::show();
+        m_rest = m_mainLayer->getPosition();
+        m_mainLayer->setScale(SMALL);
+        m_mainLayer->setPosition(this->cornerPos(SMALL));
+        this->zoomTo(1.f, 0.12f, nullptr);
+    }
+
+    void finishClose() { Popup::onClose(nullptr); }
+
     // ---------- dragging the window ----------
     CCRect windowRect() {
         CCNode* bg = m_bgSprite;
@@ -1265,6 +1368,7 @@ protected:
     }
 
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        if (m_closing) return false;
         auto p = touch->getLocation();
         auto r = this->windowRect();
         // touches outside the window go through
@@ -1325,17 +1429,15 @@ protected:
         if (!CCLayer::init()) return false;
         m_onTap = std::move(onTap);
 
-        auto spr = retro::box(40.f, 28.f, retro::ORANGE);
-        auto size = spr->getContentSize();
+        CCSize const size = {36.f, 36.f};
         this->setContentSize(size);
         this->ignoreAnchorPointForPosition(false);
         this->setAnchorPoint({0.5f, 0.5f});
-        spr->setPosition({size.width / 2, size.height / 2});
-        this->addChild(spr);
-
-        auto lbl = retro::text("Mod", 0.75f, retro::LIGHT);
-        lbl->setPosition({size.width / 2, size.height / 2});
-        this->addChild(lbl);
+        if (auto spr = CCSprite::create("menu-orange.png"_spr)) {
+            spr->setScale(size.height / spr->getContentSize().height);
+            spr->setPosition({size.width / 2, size.height / 2});
+            this->addChild(spr);
+        }
 
         auto win = CCDirector::get()->getWinSize();
         float x = Mod::get()->getSavedValue<float>("icon-x", win.width - 30.f);
