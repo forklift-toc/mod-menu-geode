@@ -60,8 +60,9 @@ static bool g_saved = false;
 static std::vector<std::pair<int, float>> g_speedsBack;
 static bool g_redoSpeeds = false;
 // shared dual: gravity portals one player takes turn the other the opposite way
-static std::vector<std::pair<int, bool>> g_gravs;     // player 1's: tick, flipped
-static std::vector<std::pair<int, bool>> g_gravsBack; // player 2's
+struct GravEvent { int tick; bool flipped; int mode; }; // mode: of the player who took it
+static std::vector<GravEvent> g_gravs;     // player 1's
+static std::vector<GravEvent> g_gravsBack; // player 2's
 // walked off an edge: the game still takes a ground jump while the fall is this slow
 // (real jumps seen at 0.57 and 1.48; the exact limit is an estimate. A MISMATCH
 // with sim st 1, real st 0 while nothing is pressed means it's too high)
@@ -1811,7 +1812,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 double const fall = fake->m_isUpsideDown ? fake->m_yVelocity : -fake->m_yVelocity;
                 bool const walks = !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing
                     || fake->m_isBall);
-                bool const slow = walks && !fake->m_isOnGround && fake->m_isUpsideDown == wasFlipped
+                // the real mini cube refused jumps one tick after leaving an edge
+                bool const mini = fake->m_vehicleSize < 1.f;
+                bool const slow = walks && !mini && !fake->m_isOnGround && fake->m_isUpsideDown == wasFlipped
                     && g_used.size() == usedBefore && fall >= 0.0 && fall <= LEDGE_FALL;
                 // starts only from the ground, so the top of a jump doesn't count
                 g_ledge = slow && (wasGround || g_ledge);
@@ -1869,22 +1872,21 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (twin.dead) g_fakeDead = true;
                 if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
             }
-            // gravity is only linked while both are in the same gamemode
-            if (shared && m_player2 && (src == m_player1 || src == m_player2)
-                && m_player1->m_isShip == m_player2->m_isShip && m_player1->m_isBall == m_player2->m_isBall
-                && m_player1->m_isBird == m_player2->m_isBird && m_player1->m_isDart == m_player2->m_isDart
-                && m_player1->m_isRobot == m_player2->m_isRobot && m_player1->m_isSpider == m_player2->m_isSpider
-                && m_player1->m_isSwing == m_player2->m_isSwing) {
+            // gravity is only linked while both are in the same gamemode. That is the
+            // mode each simulated player has on that tick, not the frozen real one
+            if (shared && m_player2 && (src == m_player1 || src == m_player2)) {
                 bool const first = src == m_player1;
+                int const mode = fake->m_isShip ? 1 : fake->m_isBall ? 2 : fake->m_isBird ? 3
+                    : fake->m_isDart ? 4 : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
                 bool portal = false;
                 if (!g_flips.empty() && g_flips.back().first == i) {
                     int const id = g_flips.back().second->m_objectID;
                     portal = (id == 10 || id == 11 || id == 2926) && fake->m_isUpsideDown != wasFlipped;
                 }
-                if (portal && first) g_gravs.push_back({i, fake->m_isUpsideDown});
-                else if (portal && !g_redoSpeeds) g_gravsBack.push_back({i, fake->m_isUpsideDown});
-                for (auto const& [tick, flipped] : first ? g_gravsBack : g_gravs)
-                    if (tick == i) fake->flipGravity(!flipped, true);
+                if (portal && first) g_gravs.push_back({i, fake->m_isUpsideDown, mode});
+                else if (portal && !g_redoSpeeds) g_gravsBack.push_back({i, fake->m_isUpsideDown, mode});
+                for (auto const& e : first ? g_gravsBack : g_gravs)
+                    if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
             }
             // already dual: player 2 is predicted after player 1, on its speeds
             if (shared && src == m_player1) {
