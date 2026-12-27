@@ -146,7 +146,7 @@ namespace {
         tried++;
         if (predictXs().empty()) return;
         float const x = predictXs().back();
-        child.at = {x, y};
+        child.at = CCPoint(x, y);
 
         if (goal.intersectsRect(CCRect(x - 15.f, y - 15.f, 30.f, 30.f))) {
             routeJump = child.flips;
