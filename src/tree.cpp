@@ -177,7 +177,15 @@ namespace {
             // asymmetric duals: player 2's speed and gravity make it another state too
             && std::abs(a.vy2 - b.vy2) < (a.flies ? 0.05f : 0.2f) && a.state2 == b.state2;
     }
+    // a dash in progress when the checkpoint was made. The respawn lets go of
+    // the button, which ends the dash in the real game but not in the sim
+    struct Dash {
+        bool on = false;
+        double x = 0.0, y = 0.0, angle = 0.0, time = 0.0;
+        Ref<DashRingObject> ring;
+    };
     struct Chunk {
+        Dash dash[2];
         Spot start;
         std::vector<Spot> dead; // ends of this chunk that led nowhere
         Lane lane[2];
@@ -447,11 +455,35 @@ namespace {
         Chunk c;
         c.split = bot::split(pl);
         c.time = pl->m_gameState.m_levelTime;
+        PlayerObject* const players[2] = {pl->m_player1, pl->m_player2};
+        for (int i = 0; i < 2; i++) {
+            auto p = players[i];
+            if (!p || !p->m_isDashing) continue;
+            c.dash[i] = {true, p->m_dashX, p->m_dashY, p->m_dashAngle, p->m_dashStartTime, p->m_dashRing};
+        }
         c.lane[0].startHeld = h0;
         c.lane[0].todo = {Node{{}, 0, h0}};
         c.lane[1].startHeld = h1;
         c.lane[1].todo = {Node{{}, 0, h1}};
         return c;
+    }
+
+    void restoreDash(PlayLayer* pl) {
+        if (chunks.empty()) return;
+        PlayerObject* const players[2] = {pl->m_player1, pl->m_player2};
+        for (int i = 0; i < 2; i++) {
+            auto p = players[i];
+            auto const& d = chunks.back().dash[i];
+            // a dash only lasts while the button is held
+            if (!p || !d.on || p->m_isDashing || !held[bot::split(pl) ? i : 0]) continue;
+            p->m_isDashing = true;
+            p->m_dashX = d.x;
+            p->m_dashY = d.y;
+            p->m_dashAngle = d.angle;
+            p->m_dashStartTime = d.time;
+            p->m_dashRing = d.ring;
+            note(fmt::format("DASH restored player {} at chunk {}", i + 1, chunks.size()));
+        }
     }
 
     void stop(PlayLayer* pl, char const* why) {
@@ -1554,6 +1586,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (m_isSwing) note(fmt::format("SWING start hold {} buffered {} ringjump {} flip {}",
                     +held[0], +m_jumpBuffered, +m_stateRingJump, +m_isUpsideDown));
                 if (bot::split(pl) && jumpinput::holding(pl->m_player2) != held[1]) setHold(pl, 1, held[1]);
+                restoreDash(pl); // after the press, or the release before it ends it again
             }
             for (int side = 0; side < (ch.split && bot::split(pl) ? 2 : 1); side++) {
                 auto const& plan = ch.lane[side].plan;
@@ -1936,6 +1969,7 @@ class $modify(TreePlayLayer, PlayLayer) {
                 m_player1->getPositionX(), m_player1->getPositionY(), chunks.size(), at.x, at.y));
         setHold(this, 0, chunks.back().lane[0].startHeld);
         setHold(this, 1, chunks.back().lane[1].startHeld);
+        restoreDash(this);
         phase = SEARCH;
     }
 
