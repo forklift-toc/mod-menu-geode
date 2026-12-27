@@ -19,6 +19,8 @@ namespace {
     bool noclipped = false;
     int lastTime = 0, checked = 0, wrong = 0;
     float worst = 0.f;
+    std::vector<std::string> misses; // first mismatch of up to 20 objects
+    std::unordered_map<GameObject*, bool> missed;
 
     void say(char const* text) { Notification::create(text, NotificationIcon::Info, 2.f)->show(); }
 
@@ -28,6 +30,8 @@ namespace {
         pending = recording = finished = false;
         lastTime = checked = wrong = 0;
         worst = 0.f;
+        misses.clear();
+        missed.clear();
     }
 
     int timeNow(PlayLayer* pl) { return static_cast<int>(std::lround(pl->m_gameState.m_levelTime * 240.0)); }
@@ -83,7 +87,7 @@ namespace {
     void compare(PlayLayer* pl) {
         int const t = timeNow(pl);
         if (t > lastTime) return;
-        nearby(pl, [t](GameObject* obj) {
+        nearby(pl, [t, pl](GameObject* obj) {
             Sample was;
             if (!recorded(obj, t, was)) return;
             auto pos = obj->getPosition();
@@ -91,6 +95,13 @@ namespace {
             checked++;
             if (diff > 3.f || was.off != obj->m_isGroupDisabled) wrong++;
             worst = std::max(worst, diff);
+            if ((diff > 3.f || was.off != obj->m_isGroupDisabled) && misses.size() < 20 && !missed.count(obj)) {
+                missed[obj] = true;
+                misses.push_back(fmt::format(
+                    "OFF id {} groups {} t {} player x {:.0f} | recorded {:.1f} {:.1f} off {} | real {:.1f} {:.1f} off {}",
+                    obj->m_objectID, static_cast<int>(obj->m_groupCount), t, pl->m_player1->getPositionX(),
+                    was.x, was.y, +was.off, pos.x, pos.y, +obj->m_isGroupDisabled));
+            }
         });
     }
 
@@ -137,6 +148,7 @@ namespace recorder {
             if (std::abs(it->x - x) > 1.f || std::abs(it->y - y) > 1.f || it->off != off) return true;
         return false;
     }
+    std::vector<std::string> const& mismatches() { return misses; }
     int movingCount() {
         int n = 0;
         for (auto const& entry : timeline) n += changes(entry.first);
