@@ -1830,6 +1830,12 @@ class $modify(TreePlayLayer, PlayLayer) {
             }
             trim(this);
         }
+        // a jump still held through the respawn would fire on the first tick
+        if (phase != OFF && phase != ARM && !chunks.empty()
+            && !chunks.back().lane[0].startHeld && m_player1) {
+            jumpinput::setHold(this, false);
+            m_player1->m_jumpBuffered = false;
+        }
         PlayLayer::resetLevel();
         p2Taken = false;
         p2Real.clear();
