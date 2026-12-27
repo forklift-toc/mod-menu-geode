@@ -33,7 +33,7 @@ namespace {
     std::vector<std::pair<Input, int>> route;
     Input now;
     int action = 0, tickNo = 0, tried = 0;
-    size_t step = 0, base = 0;
+    size_t step = 0, baseCount = 0;
     bool pendingLoad = false, died = false, solved = false;
     CCPoint goal;
 
@@ -83,7 +83,7 @@ namespace {
     // respawn at a saved node
     void load(PlayLayer* pl, Node const& n) {
         auto list = pl->m_checkpointArray;
-        while (list->count() > base) pl->removeCheckpoint(false);
+        while (list->count() > baseCount) pl->removeCheckpoint(false);
         list->addObject(n.cp);
         for (auto p : {pl->m_player1, pl->m_player2})
             if (p) p->m_pendingCheckpoint = nullptr;
@@ -162,7 +162,7 @@ namespace platformer {
         if (bot::isOn()) bot::toggle();
         if (tree::isOn()) tree::toggle();
         goal = end->getPosition();
-        base = pl->m_checkpointArray->count();
+        baseCount = pl->m_checkpointArray->count();
         releaseAll(pl);
         root = {save(pl), nullptr, {}};
         current = {};
