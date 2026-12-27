@@ -109,7 +109,6 @@ namespace retro {
         if (sunken) {
             round(d, 0.f, 0.f, w, h, r, r, solid(EDGE));
             round(d, 1.f, 1.f, w - 2.f, h - 2.f, r - 1.f, r - 1.f, solid(face));
-            round(d, 3.f, h - 3.f, w - 6.f, 2.f, 1.f, 1.f, solid(SHADOW), 0.12f);
         } else {
             round(d, 0.f, -2.f, w, h, r, r, solid(SHADOW), 0.28f);
             round(d, 0.f, 0.f, w, h, r, r, solid(on ? ccColor3B{184, 90, 56} : EDGE));
