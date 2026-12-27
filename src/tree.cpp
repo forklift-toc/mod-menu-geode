@@ -1386,7 +1386,7 @@ namespace {
         if (!wholeNow() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
+        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 1 ? 0.125f : 0.25f; // ufo too: 2 unit cells merged away tight spam routes
         // below 1/240 s, branches one tick apart differ by very little
         Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         if (c.seen.insert(key).second) {
