@@ -241,7 +241,9 @@ namespace {
                     return;
                 }
                 if (obj->m_objectType == GameObjectType::Decoration) return;
-                if (dx > -100.f && dx < 1200.f) close.push_back(obj);
+                // recorded movers are known much further ahead
+                if (dx > -100.f && (dx < 1200.f || (dx < 4000.f && recorder::changes(obj))))
+                    close.push_back(obj);
             };
             // wide enough for both travel directions
             float const lo = x - 1200.f, hi = x + 1200.f;
@@ -320,12 +322,8 @@ namespace {
             }
             // from a noclip recording: moves or toggles within the next 2.5 s
             bool const taped = recorder::changes(obj);
-            for (int d = 0; taped && d <= 600 && !willMove; d += 8) {
-                float tx, ty;
-                bool off;
-                if (recorder::at(obj, nowKey + d, tx, ty, off))
-                    willMove = std::abs(tx - pos.x) > 1.f || std::abs(ty - pos.y) > 1.f || off != obj->m_isGroupDisabled;
-            }
+            if (taped && !willMove)
+                willMove = recorder::differsAfter(obj, nowKey, pos.x, pos.y, obj->m_isGroupDisabled);
             if (w.hot > 0 || known || taped) {
                 if ((w.hot > 0 || known) && trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
                 moving.push_back({obj, w.vel});
