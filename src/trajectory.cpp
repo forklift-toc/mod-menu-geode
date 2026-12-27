@@ -6,7 +6,6 @@
 
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -493,8 +492,18 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
     loadBoosts();
     auto it = g_learned.find(boostKey(p, obj));
     if (teleports(obj->m_objectID) || it == g_learned.end()) return false;
+    double vel = it->second.yVel;
+    // green orb on the ground modes: follows the jump speed, which changes with
+    // the speed portal. A value saved at one speed is wrong at the others
+    bool const flies = p->m_isShip || p->m_isBird || p->m_isDart || p->m_isSwing;
+    if (obj->m_objectID == 1022 && !flies) {
+        float const sp = p->m_playerSpeed;
+        vel = sp < 0.8f ? 10.620032 : sp < 1.0f ? 11.180032 : sp < 1.2f ? 11.420032 : 11.230032;
+        if (p->m_isBall || p->m_isSpider) vel *= 0.7;
+        if (p->m_vehicleSize < 1.f) vel *= 0.8;
+    }
     if (it->second.flips) p->flipGravity(!p->m_isUpsideDown, true);
-    p->m_yVelocity = p->m_isUpsideDown ? -it->second.yVel : it->second.yVel;
+    p->m_yVelocity = p->m_isUpsideDown ? -vel : vel;
     p->m_isOnGround = false;
     p->m_isAccelerating = true; // or the ship/ufo speed cap cuts the boost at once
     return true;
