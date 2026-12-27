@@ -110,7 +110,8 @@ namespace {
             auto const hi = cell(r.getMaxX(), r.getMaxY());
             maxX = std::max(maxX, hi.first + 10);
             maxY = std::max(maxY, hi.second + 10);
-            if (o->m_objectType != GameObjectType::Solid || o->m_isNoTouch) continue;
+            // grouped blocks may be doors: don't count them as walls
+            if (o->m_objectType != GameObjectType::Solid || o->m_isNoTouch || o->m_groupCount > 0) continue;
             auto const lo = cell(r.getMinX() + 8.f, r.getMinY() + 8.f);
             auto const top = cell(r.getMaxX() - 8.f, r.getMaxY() - 8.f);
             for (int x = lo.first; x <= top.first; x++)
@@ -192,13 +193,13 @@ namespace {
             phase = PLAY;
             return say(fmt::format("Route found after {} tries, playing", tried));
         }
-        if (got < child.tick || stopped) return; // died, or can't be simulated
+        if (got < child.tick || stopped) { used--; return; } // died: reuse its save slot
 
         int const mode = flags >> 2;
         Key const key{static_cast<int>(x / (mode ? 10.f : 15.f)), static_cast<int>(y / (mode ? 6.f : 15.f)),
             static_cast<int>(std::lround(vy * (mode ? 1.f : 0.34f))), flags,
             (in.dir + 1) * 2 + in.jump};
-        if (!seen.insert(key).second) return;
+        if (!seen.insert(key).second) { used--; return; }
         child.dist = blocksLeft(x, y);
         child.len = mode ? 8 : 24;
         child.todo = moves(child.held, x);
@@ -265,7 +266,7 @@ class $modify(PlatformerScheduler, cocos2d::CCScheduler) {
         auto pl = PlayLayer::get();
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             auto const begin = std::chrono::steady_clock::now();
-            while (phase == SEARCH && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(14))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(50)) // the level is frozen anyway
                 advance(pl);
         }
         CCScheduler::update(dt);
