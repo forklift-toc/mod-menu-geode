@@ -1,7 +1,6 @@
 
 
 
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
@@ -1674,7 +1673,8 @@ class $modify(TreePlayer, PlayerObject) {
             // stacked orbs: the game didn't end up where firing all of them would
             // once the height is off, a speed difference says nothing about orbs
             bool const onPath = i < simY.size() && std::abs(getPositionY() - simY[i]) <= 3.f;
-            if (tickNo > 2 && onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
+            if (tickNo > 2 && onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f
+                && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) > 2.f) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (predictStacked(now) || predictStacked(now - 1)) {
                     relearn = !realRun;
