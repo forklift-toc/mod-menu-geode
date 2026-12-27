@@ -40,6 +40,14 @@
       "type": "bool",
       "default": true
     },
+    "tree-play-speed": {
+      "name": "Tree Search: playback speed",
+      "description": "Game updates per frame while playing a found route. 1 = normal.",
+      "type": "int",
+      "default": 2,
+      "min": 1,
+      "max": 4
+    },
     "tree-whole-level": {
       "name": "Tree Search: whole level",
       "description": "Search as far as the simulation can see before playing. Experimental.",
