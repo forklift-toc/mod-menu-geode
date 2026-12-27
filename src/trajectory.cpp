@@ -2,7 +2,6 @@
 
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -217,6 +216,7 @@ static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
+int predictTickNow() { return g_simTick; } // for the freeze recorder, read from its thread
 static bool g_movedRing = false; // this orb contact was tested at its moved position
 static std::vector<RingObject*> g_touching; // orbs the hidden player overlapped on the last tick
 static bool g_predicting = false; // the bot is predicting, not the preview line
