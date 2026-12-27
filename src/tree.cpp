@@ -688,7 +688,8 @@ namespace {
                 note(fmt::format("SKIPPED remembered route: dies at {} of {} ticks", got, len));
             } else if (repeats(c.fails, c.known, len) < 0) {
                 note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
-                playReal(pl, c, c.known, len, 0);
+                // stop 0.2 s early: its last ticks can already be a lost position
+                playReal(pl, c, c.known, std::max(24 * k, len - 48 * k), 0);
                 return;
             }
         }
@@ -826,6 +827,8 @@ namespace {
     int mode2(Key const& key) { return (std::get<5>(key) >> 18) & 7; }
 
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
+        // finest pass near orbs: an alignment can hang on hundredths of a unit
+        if (cell < 0.6f && !flyMode(flags >> 2) && !predictRings().empty()) cell = std::min(cell, 0.01f);
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
         float const fine2 = flyMode(mode2()) ? 8.f : 2.f; // a flying player 2 needs fine cells too
@@ -965,7 +968,9 @@ namespace {
         // unknown ahead: stop short of it, so the next search has room to react
         if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
         if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
-        if (end <= deepest) return; // nothing new reached
+        // nothing new reached. On the finest pass keep it anyway: another timing
+        // here can be the alignment a later orb needs
+        if (end <= deepest && c.dec > k) return;
         bool const down = c.startHeld != (flips.size() % 2 == 1);
         Key const key = makeKey(end, y, vy, c.dec < bot::tickScale() ? 0.05f : 0.5f, flags, down);
         if (!c.seen.insert(key).second) return;
