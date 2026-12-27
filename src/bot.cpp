@@ -160,8 +160,8 @@ namespace {
 
     // Objects without a group can't be moved by triggers, so they are sorted by
     // x once per level. Grouped ones can be anywhere and are always checked
-    std::vector<std::pair<float, GameObject*>> fixedObjs;
-    std::vector<GameObject*> groupedObjs;
+    std::vector<std::pair<float, Ref<GameObject>>> fixedObjs; // Ref: stays alive while listed
+    std::vector<Ref<GameObject>> groupedObjs;
     PlayLayer* indexed = nullptr;
     unsigned int indexedCount = 0;
 
