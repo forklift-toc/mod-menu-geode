@@ -3,7 +3,6 @@
 
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -1419,7 +1418,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool held = g_heldAtStart >= 0 ? g_heldAtStart == 1
             : src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         fake->m_jumpBuffered = hold && (!held || src->m_jumpBuffered || src->m_isShip);
-        fake->m_stateRingJump = hold && (!held || src->m_stateRingJump);
+        // an unused click only carries over if the real button is down: after a
+        // respawn the flag can be set with nothing held, and a dash orb won't fire
+        bool const realHeld = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        fake->m_stateRingJump = hold && (!held || (realHeld && src->m_stateRingJump));
         // the Hold preview line never calls pushButton, so start the spider teleport here
         // (the search passes the real input state, so this does not run for it)
         if (hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
