@@ -1,4 +1,3 @@
-
 #include "shared.hpp"
 
 // ---------------------------------------------------------------
@@ -1041,7 +1040,9 @@ protected:
     }
 
     void onTree(CCObject*) {
-        tree::toggle();
+        auto pl = PlayLayer::get();
+        if (platformer::isOn() || (pl && pl->m_level && pl->m_level->isPlatformer())) platformer::toggle();
+        else tree::toggle();
         this->refreshBots();
     }
 
@@ -1080,7 +1081,9 @@ protected:
     }
 
     void onBot(CCObject*) {
-        bot::toggle();
+        auto pl = PlayLayer::get();
+        if (platformer::isOn() || (pl && pl->m_level && pl->m_level->isPlatformer())) platformer::toggle();
+        else bot::toggle();
         this->refreshBots();
     }
 
