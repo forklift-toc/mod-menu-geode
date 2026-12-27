@@ -83,10 +83,12 @@ static void walkFake(PlayerObject* p, int dir) {
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
 static std::vector<KillZone> g_zones;
+struct KillBox { cocos2d::CCRect box; float x; };
+static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -178,6 +180,7 @@ bool predictSaved() { return g_saved; }
 static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it last died
 cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
+void predictKillBox(cocos2d::CCRect const& box, float x) { g_boxes.push_back({box, x}); }
 // one place only: a death with no killer says nothing about the rest of the level
 void predictKillSpot(float x, float y, bool floor) { g_zones.push_back({y, x - 10.f, x + 10.f, floor}); }
 // could the hidden player still fire an orb with the press it is holding?
@@ -2012,6 +2015,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f)) {
                     g_fakeDead = true;
                     g_killer = 99999; // log only: a learned kill height
+                }
+            }
+            for (auto const& k : g_boxes) {
+                if (std::abs(fake->getPositionX() - k.x) <= 8.f && fake->getObjectRect().intersectsRect(k.box)) {
+                    g_fakeDead = true;
+                    g_killer = 99999;
                 }
             }
             if (g_fakeDead || g_fakeStop) break;
