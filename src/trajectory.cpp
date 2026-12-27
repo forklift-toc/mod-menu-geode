@@ -5,7 +5,6 @@
 
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -74,6 +73,13 @@ int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
 static int g_heldAtStart = -1; // tree search: button state to start from (-1 = the real one)
 void predictHeld(int held) { g_heldAtStart = held; }
+static std::vector<std::pair<int, int>> const* g_walk = nullptr;
+void predictWalk(std::vector<std::pair<int, int>> const* walk) { g_walk = walk; }
+static void walkFake(PlayerObject* p, int dir) {
+    p->releaseButton(PlayerButton::Left);
+    p->releaseButton(PlayerButton::Right);
+    if (dir) p->pushButton(dir < 0 ? PlayerButton::Left : PlayerButton::Right);
+}
 // hazards that follow the player aren't where the sim looks: remember the height
 // at which they killed the real one, around the place it happened
 struct KillZone { float y, from, to; bool floor; };
@@ -1300,6 +1306,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         fake->m_isAccelerating = src->m_isAccelerating;
         fake->m_platformerXVelocity = src->m_platformerXVelocity;
         fake->m_isGoingLeft = src->m_isGoingLeft;
+        fake->m_isPlatformer = src->m_isPlatformer;
+        fake->m_holdingLeft = src->m_holdingLeft;
+        fake->m_holdingRight = src->m_holdingRight;
         fake->m_gravity = src->m_gravity;
         fake->setPosition(src->getPosition());
         fake->m_isDead = false;
@@ -1650,7 +1659,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 int id = o->m_objectID;
                 bool dual = m_gameState.m_isDualMode;
                 float speed = id == 200 ? 0.7f : id == 201 ? 0.9f : id == 202 ? 1.1f : id == 203 ? 1.3f : id == 1334 ? 1.6f : 0.f;
-                if (o->m_isGroupDisabled || o->m_isNoTouch) continue;
+                // platformer turns around: "portal ahead was missed" means nothing
+                if (g_walk || o->m_isGroupDisabled || o->m_isNoTouch) continue;
                 if (g_ignored.count(o) || (id == 286 && dual) || (id == 287 && !dual)
                     || (speed > 0.f && std::abs(src->m_playerSpeed - speed) < 0.01f)) continue;
                 float dx = (o->getPositionX() - startX) * dir;
@@ -1677,7 +1687,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         SimRun twin;
         bool twinOn = false, twinHeld = false;
         g_twinY = 0.f;
+        size_t walkAt = 0;
+        if (g_walk) { // the direction already held where this run starts
+            int dir = 0;
+            while (walkAt < g_walk->size() && (*g_walk)[walkAt].first < i) dir = (*g_walk)[walkAt++].second;
+            walkFake(fake, dir);
+        }
         for (; i < ticks; i++) {
+            while (g_walk && walkAt < g_walk->size() && (*g_walk)[walkAt].first <= i)
+                walkFake(fake, (*g_walk)[walkAt++].second);
             if (i == g_splitAt) {
                 // copy the state into a different player and carry on with that one,
                 // so anything the copy misses shows up as drift
