@@ -112,6 +112,7 @@ namespace {
         drawn++;
         auto col = died ? ccc4f(1.f, 0.2f, 0.2f, 0.2f) : ccc4f(0.2f, 1.f, 0.3f, 0.2f);
         drawPath(path, col, 0.25f);
+        drawPath(predictPath2(), col, 0.25f);
         if (!died) return;
         auto p = path.back();
         swarm->drawSegment({p.x - 3.f, p.y - 3.f}, {p.x + 3.f, p.y + 3.f}, 0.6f, col);
@@ -876,7 +877,10 @@ namespace {
             // unknown, so don't call it fully safe (or checkpoint on it)
             lane.life = std::min(lane.life, got);
             lane.blind = lane.blind || stopped;
-            if (swarm) drawPath(path, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
+            if (swarm) {
+                drawPath(path, ccc4f(1.f, 0.9f, 0.1f, 1.f), 1.f);
+                drawPath(predictPath2(), ccc4f(0.2f, 0.9f, 1.f, 1.f), 1.f);
+            }
             if (g_side == 0) { // the log follows player 1
                 planLife = got;
                 planX = predictXs();
