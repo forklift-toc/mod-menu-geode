@@ -1912,7 +1912,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     if (!entry) twinOn = false;
                 } else if (!entry && m_gameState.m_isDualMode && !bot::split(this)) {
                     if (src == m_player2) gone = true;
-                } else if (entry && !m_gameState.m_isDualMode && !bot::split(this)) {
+                } else if (entry && !m_gameState.m_isDualMode && !m_levelSettings->m_twoPlayerMode) {
                     // make player 2: same place, gravity and y velocity mirrored
                     SimRun main;
                     main.save();
