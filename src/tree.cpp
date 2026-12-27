@@ -30,6 +30,7 @@ bool predictDashAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+bool predictTeleport(int tick, float y, bool flipped);
 bool predictStacked(int tick);
 void predictHeld(int held);
 GameObject* predictPhantom(int tick, float x, float simY, bool flipped);
@@ -235,6 +236,7 @@ namespace {
     constexpr size_t MAX_LOG = 40000; // oldest lines are dropped first
     std::string treeLog;
     std::vector<float> simX, simY;    // what the sim expects for the route being played
+    bool wasGrounded = false; // player 1 on the last step, for crush deaths
     bool tolerated = false; // a gravity portal was a step off: played on anyway
     bool mismatched = false;
     bool drifted = false;             // real player clearly left the route: don't reuse its rest
@@ -441,8 +443,12 @@ namespace {
         // is not seen by a replay that is only "end" ticks long
         int got = predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
         simulating = false;
-        if (soften(chunks.back().lane[cur], got, end + 1, stopped))
-            upTo = std::min(upTo, std::max(got - 60 * bot::tickScale(), 24 * bot::tickScale()));
+        if (soften(chunks.back().lane[cur], got, end + 1, stopped)) {
+            // stop 60 steps short of the predicted hit. No room for that: don't
+            // play this branch, or the next checkpoint is already lost
+            if (got < 72 * bot::tickScale()) return;
+            upTo = std::min(upTo, got - 60 * bot::tickScale());
+        }
         got = std::min(got, end);
         // safe well past the shortest commit: play up to 0.5 s before the failure
         if (got < end && !stopped && got >= 168 * bot::tickScale()) {
@@ -1332,9 +1338,14 @@ namespace {
                 farXs = predictXs();
                 farYs = predictYs();
                 farKill.clear();
+                if (got < end && !stopped) {
+                    auto const size = predictDeadSize();
+                    farKill = fmt::format(" | player box {:.1f} x {:.1f} mode {} mini {} killer {}",
+                        size.x, size.y, flags >> 2, +((predictClick() & 4) != 0), predictKiller());
+                }
                 if (auto o = predictKillObject()) {
                     auto const r = o->getObjectRect();
-                    farKill = fmt::format(" | sim killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {} moving {}",
+                    farKill += fmt::format(" | sim killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {} moving {}",
                         o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height,
                         static_cast<int>(o->m_groupCount), +bot::isMover(o));
                 }
@@ -1445,6 +1456,7 @@ class $modify(TreePlayer, PlayerObject) {
                 lastDt = dt;
             }
             auto& ch = chunks.back();
+            wasGrounded = m_isOnGround;
             // the button can be lost after a respawn: match what the sim assumed
             if (tickNo == 0) {
                 if (jumpinput::holding(pl->m_player1) != held[0]) {
@@ -1513,6 +1525,16 @@ class $modify(TreePlayer, PlayerObject) {
                         after = 8;
                     }
                 }
+            }
+            // a teleport put us elsewhere than the sim: learn it and search again
+            if (i >= 2 && i < simY.size() && i < simState.size() && !pl->m_gameState.m_isDualMode
+                // the game really jumped, it isn't just a step behind
+                && std::abs(getPositionY() - simY[i - 1]) > 30.f
+                && std::abs(getPositionY() - simY[i]) > 2.f
+                && predictTeleport(static_cast<int>(i) - 1 + offset - rebase, getPositionY(), m_isUpsideDown)) {
+                relearn = !realRun;
+                note(fmt::format("LEARNED teleport exit y {:.1f} flip {} at x {:.1f}",
+                    getPositionY(), +m_isUpsideDown, getPositionX()));
             }
             // dual on one button: follow player 2 as well, or its errors are invisible
             if (pl->m_gameState.m_isDualMode && pl->m_player2 && i < simY2.size()) {
@@ -1670,6 +1692,10 @@ class $modify(TreePlayer, PlayerObject) {
 class $modify(TreePlayLayer, PlayLayer) {
     // the real game died: the simulation was wrong, so try the next branch
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        // the game can reset mode and ground flag while dying: read them first
+        bool const wave = player && player->m_isDart;
+        bool const grounded = player && (player->m_isOnGround || (player == m_player1 && wasGrounded));
+        double const speedY = player ? static_cast<double>(player->m_yVelocity) : 0.0;
         PlayLayer::destroyPlayer(player, obj);
         if (phase == OFF && p2Taken && player == m_player2 && player->m_isDead && !p2Real.empty()) {
             note(fmt::format("P2 DIED killer id {} | sim lived {} ticks | x {:.1f} y {:.1f}",
@@ -1685,6 +1711,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         bot::lookForMovers(this);
         note(fmt::format("DIED tick {} player {} killer id {} | {}", tickNo, second ? 2 : 1,
             obj ? obj->m_objectID : 0, where(this, player)));
+        note(fmt::format("  before death: wave {} ground {} vy {:.2f}", +wave, +grounded, speedY));
         if (obj) proven.insert(obj);
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
             note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
@@ -1716,9 +1743,9 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
         }
         // a sliding wave crushed with no killer: don't let the sim slide through there again
-        if (!obj && player->m_isDart && player->m_isOnGround) {
+        if (!obj && wave && grounded) {
             float const px = player->getPositionX(), py = player->getPositionY();
-            bool const rising = player->m_yVelocity > 0.0;
+            bool const rising = speedY > 0.0;
             predictKillSpot(px, py, !rising);
             note(fmt::format("LEARNED crush spot y {:.1f} at x {:.1f}", py, px));
         }
@@ -1735,7 +1762,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         ch.lane[cur].commit = 0; // the other player's route is kept
         auto& lane = ch.lane[cur];
         // a wave turns at once, so even a click on the last tick can save it
-        Fail fail{{}, tickNo, player->m_isDart ? 0 : -1, true};
+        Fail fail{{}, tickNo, wave ? 0 : -1, true};
         // died at the same moment again: the sim is wrong here, and moving the
         // last click doesn't help. Ask for a change further back each time
         int const k = bot::tickScale();
@@ -1778,6 +1805,10 @@ class $modify(TreePlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        // our own restarts set DEAD first, so this one came from somewhere else
+        if (phase == PLAY && m_player1)
+            note(fmt::format("RESET during playback without a logged death: tick {} dead {} | {}",
+                tickNo, +m_player1->m_isDead, where(this)));
         if (phase != OFF) { // crash guard, see bot.cpp
             for (auto p : {m_player1, m_player2}) {
                 if (p) p->m_pendingCheckpoint = nullptr;
