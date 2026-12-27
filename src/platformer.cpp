@@ -9,7 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <deque>
+#include <map>
+#include <queue>
 #include <set>
 #include <tuple>
 #include <vector>
@@ -23,7 +24,7 @@ std::vector<float> const& predictXs();
 
 namespace {
     constexpr int SLOTS = bot::LIVE_SLOT_FIRST + bot::LIVE_SLOTS; // saved states
-    constexpr int STALL = 600; // tries without progress before jumping back
+    constexpr size_t MAX_KEPT = 3000;
     constexpr int END_TRIGGER = 3600;
 
     struct Input { int dir = 0; bool jump = false; bool fresh = false; };
@@ -36,20 +37,22 @@ namespace {
         unsigned stamp = 0;
         float dist = 0.f;
         CCPoint at;
+        std::vector<CCPoint> trail;            // for drawing the best route so far
     };
     using Key = std::tuple<int, int, int, int, int>;
     enum Phase { OFF, SEARCH, PLAY };
 
     Phase phase = OFF;
-    std::vector<Node> stack;
-    std::deque<Node> shelf;
+    std::multimap<float, Node> frontier; // lowest score is expanded next
+    Node current;
     std::set<Key> seen;
-    std::set<std::pair<int, int>> areas;
+    std::map<std::pair<int, int>, int> visits;       // how crowded an area is
+    std::map<std::pair<int, int>, int> field;        // blocks to the end, around walls
     unsigned stamps[SLOTS] = {}, used = 0;
     std::vector<int> routeJump;
     std::vector<std::pair<int, int>> routeWalk;
     size_t jumpAt = 0, walkAt = 0;
-    int tickNo = 0, tried = 0, stale = 0, dry = 0, lastTick = 0;
+    int tickNo = 0, tried = 0, lastTick = 0;
     bool jumping = false;
     float nearest = 1e9f;
     CCRect goal;
@@ -67,10 +70,11 @@ namespace {
 
     void stop(PlayLayer* pl, std::string const& why) {
         phase = OFF;
-        stack.clear();
-        shelf.clear();
+        frontier.clear();
+        current = {};
         seen.clear();
-        areas.clear();
+        visits.clear();
+        field.clear();
         if (lines) lines->removeFromParent();
         lines = nullptr;
         if (pl) {
@@ -92,30 +96,60 @@ namespace {
         return list;
     }
 
-    void takeShelved() {
-        auto best = std::min_element(shelf.begin(), shelf.end(),
-            [](Node const& a, Node const& b) { return a.dist < b.dist; });
-        stack.push_back(std::move(*best));
-        shelf.erase(best);
+    std::pair<int, int> cell(float x, float y) {
+        return {static_cast<int>(std::floor(x / 30.f)), static_cast<int>(std::floor(y / 30.f))};
+    }
+
+    // flood fill back from the end trigger through everything that isn't solid,
+    // so the search heads around walls instead of into them
+    void buildField(PlayLayer* pl) {
+        std::set<std::pair<int, int>> solid;
+        int maxX = 0, maxY = 0;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            auto const r = o->getObjectRect();
+            auto const hi = cell(r.getMaxX(), r.getMaxY());
+            maxX = std::max(maxX, hi.first + 10);
+            maxY = std::max(maxY, hi.second + 10);
+            if (o->m_objectType != GameObjectType::Solid || o->m_isNoTouch) continue;
+            auto const lo = cell(r.getMinX() + 8.f, r.getMinY() + 8.f);
+            auto const top = cell(r.getMaxX() - 8.f, r.getMaxY() - 8.f);
+            for (int x = lo.first; x <= top.first; x++)
+                for (int y = lo.second; y <= top.second; y++) solid.insert({x, y});
+        }
+        std::queue<std::pair<int, int>> todo;
+        auto const a = cell(goal.getMinX(), goal.getMinY()), b = cell(goal.getMaxX(), goal.getMaxY());
+        for (int x = a.first; x <= b.first; x++)
+            for (int y = std::max(0, a.second); y <= std::min(b.second, maxY); y++)
+                if (field.emplace(std::make_pair(x, y), 0).second) todo.push({x, y});
+        while (!todo.empty() && field.size() < 400000) {
+            auto const c = todo.front();
+            todo.pop();
+            int const d = field[c] + 1;
+            for (auto n : {std::make_pair(c.first + 1, c.second), std::make_pair(c.first - 1, c.second),
+                           std::make_pair(c.first, c.second + 1), std::make_pair(c.first, c.second - 1)}) {
+                if (n.first < 0 || n.second < 0 || n.first > maxX || n.second > maxY || solid.count(n)) continue;
+                if (field.emplace(n, d).second) todo.push(n);
+            }
+        }
+    }
+
+    float blocksLeft(float x, float y) {
+        auto const found = field.find(cell(x, y));
+        if (found != field.end()) return static_cast<float>(found->second);
+        // walled off (a door, or only a teleport leads there): straight line
+        return 1000.f + std::hypot(goal.getMidX() - x, goal.getMidY() - y) / 30.f;
     }
 
     // one move, simulated by the hidden player
     void advance(PlayLayer* pl) {
-        while (!stack.empty() && stack.back().todo.empty()) stack.pop_back();
-        if (++stale >= STALL && stack.size() > 1) {
-            for (size_t n = std::min<size_t>(stack.size() / 2, 40); n > 0; n--) {
-                shelf.push_back(std::move(stack.back()));
-                stack.pop_back();
-            }
-            stale = 0;
-            if (++dry >= 3) takeShelved(), dry = 0;
+        if (current.todo.empty()) {
+            if (frontier.empty()) return stop(pl, "Platformer search: no route found");
+            current = std::move(frontier.begin()->second);
+            frontier.erase(frontier.begin());
         }
-        if (stack.empty() && !shelf.empty()) takeShelved();
-        if (stack.empty()) return stop(pl, "Platformer search: no route found");
-
-        Node const& parent = stack.back();
-        Input const in = stack.back().todo.back();
-        stack.back().todo.pop_back();
+        Node const& parent = current;
+        Input const in = current.todo.back();
+        current.todo.pop_back();
         Node child;
         child.flips = parent.flips;
         child.walk = parent.walk;
@@ -161,24 +195,29 @@ namespace {
         if (got < child.tick || stopped) return; // died, or can't be simulated
 
         int const mode = flags >> 2;
-        Key const key{static_cast<int>(x / 6.f), static_cast<int>(y / (mode ? 3.f : 8.f)),
-            static_cast<int>(std::lround(vy * (mode ? 4 : 1))), flags,
+        Key const key{static_cast<int>(x / (mode ? 10.f : 15.f)), static_cast<int>(y / (mode ? 6.f : 15.f)),
+            static_cast<int>(std::lround(vy * (mode ? 1.f : 0.34f))), flags,
             (in.dir + 1) * 2 + in.jump};
         if (!seen.insert(key).second) return;
-        child.dist = std::hypot(goal.getMidX() - x, goal.getMidY() - y);
-        bool const newArea = areas.insert({static_cast<int>(x / 90.f), static_cast<int>(y / 90.f)}).second;
-        if (newArea || child.dist < nearest - 15.f) {
-            nearest = std::min(nearest, child.dist);
-            stale = dry = 0;
-        }
+        child.dist = blocksLeft(x, y);
         child.len = mode ? 8 : 24;
         child.todo = moves(child.held, x);
-        if (lines) lines->drawSegment(parent.at, child.at, 0.6f, ccc4f(0.3f, 1.f, 0.4f, 0.7f));
-        stack.push_back(std::move(child));
-        if (stack.size() + shelf.size() > 4000) {
-            if (!shelf.empty()) shelf.pop_front();
-            else stack.erase(stack.begin());
+        child.trail = parent.trail;
+        child.trail.push_back(child.at);
+        // draw only the closest route so far: drawing every probe lags the game
+        if (child.dist < nearest) {
+            nearest = child.dist;
+            if (lines) {
+                lines->clear();
+                for (size_t i = 1; i < child.trail.size(); i++)
+                    lines->drawSegment(child.trail[i - 1], child.trail[i], 1.f, ccc4f(0.3f, 1.f, 0.4f, 0.9f));
+            }
         }
+        // closest first, but areas already full of probes count as farther
+        float const score = child.dist + visits[cell(x, y)]++ * 1.5f;
+        frontier.emplace(score, std::move(child));
+        if (frontier.size() > MAX_KEPT) frontier.erase(std::prev(frontier.end()));
+        if (tried % 2000 < 6) say(fmt::format("{} tries, {:.0f} blocks left", tried, nearest));
     }
 }
 
@@ -199,12 +238,14 @@ namespace platformer {
         jumpinput::setHold(pl, false, true);
         goal = end->getObjectRect();
         nearest = 1e9f;
-        tried = stale = dry = 0;
+        tried = 0;
         used = 0;
         Node root;
         root.at = pl->m_player1->getPosition();
         root.todo = moves(root.held, root.at.x);
-        stack = {root};
+        root.trail = {root.at};
+        buildField(pl);
+        current = root;
         lines = CCDrawNode::create();
         pl->m_objectLayer->addChild(lines, 1000);
         phase = SEARCH;
@@ -224,7 +265,7 @@ class $modify(PlatformerScheduler, cocos2d::CCScheduler) {
         auto pl = PlayLayer::get();
         if (phase == SEARCH && pl && !pl->m_isPaused) {
             auto const begin = std::chrono::steady_clock::now();
-            while (phase == SEARCH && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(30))
+            while (phase == SEARCH && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(14))
                 advance(pl);
         }
         CCScheduler::update(dt);
