@@ -1950,6 +1950,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // without this the route there counts as safe
             if (i % 8 == 0 && !g_fakeDead && !g_fakeStop && g_corrHeight <= 0.f && !m_gameState.m_isDualMode
                 && fake->m_isUpsideDown && fake->m_yVelocity >= 14.0 && !fake->m_isDashing
+                // only after a long climb, or a short hop off a pad counts as falling out
+                && fake->getPositionY() > src->getPositionY() + 600.f
                 && !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing)) {
                 float const px = fake->getPositionX(), py = fake->getPositionY();
                 bool caught = false;
