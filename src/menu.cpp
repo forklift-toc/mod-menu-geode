@@ -1056,8 +1056,8 @@ protected:
     void onDriftTest(CCObject*) {
         auto pl = PlayLayer::get();
         if (!pl || !pl->m_player1 || pl->m_player1->m_isDead || bot::isOn() ||
-            pl->m_gameState.m_isDualMode) {
-            Notification::create("Play a level, bot off, not in dual", NotificationIcon::Info, 2.f)->show();
+            bot::split(pl)) {
+            Notification::create("Play a level, bot off, not a 2-player dual", NotificationIcon::Info, 2.f)->show();
             return;
         }
         auto text = driftTest(pl);
