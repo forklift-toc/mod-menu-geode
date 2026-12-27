@@ -58,9 +58,12 @@ static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
 // shared dual: speed portals only player 2 touched, fed back into player 1's run
 static std::vector<std::pair<int, float>> g_speedsBack;
-static bool g_redoSpeeds = false;
+static int g_redo = 0; // how many times this pair has been run again
 // shared dual: gravity portals one player takes turn the other the opposite way
-struct GravEvent { int tick; bool flipped; int mode; }; // mode: of the player who took it
+struct GravEvent {
+    int tick; bool flipped; int mode; // mode: of the player who took it
+    bool operator==(GravEvent const&) const = default;
+};
 static std::vector<GravEvent> g_gravs;     // player 1's
 static std::vector<GravEvent> g_gravsBack; // player 2's
 // walked off an edge: the game still takes a ground jump while the fall is this slow
@@ -850,12 +853,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         // D, H, J, F and S blocks. A moving one is tested where it will be on
         // this tick, not where it is while the level is frozen
-        auto const specialBlock = [&](GameObject* obj) {
+        auto const specialBlock = [&](GameObject* obj, cocos2d::CCPoint const& vel) {
             int const id = obj->m_objectID;
             if (id != 1755 && id != 1859 && id != 1813 && id != 2866 && id != 1829) return;
             auto box = player->getObjectRect();
             if (g_predicting && bot::isMover(obj)) {
-                auto const move = bot::shift({obj, {0.f, 0.f}}, 0.f, g_simTick + 1);
+                auto const move = bot::shift({obj, vel}, 0.f, g_simTick + 1);
                 box.origin.x -= move.x;
                 box.origin.y -= move.y;
             }
@@ -928,7 +931,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 }
                 continue;
             }
-            specialBlock(obj);
+            // movers are handled after this loop, with their measured speed
+            if (!g_predicting || !bot::isMover(obj)) specialBlock(obj, {0.f, 0.f});
             // blue pads can flip without bumpPlayer: remember them so a miss can be learned
             if (id == 67 && g_predicting) {
                 if (g_ghost.count(obj)) continue; // the real game didn't fire this one
@@ -954,7 +958,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
         // a moving one may not be in the game's list yet when the path gets there
         if (g_predicting)
             for (auto const& m : bot::movers())
-                if (!m.obj->m_isNoTouch && !bot::offAt(m.obj, g_simTick + 1)) specialBlock(m.obj);
+                if (!m.obj->m_isNoTouch && !bot::offAt(m.obj, g_simTick + 1)) specialBlock(m.obj, m.vel);
         bool const wasUp = player->m_isUpsideDown;
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
         if (player->m_isUpsideDown != wasUp)
@@ -1884,7 +1888,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     portal = (id == 10 || id == 11 || id == 2926) && fake->m_isUpsideDown != wasFlipped;
                 }
                 if (portal && first) g_gravs.push_back({i, fake->m_isUpsideDown, mode});
-                else if (portal && !g_redoSpeeds) g_gravsBack.push_back({i, fake->m_isUpsideDown, mode});
+                else if (portal) g_gravsBack.push_back({i, fake->m_isUpsideDown, mode});
                 for (auto const& e : first ? g_gravsBack : g_gravs)
                     if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
             }
@@ -1894,7 +1898,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     if (tick == i) fake->updateTimeMod(speed, true);
                 if (fake->m_playerSpeed != speedWas) g_speeds.push_back({i, fake->m_playerSpeed});
             } else if (shared && src == m_player2) {
-                if (fake->m_playerSpeed != speedWas && !g_redoSpeeds) g_speedsBack.push_back({i, fake->m_playerSpeed});
+                if (fake->m_playerSpeed != speedWas) g_speedsBack.push_back({i, fake->m_playerSpeed});
                 for (auto const& [tick, speed] : g_speeds)
                     if (tick == i) fake->updateTimeMod(speed, true);
             }
@@ -2296,7 +2300,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     int from = g_resumeSlot;
     int const save = g_saveSlot;
     if (pair && from >= 0 && !layer->pairReady(from)) from = -1;
-    if (!g_redoSpeeds) { g_speedsBack.clear(); g_gravsBack.clear(); }
+    if (!g_redo) { g_speedsBack.clear(); g_gravsBack.clear(); }
     predictResume(from, save);
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
     bool const saved1 = g_saved;
@@ -2326,18 +2330,23 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         float y2 = 0.f, vy2 = 0.f;
         int flags2 = 0;
         bool stop2 = false;
+        // what player 1 just ran with; player 2 collects a fresh list
+        auto const usedSpeeds = g_speedsBack;
+        auto const usedGravs = g_gravsBack;
+        g_speedsBack.clear();
+        g_gravsBack.clear();
         predictResume(from < 0 ? -1 : from + SIM_SLOTS, saved1 ? save + SIM_SLOTS : -1);
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
         if (saved1 && !g_saved) layer->dropSlot(save);
         g_saved = saved1 && g_saved;
         // player 2 changed both players' speed or gravity: run the pair again
-        if ((!g_speedsBack.empty() || !g_gravsBack.empty()) && !g_redoSpeeds) {
+        if ((g_speedsBack != usedSpeeds || g_gravsBack != usedGravs) && g_redo < 4) {
             if (saved1) layer->dropSlot(save);
             if (auto trace = bot::trace()) trace->clear();
-            g_redoSpeeds = true;
+            g_redo++;
             predictResume(-1, save);
             int const again = predictPlan(pl, ticks, flips, y, vy, flags, stopped);
-            g_redoSpeeds = false;
+            g_redo--;
             return again;
         }
         g_ys2 = g_ys;
@@ -2388,6 +2397,7 @@ std::string driftTest(PlayLayer* pl) {
         g_splitAt = -1;
         int const lifeA = predictPlan(pl, TICKS, flips);
         auto const xs = g_xs, ys = g_ys, vys = g_vys;
+        auto const ys2 = g_ys2, vys2 = g_vys2;
         g_splitAt = SPLIT;
         int const lifeB = predictPlan(pl, TICKS, flips);
         g_splitAt = -1;
@@ -2398,6 +2408,11 @@ std::string driftTest(PlayLayer* pl) {
                 result = fmt::format("DRIFT at tick {} dx {:.4f} dy {:.4f} dv {:.4f}", i, dx, dy, dv);
                 break;
             }
+        }
+        for (size_t i = 0; result == "match" && i < std::min(ys2.size(), g_ys2.size()); i++) {
+            float const dy = g_ys2[i] - ys2[i], dv = g_vys2[i] - vys2[i];
+            if (dy != 0.f || dv != 0.f)
+                result = fmt::format("P2 DRIFT at tick {} dy {:.4f} dv {:.4f}", i, dy, dv);
         }
         if (result == "match" && lifeA != lifeB) result = "DIFFERENT END";
         if (static_cast<int>(xs.size()) <= SPLIT) result = "not tested (ended before the split)";
