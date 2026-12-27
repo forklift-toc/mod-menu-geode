@@ -61,6 +61,10 @@ static bool g_saved = false;
 // shared dual: speed portals only player 2 touched, fed back into player 1's run
 static std::vector<std::pair<int, float>> g_speedsBack;
 static bool g_redoSpeeds = false;
+// walked off an edge: the game still takes a ground jump while the fall is this slow
+// (seen for real at 0.57; a MISMATCH with sim st 1, real st 0 means it's too high)
+static bool g_ledge = false;
+static constexpr double LEDGE_FALL = 0.65;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
@@ -1032,6 +1036,7 @@ struct SimRun {
     char const* why = "";
     std::vector<RingObject*> touching;
     float corrFloor = 0.f, corrHeight = 0.f;
+    bool ledge = false;
     void save() {
         player = g_fakePlayer; src = g_src;
         dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
@@ -1041,6 +1046,7 @@ struct SimRun {
         why = g_stopWhy;
         touching = g_touching;
         corrFloor = g_corrFloor; corrHeight = g_corrHeight;
+        ledge = g_ledge;
     }
     void load() const {
         g_fakePlayer = player; g_src = src;
@@ -1051,6 +1057,7 @@ struct SimRun {
         g_stopWhy = why;
         g_touching = touching;
         g_corrFloor = corrFloor; g_corrHeight = corrHeight;
+        g_ledge = ledge;
     }
 };
 
@@ -1213,6 +1220,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_pressTick = -1000;
         g_stopWhy = "";
         g_corrHeight = 0.f;
+        g_ledge = false;
         g_srcMode = src->m_isShip ? 13 : src->m_isBall ? 47 : src->m_isBird ? 111 : src->m_isDart ? 660
             : src->m_isRobot ? 745 : src->m_isSpider ? 1331 : src->m_isSwing ? 1933 : 12;
         this->scanLevel(1 << 30); // finish the read if it is still going
@@ -1667,6 +1675,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 pressed = held;
                 if (held) {
                     g_pressTick = i;
+                    if (g_ledge) fake->m_isOnGround = true; // just off an edge
                     // like the game: an orb we are already in takes the click instead
                     // of a ground jump. The hidden player's own orb list stays empty
                     // (we intercept the touch), so hide the ground from pushButton
@@ -1692,7 +1701,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_xs.push_back(fake->getPositionX());
             g_ys.push_back(fake->getPositionY());
             g_vys.push_back(static_cast<float>(fake->m_yVelocity));
-            g_states.push_back((fake->m_isOnGround ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
+            g_states.push_back((fake->m_isOnGround || g_ledge ? 1 : 0) | (fake->m_isUpsideDown ? 2 : 0));
             g_grounds.push_back(fake->m_isOnGround ? static_cast<GameObject*>(fake->m_lastGroundObject) : nullptr);
             g_minis.push_back(fake->m_vehicleSize < 1.f);
             float const speedWas = fake->m_playerSpeed;
@@ -1723,6 +1732,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 && fake->m_isUpsideDown == wasFlipped
                 && (wasFlipped ? -fake->m_yVelocity : fake->m_yVelocity) > 2.0)
                 fake->m_yVelocity *= 0.25 / g_realDt;
+            {
+                double const fall = fake->m_isUpsideDown ? fake->m_yVelocity : -fake->m_yVelocity;
+                bool const walks = !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing);
+                bool const slow = walks && !fake->m_isOnGround && fake->m_isUpsideDown == wasFlipped
+                    && g_used.size() == usedBefore && fall >= 0.0 && fall <= LEDGE_FALL;
+                // starts only from the ground, so the top of a jump doesn't count
+                g_ledge = slow && (wasGround || g_ledge);
+            }
             // a passed-by-position trigger changes the level: unknown from here
             for (auto t : bot::triggers()) {
                 auto e = static_cast<EffectGameObject*>(t);
@@ -1926,7 +1943,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // only a cube in open air ignores a press
             bool cube = !(fake->m_isShip || fake->m_isBird || fake->m_isBall || fake->m_isDart
                 || fake->m_isRobot || fake->m_isSpider || fake->m_isSwing);
-            g_live.push_back(!cube || fake->m_isOnGround || g_onRing);
+            g_live.push_back(!cube || fake->m_isOnGround || g_ledge || g_onRing);
             // flew past a wanted portal? (taking a twin stacked beside it counts)
             if (g_missTick < 0) {
                 auto rect = fake->getObjectRect();
@@ -1979,7 +1996,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // report the game mode to the search
         int mode = fake->m_isShip ? 1 : fake->m_isBird ? 2 : fake->m_isBall ? 3 : fake->m_isDart ? 4
             : fake->m_isRobot ? 5 : fake->m_isSpider ? 6 : fake->m_isSwing ? 7 : 0;
-        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround ? 2 : 0) | (mode << 2);
+        if (flags) *flags = (fake->m_isUpsideDown ? 1 : 0) | (fake->m_isOnGround || g_ledge ? 2 : 0) | (mode << 2);
         g_simulating = false;
         // only count the ticks that were really checked
         if (g_fakeDead) {
