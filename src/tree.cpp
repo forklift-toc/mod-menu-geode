@@ -5,6 +5,7 @@
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include "bot.hpp"
+inline std::string g_treeLessons; // same variable as in shared.hpp
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -2110,4 +2111,4 @@ class $modify(TreeScheduler, CCScheduler) {
             CCScheduler::update(dt);
         }
     }
-};  
+};  .
