@@ -1,3 +1,4 @@
+
 #pragma once
 // shared by main.cpp, menu.cpp, macro.cpp and trajectory.cpp
 #include <Geode/Geode.hpp>
@@ -209,6 +210,7 @@ inline bool g_editorTest = false;     // an editor playtest is running
 
 // defined in trajectory.cpp
 std::string learnedText();
+inline std::string g_treeLessons;    // what Tree Search learned this session
 std::string driftTest(PlayLayer* pl);
 void refreshTrajectory(PlayLayer* pl);
 void drawBox(CCDrawNode* d, CCRect const& r, ccColor4F col, float width = 0.4f);
