@@ -1,3 +1,4 @@
+#include <Geode/ui/OverlayManager.hpp>
 #include "shared.hpp"
 
 // ---------------------------------------------------------------
@@ -1174,6 +1175,7 @@ protected:
 
     void onCopyLearned(CCObject*) {
         auto text = learnedText() + learned::bakeText(PlayLayer::get());
+        if (!g_treeLessons.empty()) text += "\n--- tree lessons ---\n" + g_treeLessons;
         if (text.empty()) {
             Notification::create("Nothing learned yet", NotificationIcon::Info, 1.5f)->show();
             return;
@@ -1572,11 +1574,10 @@ static bool iconWanted(CCNode* scene) {
     return !scene || !scene->getChildByType<LevelEditorLayer>(0);
 }
 
-static void attachIcon(CCScene* scene) {
-    if (!s_icon || !scene) return;
-    if (s_icon->getParent() == scene) return;
-    s_icon->removeFromParentAndCleanup(false);
-    scene->addChild(s_icon, 10000);
+// Drawn over every screen without being a child of the game's scenes,
+// so game code never finds it among a scene's children
+static void attachIcon() {
+    if (s_icon && !s_icon->getParent()) OverlayManager::get()->addChild(s_icon, 10000);
 }
 
 static void ensureIcon(CCScene* scene) {
@@ -1588,12 +1589,12 @@ static void ensureIcon(CCScene* scene) {
 
         if (Mod::get()->hasSetting("show-group-button")) {
             listenForSettingChanges<bool>("show-group-button", [](bool) {
-                if (s_icon) s_icon->setVisible(iconWanted(s_icon->getParent()));
+                if (s_icon) s_icon->setVisible(iconWanted(CCDirector::get()->getRunningScene()));
             });
         }
     }
     s_icon->setVisible(iconWanted(scene));
-    attachIcon(scene);
+    attachIcon();
 }
 
 // every scene change carries the icon along
