@@ -1,3 +1,4 @@
+
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -103,6 +104,11 @@ namespace {
 $on_mod(Loaded) {
     // a leftover live file means the last session never left its level properly
     g_crash = utils::file::readString(path("recon-live.txt")).unwrapOr("");
+    auto const tree = utils::file::readString(path("tree-live.txt")).unwrapOr("");
+    auto const hang = utils::file::readString(path("tree-hang.txt")).unwrapOr("");
+    if (!tree.empty() || !hang.empty()) g_crash += "\n=== TREE LOG (unsaved) ===\n" + tree + hang;
+    (void)utils::file::writeString(path("tree-live.txt"), "");
+    (void)utils::file::writeString(path("tree-hang.txt"), "");
     if (g_crash.empty()) return;
     (void)utils::file::writeString(path("recon-crash.txt"), g_crash);
     (void)utils::file::writeString(path("recon-live.txt"), "");
