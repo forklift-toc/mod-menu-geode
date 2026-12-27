@@ -4,7 +4,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 
 namespace {
-    enum Phase { OFF, ARMED, ONE, TWO };
+    enum Phase { OFF, ARMED, ONE, BETWEEN, TWO }; // BETWEEN: restarting for pass 2
     struct Input { int tick; bool down; int button; bool p1; };
     struct State {
         double x[2], y[2], vy[2];
@@ -141,7 +141,8 @@ class $modify(DetPlayer, PlayerObject) {
 class $modify(DetPlayLayer, PlayLayer) {
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (phase == ARMED) this->resetLevelFromStart();
+        // both passes start through the same full restart
+        if (phase == ARMED || phase == BETWEEN) this->resetLevelFromStart();
     }
     void resetLevel() {
         if (phase == ARMED) {
@@ -150,14 +151,16 @@ class $modify(DetPlayLayer, PlayLayer) {
             states.clear();
             pending.clear();
             tick = 0;
-        } else if (phase == ONE && tick > 0) {
+        } else if (phase == BETWEEN) {
             phase = TWO;
+            tick = 0;
+            next = 0;
+        } else if (phase == ONE && tick > 0) {
+            phase = BETWEEN;
             diedOne = (m_player1 && m_player1->m_isDead)
                 || (m_gameState.m_isDualMode && m_player2 && m_player2->m_isDead);
             wasReplaying = macro::replaying;
             macro::replaying = false;
-            tick = 0;
-            next = 0;
             say("Pass 2: replaying, don't touch");
         } else if (phase == TWO && tick > 0) {
             // pass 2 ended sooner than pass 1
@@ -172,7 +175,7 @@ class $modify(DetPlayLayer, PlayLayer) {
         PlayLayer::levelComplete();
     }
     void onQuit() {
-        if (phase == TWO && wasReplaying) macro::replaying = true;
+        if ((phase == BETWEEN || phase == TWO) && wasReplaying) macro::replaying = true;
         phase = OFF;
         PlayLayer::onQuit();
     }
@@ -193,7 +196,7 @@ class $modify(DetPause, PauseLayer) {
         auto pl = PlayLayer::get();
         if (!pl) return;
         if (phase != OFF) {
-            if (phase == TWO && wasReplaying) macro::replaying = true;
+            if ((phase == BETWEEN || phase == TWO) && wasReplaying) macro::replaying = true;
             phase = OFF;
             return say("Check cancelled");
         }
