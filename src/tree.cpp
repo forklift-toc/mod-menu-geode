@@ -457,7 +457,7 @@ namespace {
         if (stopped && predictYs().size() > 1 && isBad(predictXs().back(), predictYs().back())) return;
         // shared dual: player 2 can drift from the sim, so re-check from the real state often
         if (pl->m_gameState.m_isDualMode && !bot::split(pl))
-            upTo = std::min(upTo, 60 * bot::tickScale());
+            upTo = std::min(upTo, 24 * bot::tickScale());
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
@@ -556,6 +556,7 @@ namespace {
         simState = predictStates();
         simMini = predictMinis();
         simY2 = predictYs2();
+        simVy2 = predictVys2();
         recent.clear();
         recent2.clear();
         tolerated = false;
