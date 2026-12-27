@@ -4,7 +4,6 @@
 
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -566,7 +565,9 @@ static int g_srcMode = 0; // mode portal id matching the real player
 
 static void keepInCorridor(PlayerObject* p) {
     if (g_corrHeight <= 0.f) return;
-    float half = p->m_vehicleSize < 1.f ? 9.f : 15.f;
+    bool const mini = p->m_vehicleSize < 1.f;
+    // the real wave rests 10 from the floor, not 15 like the other modes
+    float half = mini ? 9.f : p->m_isDart ? 10.f : 15.f;
     float y = p->getPositionY();
     float low = g_corrFloor + half, high = g_corrFloor + g_corrHeight - half;
     // far outside in one tick means the limits are wrong: drop them
