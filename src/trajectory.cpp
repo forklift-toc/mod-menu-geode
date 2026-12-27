@@ -59,6 +59,9 @@ static bool g_saved = false;
 // shared dual: speed portals only player 2 touched, fed back into player 1's run
 static std::vector<std::pair<int, float>> g_speedsBack;
 static bool g_redoSpeeds = false;
+// shared dual: gravity portals one player takes turn the other the opposite way
+static std::vector<std::pair<int, bool>> g_gravs;     // player 1's: tick, flipped
+static std::vector<std::pair<int, bool>> g_gravsBack; // player 2's
 // walked off an edge: the game still takes a ground jump while the fall is this slow
 // (real jumps seen at 0.57 and 1.48; the exact limit is an estimate. A MISMATCH
 // with sim st 1, real st 0 while nothing is pressed means it's too high)
@@ -844,6 +847,27 @@ static bool touches(CCRect const& r, GameObject* obj);
 class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // the hidden player never sees coins, collectibles or dual portals
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
+        // D, H, J, F and S blocks. A moving one is tested where it will be on
+        // this tick, not where it is while the level is frozen
+        auto const specialBlock = [&](GameObject* obj) {
+            int const id = obj->m_objectID;
+            if (id != 1755 && id != 1859 && id != 1813 && id != 2866 && id != 1829) return;
+            auto box = player->getObjectRect();
+            if (g_predicting && bot::isMover(obj)) {
+                auto const move = bot::shift({obj, {0.f, 0.f}}, 0.f, g_simTick + 1);
+                box.origin.x -= move.x;
+                box.origin.y -= move.y;
+            }
+            if (!touches(box, obj)) return;
+            // D block: the wave may slide here instead of dying
+            if (id == 1755) player->m_stateDartSlide = 1;
+            // H block: hitting it with the head is safe. J block: a held button doesn't jump again
+            if (id == 1859) player->m_stateHitHead = 1;
+            if (id == 1813) player->m_stateNoAutoJump = 1;
+            // F block: a head hit flips gravity. S block: ends a dash
+            if (id == 2866) player->m_stateFlipGravity = 1;
+            if (id == 1829 && player->m_isDashing) player->stopDashing();
+        };
         if (!g_fakePlayer || player != g_fakePlayer || !objects) {
             GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
             return;
@@ -903,14 +927,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 }
                 continue;
             }
-            // D block: the wave may slide here instead of dying
-            if (id == 1755 && touches(player->getObjectRect(), obj)) player->m_stateDartSlide = 1;
-            // H block: hitting it with the head is safe. J block: a held button doesn't jump again
-            if (id == 1859 && touches(player->getObjectRect(), obj)) player->m_stateHitHead = 1;
-            if (id == 1813 && touches(player->getObjectRect(), obj)) player->m_stateNoAutoJump = 1;
-            // F block: a head hit flips gravity. S block: ends a dash
-            if (id == 2866 && touches(player->getObjectRect(), obj)) player->m_stateFlipGravity = 1;
-            if (id == 1829 && player->m_isDashing && touches(player->getObjectRect(), obj)) player->stopDashing();
+            specialBlock(obj);
             // blue pads can flip without bumpPlayer: remember them so a miss can be learned
             if (id == 67 && g_predicting) {
                 if (g_ghost.count(obj)) continue; // the real game didn't fire this one
@@ -933,6 +950,10 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             if (ghosted(player, obj)) continue;
             safe.push_back(obj);
         }
+        // a moving one may not be in the game's list yet when the path gets there
+        if (g_predicting)
+            for (auto const& m : bot::movers())
+                if (!m.obj->m_isNoTouch && !bot::offAt(m.obj, g_simTick + 1)) specialBlock(m.obj);
         bool const wasUp = player->m_isUpsideDown;
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
         if (player->m_isUpsideDown != wasUp)
@@ -1650,7 +1671,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
         g_predicting = true;
         bool const shared = m_gameState.m_isDualMode && !bot::split(this);
-        if (src == m_player1) g_speeds.clear();
+        if (src == m_player1) { g_speeds.clear(); g_gravs.clear(); }
         // portals ahead that would change the player's current state
         g_missTick = -1;
         std::vector<GameObject*> want;
@@ -1783,7 +1804,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 fake->m_yVelocity *= 0.25 / g_realDt;
             {
                 double const fall = fake->m_isUpsideDown ? fake->m_yVelocity : -fake->m_yVelocity;
-                bool const walks = !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing);
+                bool const walks = !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing
+                    || fake->m_isBall);
                 bool const slow = walks && !fake->m_isOnGround && fake->m_isUpsideDown == wasFlipped
                     && g_used.size() == usedBefore && fall >= 0.0 && fall <= LEDGE_FALL;
                 // starts only from the ground, so the top of a jump doesn't count
@@ -1841,6 +1863,23 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 main.load();
                 if (twin.dead) g_fakeDead = true;
                 if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
+            }
+            // gravity is only linked while both are in the same gamemode
+            if (shared && m_player2 && (src == m_player1 || src == m_player2)
+                && m_player1->m_isShip == m_player2->m_isShip && m_player1->m_isBall == m_player2->m_isBall
+                && m_player1->m_isBird == m_player2->m_isBird && m_player1->m_isDart == m_player2->m_isDart
+                && m_player1->m_isRobot == m_player2->m_isRobot && m_player1->m_isSpider == m_player2->m_isSpider
+                && m_player1->m_isSwing == m_player2->m_isSwing) {
+                bool const first = src == m_player1;
+                bool portal = false;
+                if (!g_flips.empty() && g_flips.back().first == i) {
+                    int const id = g_flips.back().second->m_objectID;
+                    portal = (id == 10 || id == 11 || id == 2926) && fake->m_isUpsideDown != wasFlipped;
+                }
+                if (portal && first) g_gravs.push_back({i, fake->m_isUpsideDown});
+                else if (portal && !g_redoSpeeds) g_gravsBack.push_back({i, fake->m_isUpsideDown});
+                for (auto const& [tick, flipped] : first ? g_gravsBack : g_gravs)
+                    if (tick == i) fake->flipGravity(!flipped, true);
             }
             // already dual: player 2 is predicted after player 1, on its speeds
             if (shared && src == m_player1) {
@@ -2250,7 +2289,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     int from = g_resumeSlot;
     int const save = g_saveSlot;
     if (pair && from >= 0 && !layer->pairReady(from)) from = -1;
-    if (!g_redoSpeeds) g_speedsBack.clear();
+    if (!g_redoSpeeds) { g_speedsBack.clear(); g_gravsBack.clear(); }
     predictResume(from, save);
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
     bool const saved1 = g_saved;
@@ -2284,8 +2323,8 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
         if (saved1 && !g_saved) layer->dropSlot(save);
         g_saved = saved1 && g_saved;
-        // player 2 changed both players' speed: run the pair again from the start
-        if (!g_speedsBack.empty() && !g_redoSpeeds) {
+        // player 2 changed both players' speed or gravity: run the pair again
+        if ((!g_speedsBack.empty() || !g_gravsBack.empty()) && !g_redoSpeeds) {
             if (saved1) layer->dropSlot(save);
             if (auto trace = bot::trace()) trace->clear();
             g_redoSpeeds = true;
