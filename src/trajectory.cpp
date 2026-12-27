@@ -6,6 +6,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -218,6 +219,8 @@ std::vector<char> const& predictMinis() { return g_minis; }
 std::vector<float> const& predictYs() { return g_ys; }
 static std::vector<float> g_ys2; // player 2 heights of the last prediction
 std::vector<float> const& predictYs2() { return g_ys2; }
+static std::vector<float> g_vys2; // player 2 speeds, for the log
+std::vector<float> const& predictVys2() { return g_vys2; }
 static std::vector<char> g_live;
 static bool g_onRing = false;
 static int g_ringClickTick = -1; // tick on which a click last fired an orb
@@ -2247,6 +2250,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
             return again;
         }
         g_ys2 = g_ys;
+        g_vys2 = g_vys;
         g_states2 = g_states;
         // whether each can act (spider: on ground) must keep branches apart
         g_otherBits = (click1 << 4) | ((flags2 & 31) << 8);
