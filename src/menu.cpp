@@ -107,9 +107,8 @@ namespace retro {
     static void darkField(TextInput* in) {
         in->getBGSprite()->setColor({255, 253, 248});
         in->getBGSprite()->setOpacity(255);
-        in->getInputNode()->setLabelNormalColor(INK);
-        in->getInputNode()->setLabelPlaceholderColor(MUTED);
-        in->setString(in->getString());
+        in->setTextColor({INK.r, INK.g, INK.b, 255});
+        in->setPlaceholderColor({MUTED.r, MUTED.g, MUTED.b, 255});
     }
 
     // Text ending in ": ON" / ": OFF" shows as a checkbox, anything else as a button.
@@ -1333,6 +1332,7 @@ protected:
         else m_mainLayer->runAction(zoom);
     }
 
+public:
     void show() override {
         m_noElasticity = true;
         Popup::show();
@@ -1342,6 +1342,7 @@ protected:
         this->zoomTo(1.f, 0.12f, nullptr);
     }
 
+protected:
     void finishClose() { Popup::onClose(nullptr); }
 
     // ---------- dragging the window ----------
