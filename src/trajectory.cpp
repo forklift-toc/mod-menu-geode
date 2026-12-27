@@ -103,12 +103,15 @@ void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_s
 int predictOrbMissed(int tick, PlayerObject* real) {
     for (auto const& [t, obj] : g_fired) {
         if (t != tick) continue;
+        // never write off a dash orb: it can follow the player, so one bad guess
+        // hid it from the sim for the rest of the level
+        if (obj->m_objectID == 1704 || obj->m_objectID == 1751) return 0;
         bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
         if (touching) {
             // held since before this search: any press made during it is still fine.
             // Pressed during it and refused all the same: it has to be newer than that
             auto const age = g_firedAge.find(obj);
-            int const limit = (age == g_firedAge.end() ? 1 << 30 : age->second) - 1;
+            int const limit = std::max(0, (age == g_firedAge.end() ? 1 << 30 : age->second) - 1);
             auto const had = g_fresh.find(obj);
             if (had != g_fresh.end() && had->second <= limit) return 0;
             g_fresh[obj] = limit;
@@ -809,6 +812,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                     player->flipGravity(!wasUp, true);
                     player->m_yVelocity = -v; // the flip halves it: set it again
                 }
+                // pink dash orb: flips gravity as it starts the dash
+                if (id == 1751 && player->m_isUpsideDown == wasUp) player->flipGravity(!wasUp, true);
                 player->m_stateRingJump = false; // click used up
                 g_ringClickTick = g_simTick;
                 if (g_predicting) {
