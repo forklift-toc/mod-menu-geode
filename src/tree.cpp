@@ -2111,4 +2111,4 @@ class $modify(TreeScheduler, CCScheduler) {
             CCScheduler::update(dt);
         }
     }
-};  .
+};  
