@@ -113,6 +113,7 @@ namespace {
         bool rolled = false;         // branches were cut: restart fully if they run out
         int wall = 0;                // farthest death by a grouped or moving object
         bool soft = false;           // that wall is unproven: walk up to it and look again
+        bool exactTried = false;     // dual: already searched again without saved states
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -238,6 +239,8 @@ namespace {
     bool mismatched = false;
     bool drifted = false;             // real player clearly left the route: don't reuse its rest
     bool relearn = false;             // the sim was just corrected: search this chunk again
+    float relearnX = -1e9f;           // where the last such restart happened
+    int relearnCount = 0;             // restarts in a row at that spot
     bool whole = false;               // setting: search on to the end of the level before playing
     int offset = 0;                   // ticks of the replayed route already played
     int firstOff = -1;                // route tick where the real y velocity first differed
@@ -424,58 +427,7 @@ namespace {
             for (auto& n : l.todo) n.slot = -1;
     }
 
-    // drop quick double toggles that change nothing about where the route ends up
-    void tidy(PlayLayer* pl, std::vector<int>& flips, int end) {
-        int const k = bot::tickScale();
-        auto run = [&](std::vector<int> const& f, float& y, float& vy, bool& stopped) {
-            stopped = false;
-            points.clear();
-            simulating = true;
-            predictResume(-1, -1);
-            int const got = predictPlan(pl, end + 1, f, &y, &vy, nullptr, &stopped);
-            simulating = false;
-            return got;
-        };
-        float y0 = 0.f, vy0 = 0.f;
-        bool stop0 = false;
-        int const got0 = run(flips, y0, vy0, stop0);
-        if (got0 < end) return;
-        float const other = predictOther().x;
-        auto const t0 = std::chrono::steady_clock::now();
-        for (size_t i = 0; i + 1 < flips.size();) {
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(60)) break;
-            if (flips[i + 1] - flips[i] > 8 * k) { i++; continue; }
-            auto f = flips;
-            f.erase(f.begin() + i, f.begin() + i + 2);
-            float y = 0.f, vy = 0.f;
-            bool stopped = false;
-            if (run(f, y, vy, stopped) >= got0 && stopped == stop0 && std::abs(y - y0) < 0.25f
-                && std::abs(vy - vy0) < 0.05f && std::abs(predictOther().x - other) < 0.25f)
-                flips = std::move(f);
-            else i++;
-        }
-        // two short taps become one longer tap between them: same height after,
-        // half the clicks
-        for (size_t i = 0; i + 3 < flips.size();) {
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(120)) break;
-            int const a = flips[i + 1] - flips[i], b = flips[i + 3] - flips[i + 2];
-            if (flips[i + 3] - flips[i] > 24 * k) { i++; continue; }
-            int const at = (flips[i] * a + flips[i + 2] * b) / std::max(1, a + b);
-            auto g = flips;
-            g[i] = at;
-            g[i + 1] = at + a + b;
-            g.erase(g.begin() + i + 2, g.begin() + i + 4);
-            float y = 0.f, vy = 0.f;
-            bool stopped = false;
-            if (std::is_sorted(g.begin(), g.end()) && run(g, y, vy, stopped) >= got0 && stopped == stop0
-                && std::abs(y - y0) < 0.6f && std::abs(vy - vy0) < 0.05f && std::abs(predictOther().x - other) < 0.6f)
-                flips = std::move(g);
-            else i++;
-        }
-    }
-
     void found(PlayLayer* pl, std::vector<int> flips, int upTo, int end) {
-        tidy(pl, flips, end);
         // replay the whole route once without saved states before trusting it
         bool stopped = false;
         points.clear();
@@ -721,6 +673,20 @@ namespace {
             c.todo = {root(c.startHeld)};
             return;
         }
+        // dual saved states may drift and hide the only route: one exact pass
+        if (pl->m_gameState.m_isDualMode && !bot::split(pl) && !c.exactTried) {
+            c.exactTried = c.replayOnly = true;
+            c.sims = c.best = c.stale = c.jumps = c.dry = 0;
+            c.seen.clear();
+            c.orbs.clear();
+            c.orbSeen.clear();
+            c.spams.clear();
+            c.spamSeen.clear();
+            c.late.clear();
+            c.shelf.clear();
+            c.todo = {root(c.startHeld)};
+            return;
+        }
         if (goSoft(c)) return;
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
@@ -772,32 +738,18 @@ namespace {
         }
         // The sim says nothing survives, but it can be wrong (it has rejected
         // stretches the real player then walked through). Before going back, let
-        // the real game try: the last search's route, then the farthest branch,
-        // then no new clicks at all
-        // nor when everything dies almost at once: a guess just repeats that death
-        while (!chunks.back().split && c.probes < 3 && (wave || c.best >= 24 * k)) {
-            int const kind = c.probes++;
-            // nothing got even one step in: blind guesses only waste a death
-            if (kind > 0 && (c.best == 0 || wave)) continue;
-            // on the ground modes these guesses have died exactly where the sim said
-            auto const who = cur ? game->m_player2 : game->m_player1;
-            if (kind > 0 && !(who->m_isShip || who->m_isDart || who->m_isBird || who->m_isSwing)) continue;
-            std::vector<int> flips;
-            int len = COMMIT * k;
-            if (kind == 0) {
-                if (c.trustLen <= 0) continue;
-                flips = c.trust;
-                len = c.trustLen;
-            } else if (kind == 1) flips = c.bestFlips;
-            // surviving a guess that stops before the predicted death proves nothing,
-            // and it puts a checkpoint right in front of that death
-            if (kind == 0 && len <= c.best + 12 * k) continue;
-            // these clicks already killed the real player
-            if (repeats(c.fails, flips, len + 4 * k) >= 0) continue;
-            note(fmt::format("PROBE chunk {} guess {} playing {} ticks", chunks.size(), kind, len));
-            // a guess is never carried forward
-            playReal(pl, c, std::move(flips), len, kind == 0 ? len : 0);
-            return;
+        // the real game try the last search's route. Other guesses always died
+        // exactly where the sim said, so they are no longer played
+        if (!chunks.back().split && c.probes < 1 && (wave || c.best >= 24 * k)) {
+            c.probes++;
+            int const len = c.trustLen;
+            // a guess that stops before the predicted death proves nothing, and
+            // these clicks may already have killed the real player
+            if (len > 0 && len > c.best + 12 * k && repeats(c.fails, c.trust, len + 4 * k) < 0) {
+                note(fmt::format("PROBE chunk {} playing {} ticks", chunks.size(), len));
+                playReal(pl, c, c.trust, len, len);
+                return;
+            }
         }
         if (chunks.size() == 1) {
             if (!helping && c.best > 0) {
@@ -905,6 +857,8 @@ namespace {
         farthest = 0;
         farKill.clear();
         relearn = false;
+        relearnX = -1e9f;
+        relearnCount = 0;
         bad.clear();
         proven.clear();
         blind = false;
@@ -1025,8 +979,7 @@ namespace {
         // don't replay the whole route for every orb press: start from the deepest
         // saved state on this branch that shares its clicks and comes before the press
         int from = -1;
-        // both players on one button: saved states drift, so always replay
-        if (!c.replayOnly && (!pl->m_gameState.m_isDualMode || bot::split(pl))) {
+        if (!c.replayOnly) {
             for (size_t d = c.todo.size(); d-- > 0;) {
                 auto const& n = c.todo[d];
                 if (n.tick > press - k || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
@@ -1099,6 +1052,18 @@ namespace {
             }
     }
 
+    // deepest saved state on this branch that shares these clicks and is before "before"
+    int savedBefore(Lane const& c, std::vector<int> const& flips, int before) {
+        if (c.replayOnly) return -1;
+        for (size_t d = c.todo.size(); d-- > 0;) {
+            auto const& n = c.todo[d];
+            if (n.tick > before || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
+            auto const cut = std::lower_bound(flips.begin(), flips.end(), n.tick);
+            if (std::equal(flips.begin(), cut, n.flips.begin(), n.flips.end())) return n.slot;
+        }
+        return -1;
+    }
+
     void trySpam(PlayLayer* pl, Lane& c) {
         int const end = c.spams.front().first;
         auto flips = std::move(c.spams.front().second);
@@ -1108,12 +1073,16 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
-        predictResume(-1, -1);
+        // every pattern starts 48 steps before its end: resume from before that
+        predictResume(savedBefore(c, flips, end - 48 * bot::tickScale()), -1);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
         simulating = false;
         c.sims++;
+        c.stale++;
         total++;
-        simTicks += std::max(0, got);
+        simTicks += std::max(0, got - predictResumeTick());
+        int const miss = predictMissed();
+        if (miss >= 0 && miss < got && c.dec > bot::tickScale()) { got = miss; stopped = false; }
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
         avoid(pl, c, got, stopped);
@@ -1317,8 +1286,8 @@ namespace {
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
         // wave resumes too: found() replays the whole route before playing it, and
         // sets replayOnly if a saved state turns out to be wrong
-        bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
-        bool const noSaves = dual || c.replayOnly;
+        // dual uses them too: found() replays every route in full before playing it
+        bool const noSaves = c.replayOnly;
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
@@ -1652,7 +1621,9 @@ class $modify(TreePlayer, PlayerObject) {
                 note(fmt::format("LEARNED early size portal at x {:.1f}", getPositionX()));
             }
             // stacked orbs: the game didn't end up where firing all of them would
-            if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
+            // once the height is off, a speed difference says nothing about orbs
+            bool const onPath = i < simY.size() && std::abs(getPositionY() - simY[i]) <= 3.f;
+            if (onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (predictStacked(now) || predictStacked(now - 1)) {
                     relearn = !realRun;
@@ -1660,7 +1631,7 @@ class $modify(TreePlayer, PlayerObject) {
                 }
             }
             // the sim fired an orb 2 ticks ago and the game didn't
-            if (i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
+            if (onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.4f) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (firstOff < 0) firstOff = now;
                 // blame the orb only if the game carried on as if nothing fired
@@ -1808,7 +1779,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             // ours can vanish from the list while others stay: put it back, last,
             // so the game loads it. An empty list is a real full restart
             CCObject* ours = chunks.back().cp.data();
-            if (ours && m_checkpointArray && m_checkpointArray->count() > 0
+            // DEAD = the search asked for this reset, so it is not a menu restart
+            if (ours && m_checkpointArray && (m_checkpointArray->count() > 0 || phase == DEAD)
                 && !m_checkpointArray->containsObject(ours)) {
                 note(fmt::format("CHECKPOINT restored: chunk {}, {} in list", chunks.size(), m_checkpointArray->count()));
                 m_checkpointArray->addObject(ours);
@@ -1984,6 +1956,17 @@ class $modify(TreeHold, GJBaseGameLayer) {
 class $modify(TreeScheduler, CCScheduler) {
     void update(float dt) {
         auto pl = PlayLayer::get();
+        // early, late, early... at one portal never settles: after 3 restarts
+        // at the same spot, play on and let the real game decide
+        if (relearn && phase == PLAY && pl && pl->m_player1) {
+            float const x = pl->m_player1->getPositionX();
+            if (std::abs(x - relearnX) > 60.f) relearnCount = 0;
+            relearnX = x;
+            if (++relearnCount > 3) {
+                relearn = false;
+                note(fmt::format("RELEARN limit at x {:.1f}, playing on", x));
+            }
+        }
         // don't play on (or checkpoint) a route built on the old guess
         if (relearn && phase == PLAY && pl && !pl->m_isPaused && !chunks.empty()) {
             relearn = false;
@@ -2062,5 +2045,13 @@ class $modify(TreeScheduler, CCScheduler) {
             if (phase == SEARCH) treeLabel->setString(fmt::format("Tree: searching, {} tries, {:.0f}/s", total, rate()).c_str());
         }
         CCScheduler::update(dt);
+        // play finished routes faster: extra whole updates with the same dt
+        if (phase == OFF) return;
+        int const speed = static_cast<int>(Mod::get()->getSettingValue<int64_t>("tree-play-speed"));
+        for (int n = 1; n < speed; n++) {
+            auto now = PlayLayer::get();
+            if (!now || now->m_isPaused || relearn || (phase != PLAY && phase != DEAD)) break;
+            CCScheduler::update(dt);
+        }
     }
 };  
