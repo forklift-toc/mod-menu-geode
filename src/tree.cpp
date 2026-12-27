@@ -464,8 +464,12 @@ namespace {
         }
         // unknown ahead: walk only as far as the sim got, never past it
         if (stopped) upTo = std::min(upTo, end);
+        // the sim can't see past a dual portal in some cases (2-player levels), so
+        // when it is this close, fly through it for real and search from inside
+        bool const atDual = stopped && std::string(predictWhy()) == "dual portal"
+            && end <= 48 * bot::tickScale();
         // the sim checked nothing: never walk into that blind
-        if (end <= 0) return;
+        if (end <= 0 && !atDual) return;
         // these clicks already killed the real player: never play them again
         if (repeats(chunks.back().lane[cur].fails, flips, std::max(got, upTo)) >= 0) return;
         // died there before: find another way in
@@ -479,6 +483,7 @@ namespace {
         // click for real, then search again from the changed level
         if (stopped && std::string(predictWhy()) == "toggle orb")
             upTo = end + 4 * bot::tickScale();
+        if (atDual) upTo = end + 12 * bot::tickScale();
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
