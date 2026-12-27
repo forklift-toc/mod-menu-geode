@@ -55,6 +55,31 @@ namespace retro {
             float const k = r - std::max(0.f, edge);
             return r - std::sqrt(std::max(0.f, r * r - k * k));
         };
+        // One flat colour: draw a single outline. Overlapping strip edges would
+        // stack up see-through colour until it looks almost solid.
+        auto const& first = stops.front().second;
+        auto const& last = stops.back().second;
+        if (stops.size() == 2 && first.r == last.r && first.g == last.g && first.b == last.b) {
+            std::vector<CCPoint> pts;
+            auto corner = [&](float cx, float cy, float r, float from) {
+                for (int i = 0; i <= 8; i++) {
+                    float const t = from + i * (1.5707963f / 8);
+                    CCPoint const p = {cx + r * std::cos(t), cy + r * std::sin(t)};
+                    // skip repeated points (square corners, pill ends)
+                    if (pts.empty() || std::abs(pts.back().x - p.x) + std::abs(pts.back().y - p.y) > 0.05f)
+                        pts.push_back(p);
+                }
+            };
+            float const rb = std::clamp(rBottom, 0.f, std::min(w, h) / 2);
+            float const rt = std::clamp(rTop, 0.f, std::min(w, h) / 2);
+            corner(x + w - rt, y + h - rt, rt, 0.f);
+            corner(x + rt, y + h - rt, rt, 1.5707963f);
+            corner(x + rb, y + rb, rb, 3.1415927f);
+            corner(x + w - rb, y + rb, rb, 4.712389f);
+            ccColor4F const f = {first.r / 255.f * alpha, first.g / 255.f * alpha, first.b / 255.f * alpha, alpha};
+            d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), f, 0.f, f);
+            return;
+        }
         for (int i = 0; i < n; i++) {
             float const lo = i * step, hi = lo + step;
             float const a = inset(lo), b = inset(hi);
