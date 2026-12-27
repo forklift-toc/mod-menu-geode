@@ -132,6 +132,11 @@ namespace tree {
 }
 
 // Trial and error: plays the real game in practice mode, no simulation
+namespace platformer {
+    bool isOn();
+    void toggle();
+}
+
 namespace brute {
     bool isOn();
     void toggle(); // needs practice mode to switch on
