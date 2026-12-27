@@ -1809,8 +1809,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // the game dashes on the click itself if we're already on a dash orb. The
             // touch list can miss that first contact, so test the boxes directly
             for (auto o : m_fields->catchers) {
-                if ((o->m_objectID != 1704 && o->m_objectID != 1751) || bot::isMover(o)) continue;
-                if (!touches(fake->getObjectRect(), o)) continue;
+                if (o->m_objectID != 1704 && o->m_objectID != 1751) continue;
+                // a dash orb locked to the player's x goes where the sim goes,
+                // not where it sits while the level is frozen
+                bool const follows = std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
+                if (bot::isMover(o) && !follows) continue;
+                auto box = fake->getObjectRect();
+                if (follows) {
+                    box.origin.x -= fake->getPositionX() - o->getPositionX();
+                    for (auto const& m : bot::movers())
+                        if (m.obj == o) box.origin.y -= bot::shift(m, fake->getPositionX(), i + 1).y;
+                }
+                if (!touches(box, o)) continue;
                 auto const ring = static_cast<RingObject*>(o);
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
@@ -2034,7 +2044,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 static std::set<int> const orbIds = {36, 84, 141, 1022, 1330, 1333, 1594, 1704, 1751, 3004, 3027};
                 if (orbIds.count(m.obj->m_objectID)) {
                     // test the orb where it will be on this tick
-                    auto const shifted = bot::shift(m, fake->getPositionX(), i + 1);
+                    auto shifted = bot::shift(m, fake->getPositionX(), i + 1);
+                    int const id = m.obj->m_objectID;
+                    if ((id == 1704 || id == 1751) && std::abs(m.obj->getPositionX() - src->getPositionX()) < 10.f)
+                        shifted.x = fake->getPositionX() - m.obj->getPositionX();
                     auto box = fake->getObjectRect();
                     box.origin.x -= shifted.x;
                     box.origin.y -= shifted.y;
