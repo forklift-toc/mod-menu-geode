@@ -120,7 +120,7 @@ namespace {
 
     // ---- moving objects ---------------------------------------------------
 
-    struct Seen { CCPoint pos; double t = 0.0; CCPoint vel{0.f, 0.f}; int hot = 0; };
+    struct Seen { CCPoint pos; double t = 0.0; CCPoint vel{0.f, 0.f}; int hot = 0; double since = 0.0; };
     std::vector<GameObject*> close, trig;
     std::vector<bot::Mover> moving;
     std::unordered_set<GameObject*> movingSet; // fast lookup for the predictor
@@ -268,25 +268,32 @@ namespace {
                 t.erase(from, t.end());
             }
             // a reload empties "watch", so a new entry counts as one too
-            auto const [entry, fresh] = watch.try_emplace(obj, Seen{pos, now});
+            auto const [entry, fresh] = watch.try_emplace(obj, Seen{pos, now, CCPoint(0.f, 0.f), 0, now});
             auto& w = entry->second;
             double dt = now - w.t;
             if (dt > 1e-5) {
+                // w.pos is where it was last seen to move, so slow drift adds up
+                // over frames instead of being thrown away
                 bool moved = std::abs(pos.x - w.pos.x) > 0.05f || std::abs(pos.y - w.pos.y) > 0.05f;
+                double const still = now - w.since;
                 if (moved) {
-                    w.vel.x = static_cast<float>((pos.x - w.pos.x) / dt);
-                    w.vel.y = static_cast<float>((pos.y - w.pos.y) / dt);
+                    double const span = std::max(dt, std::min(still, 0.25));
+                    w.vel.x = static_cast<float>((pos.x - w.pos.x) / span);
+                    w.vel.y = static_cast<float>((pos.y - w.pos.y) / span);
                     w.hot = 60;
-                } else {
+                    w.pos = pos;
+                    w.since = now;
+                } else if (still > 0.25 || std::hypot(w.vel.x, w.vel.y) * still > 0.1) {
+                    // at its last speed it would have moved by now: it stopped
                     w.vel.x = 0.f;
                     w.vel.y = 0.f;
                     if (w.hot > 0) w.hot--;
                 }
-                w.pos = pos;
                 w.t = now;
             } else if (dt < -1e-5) { // time went backwards (checkpoint, reset)
                 w.pos = pos;
                 w.t = now;
+                w.since = now;
                 w.vel.x = 0.f;
                 w.vel.y = 0.f;
                 w.hot = 0;
