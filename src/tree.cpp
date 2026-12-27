@@ -933,6 +933,7 @@ namespace {
         simulating = false;
         soften(c, got, end, stopped);
         c.sims++;
+        c.stale++; // orb tries count towards a stall too
         total++;
         orbTries++;
         simTicks += std::max(0, got - predictResumeTick());
@@ -977,7 +978,7 @@ namespace {
             };
             int base = need(p);
             if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2) {
-                base = std::min(base, need(pl->m_player2));
+                base = std::min({base, need(pl->m_player2), 4});
                 note(fmt::format("DUAL p2 {}", where(pl, pl->m_player2)));
             }
             c.dec = base * k;
