@@ -74,7 +74,7 @@ static std::vector<GravEvent> g_gravsBack; // player 2's
 // (real jumps seen at 0.57 and 1.48; the exact limit is an estimate. A MISMATCH
 // with sim st 1, real st 0 while nothing is pressed means it's too high)
 static bool g_ledge = false;
-static constexpr double LEDGE_FALL = 1.9;
+static constexpr double LEDGE_FALL = -1.0; // off: a later log showed the game refusing these jumps
 // shared dual: player 2's line, drawn beside player 1's
 static std::vector<cocos2d::CCPoint> g_path2;
 std::vector<cocos2d::CCPoint> const& predictPath2() { return g_path2; }
