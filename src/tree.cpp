@@ -36,6 +36,7 @@ GameObject* predictPhantom(int tick, float x, float simY, bool flipped);
 bool predictEarly(int tick);
 int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
+void predictForgetZones();
 void predictKillZone(float x, float y, bool floor);
 void predictKillSpot(float x, float y, bool floor);
 void predictKillBox(cocos2d::CCRect const& box, float x);
@@ -66,7 +67,11 @@ namespace {
     constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
 
     using Key = std::tuple<int, long, long, long, long, int, bool, long>;
-    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; unsigned stamp = 0; };
+    struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; unsigned stamp = 0;
+        int step = 0;           // finer split length, 0 = the normal one
+        int lived = 0;          // farthest either choice got
+        bool grew = false;      // a choice survived
+        bool useless = false; };  // pressing does nothing here
     // a real death: the clicks that led to it, and when it happened
     // skip: clicks this close to the death don't count (-1 = margin())
     struct Fail { std::vector<int> flips; int tick; int skip = -1; bool died = false; };
@@ -90,6 +95,8 @@ namespace {
         std::vector<int> known;      // remembered route the sim refused
         int knownLen = 0;
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
+        std::deque<std::pair<int, std::vector<int>>> spams; // end tick, clicks
+        std::set<int> spamSeen;      // areas that already got spam patterns
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
         int carryLen = 0;
@@ -417,7 +424,58 @@ namespace {
             for (auto& n : l.todo) n.slot = -1;
     }
 
-    void found(PlayLayer* pl, std::vector<int> const& flips, int upTo, int end) {
+    // drop quick double toggles that change nothing about where the route ends up
+    void tidy(PlayLayer* pl, std::vector<int>& flips, int end) {
+        int const k = bot::tickScale();
+        auto run = [&](std::vector<int> const& f, float& y, float& vy, bool& stopped) {
+            stopped = false;
+            points.clear();
+            simulating = true;
+            predictResume(-1, -1);
+            int const got = predictPlan(pl, end + 1, f, &y, &vy, nullptr, &stopped);
+            simulating = false;
+            return got;
+        };
+        float y0 = 0.f, vy0 = 0.f;
+        bool stop0 = false;
+        int const got0 = run(flips, y0, vy0, stop0);
+        if (got0 < end) return;
+        float const other = predictOther().x;
+        auto const t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i + 1 < flips.size();) {
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(60)) break;
+            if (flips[i + 1] - flips[i] > 8 * k) { i++; continue; }
+            auto f = flips;
+            f.erase(f.begin() + i, f.begin() + i + 2);
+            float y = 0.f, vy = 0.f;
+            bool stopped = false;
+            if (run(f, y, vy, stopped) >= got0 && stopped == stop0 && std::abs(y - y0) < 0.25f
+                && std::abs(vy - vy0) < 0.05f && std::abs(predictOther().x - other) < 0.25f)
+                flips = std::move(f);
+            else i++;
+        }
+        // two short taps become one longer tap between them: same height after,
+        // half the clicks
+        for (size_t i = 0; i + 3 < flips.size();) {
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(120)) break;
+            int const a = flips[i + 1] - flips[i], b = flips[i + 3] - flips[i + 2];
+            if (flips[i + 3] - flips[i] > 24 * k) { i++; continue; }
+            int const at = (flips[i] * a + flips[i + 2] * b) / std::max(1, a + b);
+            auto g = flips;
+            g[i] = at;
+            g[i + 1] = at + a + b;
+            g.erase(g.begin() + i + 2, g.begin() + i + 4);
+            float y = 0.f, vy = 0.f;
+            bool stopped = false;
+            if (std::is_sorted(g.begin(), g.end()) && run(g, y, vy, stopped) >= got0 && stopped == stop0
+                && std::abs(y - y0) < 0.6f && std::abs(vy - vy0) < 0.05f && std::abs(predictOther().x - other) < 0.6f)
+                flips = std::move(g);
+            else i++;
+        }
+    }
+
+    void found(PlayLayer* pl, std::vector<int> flips, int upTo, int end) {
+        tidy(pl, flips, end);
         // replay the whole route once without saved states before trusting it
         bool stopped = false;
         points.clear();
@@ -632,6 +690,8 @@ namespace {
         c.seen.clear();
         c.orbs.clear();
         c.orbSeen.clear();
+        c.spams.clear();
+        c.spamSeen.clear();
         c.late.clear();
         c.shelf.clear();
         c.todo = {Node{{}, 0, c.startHeld}};
@@ -654,6 +714,8 @@ namespace {
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
+            c.spams.clear();
+            c.spamSeen.clear();
             c.late.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
@@ -680,6 +742,8 @@ namespace {
             c.seen.clear();
             c.orbs.clear();
             c.orbSeen.clear();
+            c.spams.clear();
+            c.spamSeen.clear();
             c.late.clear();
             c.shelf.clear();
             c.todo = {root(c.startHeld)};
@@ -1015,6 +1079,57 @@ namespace {
         c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
     }
 
+    // wave: regular spam as one move, at several rates, including uneven ones
+    void queueSpam(Lane& c, Node const& n) {
+        int const k = bot::tickScale();
+        if (!c.spamSeen.insert(n.tick / (24 * k)).second) return;
+        int const end = std::min(n.tick + 48 * k, horizon());
+        std::pair<int, int> const rates[] = {{1,1},{2,2},{3,3},{4,4},{6,6},{8,8},{12,12},{16,16},
+            {2,1},{1,2},{3,2},{2,3},{4,3},{3,4}};
+        for (auto [a, b] : rates)
+            for (int first = 0; first < 2; first++) {
+                auto f = n.flips;
+                bool down = n.held;
+                if (down != (first == 0)) { f.push_back(n.tick); down = !down; }
+                for (int t = n.tick + (down ? a : b); t < end; t += down ? a : b) {
+                    f.push_back(t);
+                    down = !down;
+                }
+                c.spams.push_back({end, std::move(f)});
+            }
+    }
+
+    void trySpam(PlayLayer* pl, Lane& c) {
+        int const end = c.spams.front().first;
+        auto flips = std::move(c.spams.front().second);
+        c.spams.pop_front();
+        float y = 0.f, vy = 0.f;
+        int flags = 0;
+        bool stopped = false;
+        points.clear();
+        simulating = true;
+        predictResume(-1, -1);
+        int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
+        simulating = false;
+        c.sims++;
+        total++;
+        simTicks += std::max(0, got);
+        int const dies = repeats(c.fails, flips, got);
+        if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
+        avoid(pl, c, got, stopped);
+        if (got < end || stopped) return;
+        bool const down = c.startHeld != (flips.size() % 2 == 1);
+        Key const key = makeKey(end, y, vy, 0.05f, flags, down);
+        if (!c.seen.insert(key).second) return;
+        if (end > c.best) {
+            c.best = end;
+            c.bestFlips = flips;
+            c.stale = c.jumps = c.dry = 0;
+            progress(chunks.back().time + end * bot::stepSeconds());
+        }
+        c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
+    }
+
     // grow one branch
     void advance(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
@@ -1159,8 +1274,23 @@ namespace {
         }
         // finest step and still no farther after many jumps: the mistake is earlier
         if (c.dec <= std::max(1, k / 4) && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
+        if (!c.spams.empty() && c.sims < MAX_SIMS && c.sims % 3 == 0) return trySpam(pl, c);
         auto& n = c.todo.back();
-        if (n.next > 1) { c.todo.pop_back(); return; }
+        if (n.next > 1) {
+            // both choices died almost at once: split finer right here, down to
+            // one tick, instead of waiting for a whole finer pass
+            auto const who = cur ? pl->m_player2 : pl->m_player1;
+            int const used = n.step ? n.step : c.dec;
+            bool const air = who->m_isDart || who->m_isShip || who->m_isSwing;
+            if (air && !n.grew && !n.useless && used > 1 && n.lived - n.tick < 4 * used) {
+                if (who->m_isDart) queueSpam(c, n);
+                n.step = used / 2;
+                n.next = 0;
+                return;
+            }
+            c.todo.pop_back();
+            return;
+        }
         // after failures, try some splits press-first, so the search doesn't
         // keep walking into the same path. Both choices are still tried
         bool const swap = variety && ((static_cast<unsigned>(n.tick) * 2654435761u + variety * 40503u * 65537u) >> 16) % 4 == 0;
@@ -1175,7 +1305,7 @@ namespace {
         auto limit = [&](int m) {
             return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
         };
-        int const step = std::min(limit(at), limit(mode2(n.key)));
+        int const step = n.step ? n.step : std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
 
         float y = 0.f, vy = 0.f;
@@ -1211,6 +1341,9 @@ namespace {
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
         avoid(pl, c, got, stopped);
+        // n is still valid: nothing has been added to the list yet
+        n.lived = std::max(n.lived, got);
+        if (got >= end) n.grew = true;
 
         if (logging()) {
             if (got > farthest && !predictXs().empty()) {
@@ -1238,7 +1371,7 @@ namespace {
             bool useless = true;
             for (int i = std::max(0, from - 1); i < end && i < static_cast<int>(live.size()); i++)
                 if (live[i]) useless = false;
-            if (useless) n.next = 2;
+            if (useless) { n.next = 2; n.useless = true; }
         }
 
         if (got < end && !stopped) return;
@@ -1304,6 +1437,7 @@ namespace tree {
         note(fmt::format("TAPE {} moving objects", recorder::movingCount()));
         for (auto const& line : recorder::mismatches()) note(line);
 
+        predictForgetZones(); // deaths from an earlier search must not block this one
         cur = 0;
         relearn = false;
         whole = Mod::get()->getSettingValue<bool>("tree-whole-level");
@@ -1326,6 +1460,11 @@ class $modify(TreePlayer, PlayerObject) {
                 getPositionX(), getPositionY(), static_cast<double>(m_yVelocity), +jumpinput::holding(this)));
         }
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
+            static float lastDt = 0.f;
+            if (logging() && std::abs(dt - lastDt) > 0.0005f) {
+                note(fmt::format("STEP dt {:.5f} (was {:.5f}) tick {}", dt, lastDt, tickNo));
+                lastDt = dt;
+            }
             auto& ch = chunks.back();
             // the button can be lost after a respawn: match what the sim assumed
             if (tickNo == 0) {
@@ -1865,6 +2004,8 @@ class $modify(TreeScheduler, CCScheduler) {
                 l.rolled = l.todo.size() > 1;
                 l.orbs.clear();
                 l.orbSeen.clear();
+                l.spams.clear();
+                l.spamSeen.clear();
                 l.late.clear();
                 l.shelf.clear();
                 l.carry.clear();
