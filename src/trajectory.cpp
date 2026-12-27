@@ -58,6 +58,9 @@ static std::vector<std::pair<int, float>> g_speeds; // dual: player 1's speed ch
 static float g_twinY = 0.f; // second player created by a dual portal mid-simulation
 static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
+// shared dual: speed portals only player 2 touched, fed back into player 1's run
+static std::vector<std::pair<int, float>> g_speedsBack;
+static bool g_redoSpeeds = false;
 void predictResume(int from, int save) { g_resumeSlot = from; g_saveSlot = save; }
 int predictResumeTick() { return g_startedAt; }
 void predictLenient(bool on) { g_lenient = on; }
@@ -1546,6 +1549,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         }
     }
 
+    // a dual state is only usable if both halves were saved at the same tick
+    bool pairReady(int slot) {
+        auto& s = m_fields->slots;
+        return s.size() > static_cast<size_t>(slot + SIM_SLOTS) && s[slot].tick > 0
+            && s[slot + SIM_SLOTS].tick == s[slot].tick;
+    }
+
+    void dropSlot(int slot) {
+        auto& s = m_fields->slots;
+        if (slot >= 0 && s.size() > static_cast<size_t>(slot)) s[slot].tick = -1;
+    }
+
     // run the hidden player, flipping jump at these ticks; returns ticks survived
     int predict(PlayerObject* src, bool draw, int ticks, std::vector<int> const& flips,
                 float* y, float* vy, int* flags, bool* stopped) {
@@ -1558,8 +1573,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         float startX = src->getPositionX();
         float const dir = src->m_isGoingLeft ? -1.f : 1.f;
         auto& slots = m_fields->slots;
-        if (slots.empty()) slots.resize(SIM_SLOTS);
-        SimSlot* from = g_resumeSlot >= 0 ? &slots[g_resumeSlot] : nullptr;
+        if (slots.empty()) slots.resize(SIM_SLOTS * 2);
+        SimSlot* from = g_resumeSlot >= 0 && slots[g_resumeSlot].tick >= 0 ? &slots[g_resumeSlot] : nullptr;
         g_saved = false;
         g_startedAt = from ? from->tick : 0;
         if (from) { // carry on from a saved state, the same copy the drift test checks
@@ -1762,11 +1777,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (twin.stop) { g_fakeStop = true; g_stopWhy = twin.why; }
             }
             // already dual: player 2 is predicted after player 1, on its speeds
-            if (shared && src == m_player1 && fake->m_playerSpeed != speedWas)
-                g_speeds.push_back({i, fake->m_playerSpeed});
-            else if (shared && src == m_player2)
+            if (shared && src == m_player1) {
+                for (auto const& [tick, speed] : g_speedsBack)
+                    if (tick == i) fake->updateTimeMod(speed, true);
+                if (fake->m_playerSpeed != speedWas) g_speeds.push_back({i, fake->m_playerSpeed});
+            } else if (shared && src == m_player2) {
+                if (fake->m_playerSpeed != speedWas && !g_redoSpeeds) g_speedsBack.push_back({i, fake->m_playerSpeed});
                 for (auto const& [tick, speed] : g_speeds)
                     if (tick == i) fake->updateTimeMod(speed, true);
+            }
             auto body = fake->getObjectRect();
             bool gone = false; // player 2 reached the exit portal
             for (auto portal : m_fields->duals) {
@@ -2150,7 +2169,17 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         if (stopped) *stopped = stop;
         return life;
     }
+    // dual on one button: each player is saved in its own half of the slots
+    bool const pair = pl->m_gameState.m_isDualMode && pl->m_player2;
+    int from = g_resumeSlot;
+    int const save = g_saveSlot;
+    if (pair && from >= 0 && !layer->pairReady(from)) from = -1;
+    if (!g_redoSpeeds) g_speedsBack.clear();
+    predictResume(from, save);
     int life = layer->predict(pl->m_player1, true, ticks, flips, y, vy, flags, &stop);
+    bool const saved1 = g_saved;
+    // one player only: the other half of this slot is now out of date
+    if (!pair && saved1) layer->dropSlot(save + SIM_SLOTS);
     g_other = CCPoint(g_twinY, 0.f);
     g_ys2.clear();
     // dual mode: run player 2 on the same clicks and keep the worse result
@@ -2175,7 +2204,20 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         float y2 = 0.f, vy2 = 0.f;
         int flags2 = 0;
         bool stop2 = false;
+        predictResume(from < 0 ? -1 : from + SIM_SLOTS, saved1 ? save + SIM_SLOTS : -1);
         int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
+        if (saved1 && !g_saved) layer->dropSlot(save);
+        g_saved = saved1 && g_saved;
+        // player 2 changed both players' speed: run the pair again from the start
+        if (!g_speedsBack.empty() && !g_redoSpeeds) {
+            if (saved1) layer->dropSlot(save);
+            if (auto trace = bot::trace()) trace->clear();
+            g_redoSpeeds = true;
+            predictResume(-1, save);
+            int const again = predictPlan(pl, ticks, flips, y, vy, flags, stopped);
+            g_redoSpeeds = false;
+            return again;
+        }
         g_ys2 = g_ys;
         g_states2 = g_states;
         // whether each can act (spider: on ground) must keep branches apart
