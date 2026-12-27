@@ -217,6 +217,7 @@ static PlayerObject* g_src = nullptr; // real player the hidden one is copying
 char const* predictWhy() { return g_stopWhy; } // why the last prediction stopped ("" = died or finished)
 // ticks at which the simulated player first touched each orb
 static int g_simTick = 0;
+static bool g_movedRing = false; // this orb contact was tested at its moved position
 static std::vector<RingObject*> g_touching; // orbs the hidden player overlapped on the last tick
 static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
@@ -759,6 +760,8 @@ static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObjec
 class $modify(TrajectoryGuard, GJBaseGameLayer) {
     void playerTouchedRing(PlayerObject* player, RingObject* object) {
         if (g_fakePlayer && player == g_fakePlayer) {
+            // a moving orb is still drawn at its old spot while the level is frozen
+            if (g_predicting && object && bot::isMover(object) && !g_movedRing) return;
             g_onRing = true;
             if (object) g_touching.push_back(object);
             // remember where orbs are, clicked or not
@@ -1997,6 +2000,20 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             bool wave = fake->m_isDart;
             for (auto const& m : bot::movers()) {
                 if (m.obj->m_isNoTouch || bot::offAt(m.obj, i + 1)) continue;
+                static std::set<int> const orbIds = {36, 84, 141, 1022, 1330, 1333, 1594, 1704, 1751, 3004, 3027};
+                if (orbIds.count(m.obj->m_objectID)) {
+                    // test the orb where it will be on this tick
+                    auto const shifted = bot::shift(m, fake->getPositionX(), i + 1);
+                    auto box = fake->getObjectRect();
+                    box.origin.x -= shifted.x;
+                    box.origin.y -= shifted.y;
+                    if (touches(box, m.obj)) {
+                        g_movedRing = true;
+                        this->playerTouchedRing(fake, static_cast<RingObject*>(m.obj));
+                        g_movedRing = false;
+                    }
+                    continue;
+                }
                 auto type = m.obj->m_objectType;
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
