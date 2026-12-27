@@ -126,6 +126,17 @@ namespace recorder {
         off = s.off;
         return true;
     }
+    // does the recording put it somewhere else, or toggle it, at or after t?
+    bool differsAfter(GameObject* obj, int t, float x, float y, bool off) {
+        if (!changes(obj)) return false;
+        auto const& list = timeline[obj];
+        auto it = std::upper_bound(list.begin(), list.end(), t,
+            [](int v, Sample const& s) { return v < s.t; });
+        if (it != list.begin()) --it;
+        for (; it != list.end(); ++it)
+            if (std::abs(it->x - x) > 1.f || std::abs(it->y - y) > 1.f || it->off != off) return true;
+        return false;
+    }
     int movingCount() {
         int n = 0;
         for (auto const& entry : timeline) n += changes(entry.first);
