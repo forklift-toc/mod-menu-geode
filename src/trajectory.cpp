@@ -541,6 +541,12 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         bool oldFlip = m_isUpsideDown;
         PlayerObject::ringJump(object, skipCheck);
         if (real) learnBoost(this, object, oldY, oldFlip);
+        // the game just fired this orb, so drop any lesson that says it doesn't work
+        if (real && (m_yVelocity != oldY || m_isUpsideDown != oldFlip)) {
+            g_ghost.erase(object);
+            g_ghostAt.erase(object);
+            g_fresh.erase(object);
+        }
     }
 
     void incrementJumps() {
