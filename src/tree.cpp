@@ -48,6 +48,7 @@ GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictYs2();
+std::vector<float> const& predictVys2();
 std::vector<cocos2d::CCPoint> const& predictPath2();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
@@ -242,6 +243,7 @@ namespace {
     int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
+    std::vector<float> simVy2;
     std::vector<float> simY2;        // dual: player 2 heights the sim expects
     std::deque<std::string> recent2; // last ticks of player 2, sim against real
     bool mismatched2 = false;
@@ -453,6 +455,9 @@ namespace {
         if (repeats(chunks.back().lane[cur].fails, flips, std::max(got, upTo)) >= 0) return;
         // died there before: find another way in
         if (stopped && predictYs().size() > 1 && isBad(predictXs().back(), predictYs().back())) return;
+        // shared dual: player 2 can drift from the sim, so re-check from the real state often
+        if (pl->m_gameState.m_isDualMode && !bot::split(pl))
+            upTo = std::min(upTo, 60 * bot::tickScale());
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
@@ -482,6 +487,7 @@ namespace {
             simState = predictStates();
             simMini = predictMinis();
             simY2 = predictYs2();
+            simVy2 = predictVys2();
             recent.clear();
             recent2.clear();
             tolerated = false;
@@ -502,6 +508,7 @@ namespace {
         ch.lane[cur].commit = upTo;
         if (cur == 1 && chunks.back().split) { // 2P: player 2 was predicted alone
             simY2 = predictYs();
+            simVy2 = predictVys();
             recent2.clear();
             mismatched2 = drifted2 = false;
         }
@@ -1349,8 +1356,8 @@ class $modify(TreePlayer, PlayerObject) {
                 float const off = std::abs(y2 - simY2[i]);
                 if (off > 2.f) (bot::split(pl) ? drifted2 : drifted) = true;
                 if (logging()) {
-                    recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
-                        tickNo, simY2[i], p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
+                    recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} vy {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
+                        tickNo, simY2[i], i < simVy2.size() ? simVy2[i] : 0.f, p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
                         +p2->m_isUpsideDown, +p2->m_isOnGround, +jumpinput::holding(p2)));
                     if (recent2.size() > 12) recent2.pop_front();
                     if (!mismatched2 && off > 1.5f) {
