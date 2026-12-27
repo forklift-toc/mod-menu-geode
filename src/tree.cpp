@@ -1481,7 +1481,16 @@ class $modify(TreePlayer, PlayerObject) {
                         if (pl->m_gameState.m_isDualMode && !bot::split(pl) && pl->m_player2)
                             pl->m_player2->m_holdingButtons[jump] = true;
                     }
-                    else setHold(pl, 0, held[0]);
+                    else {
+                        // a new press would fire an orb we're already inside, but the
+                        // sim counts this button as already down: hide the orb from it
+                        auto p2 = pl->m_gameState.m_isDualMode && !bot::split(pl) ? pl->m_player2 : nullptr;
+                        for (auto p : {p1, p2})
+                            if (held[0] && p && p->m_touchingRings) p->m_touchingRings->removeAllObjects();
+                        setHold(pl, 0, held[0]);
+                        for (auto p : {p1, p2})
+                            if (held[0] && p) p->m_stateRingJump = false;
+                    }
                 }
                 if (m_isSwing) note(fmt::format("SWING start hold {} buffered {} ringjump {} flip {}",
                     +held[0], +m_jumpBuffered, +m_stateRingJump, +m_isUpsideDown));
@@ -1665,7 +1674,7 @@ class $modify(TreePlayer, PlayerObject) {
             // stacked orbs: the game didn't end up where firing all of them would
             // once the height is off, a speed difference says nothing about orbs
             bool const onPath = i < simY.size() && std::abs(getPositionY() - simY[i]) <= 3.f;
-            if (onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
+            if (tickNo > 2 && onPath && i < simVy.size() && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 2.f) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (predictStacked(now) || predictStacked(now - 1)) {
                     relearn = !realRun;
