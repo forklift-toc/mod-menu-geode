@@ -38,6 +38,7 @@ int predictOrbMissed(int tick, PlayerObject* real);
 void predictForgetPortals();
 void predictKillZone(float x, float y, bool floor);
 void predictKillSpot(float x, float y, bool floor);
+void predictKillBox(cocos2d::CCRect const& box, float x);
 cocos2d::CCPoint predictDeadSize();
 void predictLenient(bool on);
 bool predictSaved();
@@ -1263,6 +1264,7 @@ namespace tree {
 
         makeDrawing(pl);
         note(fmt::format("TAPE {} moving objects", recorder::movingCount()));
+        for (auto const& line : recorder::mismatches()) note(line);
 
         cur = 0;
         relearn = false;
@@ -1547,8 +1549,14 @@ class $modify(TreePlayLayer, PlayLayer) {
                 note(fmt::format("LEARNED kill height y {:.1f} at x {:.1f}", py, px));
             }
         }
-        // a sliding wave crushed with no killer: don't let the sim slide through there again
-        if (!obj && player->m_isDart && player->m_isOnGround) {
+        // a moving killer the sim passed: it is there whenever we are at this x
+        if (obj && (obj->m_groupCount > 0 || bot::isMover(obj))
+            && player->getObjectRect().intersectsRect(obj->getObjectRect())) {
+            predictKillBox(obj->getObjectRect(), player->getPositionX());
+            note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
+        }
+        // a wave that died with no killer: don't let the sim slide through there again
+        if (!obj && player->m_isDart) {
             float const px = player->getPositionX(), py = player->getPositionY();
             bool const rising = player->m_yVelocity > 0.0;
             predictKillSpot(px, py, !rising);
