@@ -23,12 +23,6 @@ namespace retro {
 
     using Stops = std::vector<std::pair<float, ccColor3B>>; // position from the top, colour
 
-    static CCDrawNode* canvas() {
-        auto d = CCDrawNode::create();
-        d->setBlendFunc({GL_ONE, GL_ONE_MINUS_SRC_ALPHA});
-        return d;
-    }
-
     static ccColor3B mix(Stops const& s, float t) {
         for (size_t i = 1; i < s.size(); i++) {
             if (t > s[i].first) continue;
@@ -42,51 +36,68 @@ namespace retro {
         return s.back().second;
     }
 
-    // rounded rectangle with a vertical gradient, drawn as thin strips
-    static void round(CCDrawNode* d, float x, float y, float w, float h, float rTop, float rBottom,
-                      Stops const& stops, float alpha = 1.f) {
-        int const n = std::max(1, static_cast<int>(std::ceil(h * 2.f)));
-        float const step = h / n;
-        auto inset = [&](float at) {
-            float r = 0.f, edge = 0.f;
-            if (at < rBottom) { r = rBottom; edge = at; }
-            else if (at > h - rTop) { r = rTop; edge = h - at; }
-            if (r <= 0.f) return 0.f;
-            float const k = r - std::max(0.f, edge);
-            return r - std::sqrt(std::max(0.f, r * r - k * k));
-        };
-        // One flat colour: draw a single outline. Overlapping strip edges would
-        // stack up see-through colour until it looks almost solid.
-        auto const& first = stops.front().second;
-        auto const& last = stops.back().second;
-        if (stops.size() == 2 && first.r == last.r && first.g == last.g && first.b == last.b) {
-            std::vector<CCPoint> pts;
-            auto corner = [&](float cx, float cy, float r, float from) {
-                for (int i = 0; i <= 8; i++) {
-                    float const t = from + i * (1.5707963f / 8);
-                    CCPoint const p = {cx + r * std::cos(t), cy + r * std::sin(t)};
-                    // skip repeated points (square corners, pill ends)
-                    if (pts.empty() || std::abs(pts.back().x - p.x) + std::abs(pts.back().y - p.y) > 0.05f)
-                        pts.push_back(p);
-                }
-            };
-            float const rb = std::clamp(rBottom, 0.f, std::min(w, h) / 2);
-            float const rt = std::clamp(rTop, 0.f, std::min(w, h) / 2);
-            corner(x + w - rt, y + h - rt, rt, 0.f);
-            corner(x + rt, y + h - rt, rt, 1.5707963f);
-            corner(x + rb, y + rb, rb, 3.1415927f);
-            corner(x + w - rb, y + rb, rb, 4.712389f);
-            ccColor4F const f = {first.r / 255.f * alpha, first.g / 255.f * alpha, first.b / 255.f * alpha, alpha};
-            d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), f, 0.f, f);
-            return;
+    // Shapes are painted pixel by pixel into one picture, with their own smooth
+    // edges, so there are no seams, stripes or spikes.
+    struct Canvas {
+        static constexpr float SS = 3.f; // pixels per game unit
+        float w, h, pad;
+        int pw, ph;
+        std::vector<unsigned char> px; // RGBA, top row first
+
+        Canvas(float w, float h, float pad)
+            : w(w), h(h), pad(pad),
+              pw(static_cast<int>(std::ceil((w + pad * 2) * SS))),
+              ph(static_cast<int>(std::ceil((h + pad * 2) * SS))),
+              px(static_cast<size_t>(pw) * ph * 4, 0) {}
+
+        CCSprite* sprite() const {
+            auto tex = new CCTexture2D();
+            tex->initWithData(px.data(), kCCTexture2DPixelFormat_RGBA8888, pw, ph,
+                              CCSize(static_cast<float>(pw), static_cast<float>(ph)));
+            tex->autorelease();
+            auto spr = CCSprite::createWithTexture(tex);
+            spr->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
+            auto const size = spr->getContentSize();
+            spr->setScaleX(pw / SS / size.width);
+            spr->setScaleY(ph / SS / size.height);
+            spr->setAnchorPoint({0.f, 0.f});
+            spr->setPosition({-pad, -pad});
+            return spr;
         }
-        for (int i = 0; i < n; i++) {
-            float const lo = i * step, hi = lo + step;
-            float const a = inset(lo), b = inset(hi);
-            CCPoint v[4] = {{x + a, y + lo}, {x + w - a, y + lo}, {x + w - b, y + hi}, {x + b, y + hi}};
-            auto const c = mix(stops, 1.f - (lo + step / 2) / h);
-            ccColor4F const f = {c.r / 255.f * alpha, c.g / 255.f * alpha, c.b / 255.f * alpha, alpha};
-            d->drawPolygon(v, 4, f, 0.f, f);
+    };
+
+    // rounded rectangle; colour follows the stops, strength can fade downwards
+    static void round(Canvas& c, float x, float y, float w, float h, float rTop, float rBottom,
+                      Stops const& stops, float alpha = 1.f, float alphaBottom = -1.f) {
+        float const SS = Canvas::SS;
+        if (alphaBottom < 0.f) alphaBottom = alpha;
+        int const x0 = std::max(0, static_cast<int>(std::floor((x + c.pad) * SS)) - 1);
+        int const x1 = std::min(c.pw, static_cast<int>(std::ceil((x + w + c.pad) * SS)) + 1);
+        int const y0 = std::max(0, c.ph - static_cast<int>(std::ceil((y + h + c.pad) * SS)) - 1);
+        int const y1 = std::min(c.ph, c.ph - static_cast<int>(std::floor((y + c.pad) * SS)) + 1);
+        float const hw = w / 2, hh = h / 2, mx = x + hw, my = y + hh;
+        for (int j = y0; j < y1; j++) {
+            float const uy = (c.ph - j - 0.5f) / SS - c.pad;
+            float const t = std::clamp(1.f - (uy - y) / h, 0.f, 1.f);
+            auto const col = mix(stops, t);
+            float const rowAlpha = alpha + (alphaBottom - alpha) * t;
+            float const r = std::min(uy > my ? rTop : rBottom, std::min(hw, hh));
+            float const qy = std::abs(uy - my) - (hh - r);
+            for (int i = x0; i < x1; i++) {
+                float const ux = (i + 0.5f) / SS - c.pad;
+                float const qx = std::abs(ux - mx) - (hw - r);
+                float const ox = std::max(qx, 0.f), oy = std::max(qy, 0.f);
+                float const dist = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.f) - r;
+                float const a = std::clamp(0.5f - dist * SS, 0.f, 1.f) * rowAlpha;
+                if (a <= 0.f) continue;
+                unsigned char* p = &c.px[(static_cast<size_t>(j) * c.pw + i) * 4];
+                float const under = p[3] / 255.f * (1.f - a);
+                float const out = a + under;
+                p[0] = static_cast<unsigned char>((col.r * a + p[0] * under) / out + 0.5f);
+                p[1] = static_cast<unsigned char>((col.g * a + p[1] * under) / out + 0.5f);
+                p[2] = static_cast<unsigned char>((col.b * a + p[2] * under) / out + 0.5f);
+                p[3] = static_cast<unsigned char>(out * 255.f + 0.5f);
+            }
         }
     }
 
@@ -103,7 +114,7 @@ namespace retro {
         auto n = CCNode::create();
         n->setContentSize({w, h});
         n->setAnchorPoint({0.5f, 0.5f});
-        auto d = canvas();
+        Canvas d(w, h, 3.f);
         bool const on = face.r == PEACH.r && face.g == PEACH.g && face.b == PEACH.b;
         float const r = std::min(sunken ? 5.f : 11.f, h / 2);
         if (sunken) {
@@ -114,10 +125,10 @@ namespace retro {
             round(d, 0.f, 0.f, w, h, r, r, solid(on ? ccColor3B{184, 90, 56} : EDGE));
             round(d, 1.f, 1.f, w - 2.f, h - 2.f, r - 1.f, r - 1.f, on ? ORANGE_GEL : CREAM_GEL);
             float const gr = std::min(5.f, h * 0.2f);
-            round(d, 4.f, h * 0.55f - 1.f, w - 8.f, h * 0.45f, gr, gr,
-                  solid({255, 255, 255}), on ? 0.22f : 0.6f);
+            round(d, 4.f, h * 0.5f, w - 8.f, h * 0.5f - 1.5f, gr, gr,
+                  solid({255, 255, 255}), on ? 0.35f : 0.8f, 0.f);
         }
-        n->addChild(d);
+        n->addChild(d.sprite());
         return n;
     }
 
@@ -333,7 +344,7 @@ protected:
         m_mainLayer->addChildAtPosition(frame, Anchor::Center, {0.f, 0.f});
         frame->setZOrder(-10);
 
-        auto d = retro::canvas();
+        retro::Canvas d(W, H, 12.f);
         // soft shadow under the whole window
         for (int i = 1; i <= 4; i++)
             retro::round(d, -i * 1.f, -3.f - i * 1.5f, W + i * 2.f, H, 12.f + i, 12.f + i,
@@ -343,8 +354,8 @@ protected:
         retro::round(d, 1.f, 1.f, W - 2.f, H - 2.f, 11.f, 11.f, retro::CHROME);
         // glassy title bar
         retro::round(d, 1.f, H - 32.f, W - 2.f, 31.f, 11.f, 0.f, retro::ORANGE_GEL);
-        retro::round(d, 3.f, H - 15.f, W - 6.f, 12.f, 9.f, 0.f, retro::solid({255, 255, 255}), 0.22f);
-        frame->addChild(d);
+        retro::round(d, 3.f, H - 24.f, W - 6.f, 21.f, 9.f, 0.f, retro::solid({255, 255, 255}), 0.35f, 0.f);
+        frame->addChild(d.sprite());
 
         auto title = retro::text("Mod Menu V11", 0.9f, retro::LIGHT);
         title->setAnchorPoint({0.f, 0.5f});
