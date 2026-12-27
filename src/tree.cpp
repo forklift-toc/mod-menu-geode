@@ -39,7 +39,7 @@ void predictForgetPortals();
 void predictForgetZones();
 void predictKillZone(float x, float y, bool floor);
 void predictKillSpot(float x, float y, bool floor);
-void predictKillBox(cocos2d::CCRect const& box, float x);
+void predictKillBox(GameObject* obj, float x);
 cocos2d::CCPoint predictDeadSize();
 void predictLenient(bool on);
 bool predictSaved();
@@ -253,7 +253,12 @@ namespace {
     unsigned slotStamp[SLOTS] = {}, stampNo = 0; // who last wrote each saved state
     int rebase = 0, nextLook = 0;     // in-play hazard check: its start, and the next one
 
-    int horizon() { return (whole ? 240 * 600 : CHUNK) * bot::tickScale(); }
+    // dual is slow to simulate: whole level there searched for ages without playing
+    bool wholeNow() {
+        auto pl = PlayLayer::get();
+        return whole && !(pl && pl->m_gameState.m_isDualMode);
+    }
+    int horizon() { return (wholeNow() ? 240 * 600 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<float> simVy2;
@@ -1358,7 +1363,7 @@ namespace {
         bool const flies = flyMode(mode) || flyMode(mode2());
         // flying: play 0.5 s once 1.25 s is safe, so a tight gap right after
         // the checkpoint has already been seen
-        if (!whole && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
+        if (!wholeNow() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
         float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
@@ -1707,7 +1712,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         // a moving killer the sim passed: it is there whenever we are at this x
         if (obj && (obj->m_groupCount > 0 || bot::isMover(obj))
             && player->getObjectRect().intersectsRect(obj->getObjectRect())) {
-            predictKillBox(obj->getObjectRect(), player->getPositionX());
+            predictKillBox(obj, player->getPositionX());
             note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
         }
         // a sliding wave crushed with no killer: don't let the sim slide through there again
