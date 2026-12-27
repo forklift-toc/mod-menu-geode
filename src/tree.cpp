@@ -347,12 +347,14 @@ namespace {
         return out;
     }
 
-    void saveLog() {
+    void saveLog(bool copy = true) {
         if (treeLog.empty()) return;
         auto const all = "=== TREE LOG ===\n" + treeLog;
         (void)utils::file::writeString((Mod::get()->getSaveDir() / "tree-log.txt").string(), all);
-        copyOnQuit(all);
-        say("Tree log copied");
+        if (copy) { // manual play only writes the file, the clipboard is left alone
+            copyOnQuit(all);
+            say("Tree log copied");
+        }
         treeLog.clear();
     }
 
@@ -458,6 +460,10 @@ namespace {
         // shared dual: player 2 can drift from the sim, so re-check from the real state often
         if (pl->m_gameState.m_isDualMode && !bot::split(pl))
             upTo = std::min(upTo, 24 * bot::tickScale());
+        // toggle orb: the sim can't know what it switches, so it stops there. Play the
+        // click for real, then search again from the changed level
+        if (stopped && std::string(predictWhy()) == "toggle orb")
+            upTo = end + 4 * bot::tickScale();
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
@@ -1508,7 +1514,7 @@ class $modify(TreePlayLayer, PlayLayer) {
                 obj ? obj->m_objectID : 0, p2Life, player->getPositionX(), player->getPositionY()));
             for (size_t i = p2Real.size() > 60 ? p2Real.size() - 60 : 0; i < p2Real.size(); i++) note(p2Real[i]);
             p2Real.clear(); // once per attempt
-            saveLog();
+            saveLog(false);
         }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         bool const second = player == m_player2;
