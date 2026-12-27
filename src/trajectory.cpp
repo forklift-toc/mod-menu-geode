@@ -1414,7 +1414,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // set the input state directly, so click counters see nothing
         fake->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = hold;
         // if already holding, keep the real buffer state (no free new click)
-        bool held = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
+        // the tree search can start with the button already down while a respawn has
+        // released it on the real player: that is not a new click
+        bool held = g_heldAtStart >= 0 ? g_heldAtStart == 1
+            : src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         fake->m_jumpBuffered = hold && (!held || src->m_jumpBuffered || src->m_isShip);
         fake->m_stateRingJump = hold && (!held || src->m_stateRingJump);
         // the Hold preview line never calls pushButton, so start the spider teleport here
