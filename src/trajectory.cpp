@@ -854,9 +854,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         // D, H, J, F and S blocks. A moving one is tested where it will be on
         // this tick, not where it is while the level is frozen
+        auto const isSpecial = [](int id) {
+            return id == 1755 || id == 1859 || id == 1813 || id == 2866 || id == 1829;
+        };
         auto const specialBlock = [&](GameObject* obj, cocos2d::CCPoint const& vel) {
             int const id = obj->m_objectID;
-            if (id != 1755 && id != 1859 && id != 1813 && id != 2866 && id != 1829) return;
+            if (!isSpecial(id)) return;
             auto box = player->getObjectRect();
             if (g_predicting && bot::isMover(obj)) {
                 auto const move = bot::shift({obj, vel}, 0.f, g_simTick + 1);
@@ -959,7 +962,8 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
         // a moving one may not be in the game's list yet when the path gets there
         if (g_predicting)
             for (auto const& m : bot::movers())
-                if (!m.obj->m_isNoTouch && !bot::offAt(m.obj, g_simTick + 1)) specialBlock(m.obj, m.vel);
+                if (isSpecial(m.obj->m_objectID) && !m.obj->m_isNoTouch && !bot::offAt(m.obj, g_simTick + 1))
+                    specialBlock(m.obj, m.vel);
         bool const wasUp = player->m_isUpsideDown;
         GJBaseGameLayer::collisionCheckObjects(player, &safe, static_cast<int>(safe.size()), dt);
         if (player->m_isUpsideDown != wasUp)
@@ -2342,11 +2346,18 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_speedsBack.clear();
         g_gravsBack.clear();
         predictResume(from < 0 ? -1 : from + SIM_SLOTS, saved1 ? save + SIM_SLOTS : -1);
-        int life2 = layer->predict(pl->m_player2, false, ticks, flips, &y2, &vy2, &flags2, &stop2);
+        // player 1 decides how far this branch can go: don't run past that
+        int const ticks2 = life < ticks ? life + 1 : ticks;
+        int life2 = layer->predict(pl->m_player2, false, ticks2, flips, &y2, &vy2, &flags2, &stop2);
         if (saved1 && !g_saved) layer->dropSlot(save);
         g_saved = saved1 && g_saved;
         // player 2 changed both players' speed or gravity: run the pair again
-        if ((g_speedsBack != usedSpeeds || g_gravsBack != usedGravs) && g_redo < 4) {
+        // only compare what both runs covered
+        auto speedsSeen = usedSpeeds;
+        std::erase_if(speedsSeen, [&](auto const& e) { return e.first >= ticks2; });
+        auto gravsSeen = usedGravs;
+        std::erase_if(gravsSeen, [&](auto const& e) { return e.tick >= ticks2; });
+        if ((g_speedsBack != speedsSeen || g_gravsBack != gravsSeen) && g_redo < 4) {
             if (saved1) layer->dropSlot(save);
             if (auto trace = bot::trace()) trace->clear();
             g_redo++;
@@ -2376,7 +2387,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_missObj = missObj;
         g_other = CCPoint(y2, vy2);
         // a death on the same tick beats "unknown from here"
-        if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks)) {
+        if (life2 < life || (life2 == life && stop && !stop2 && life2 < ticks2)) {
             life = life2;
             stop = stop2;
             // y and vy stay player 1's: player 2's are in predictOther()
