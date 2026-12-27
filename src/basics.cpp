@@ -1,4 +1,3 @@
-
 // The "Basics" tab: No Mirror, No Hide Trigger, Show Triggers, Copy Level, Noclip
 #include "shared.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -15,7 +14,7 @@ class $modify(BasicsNoclip, PlayLayer) {
         int const who = player && player == m_player1 ? 1 : player && player == m_player2 ? 2 : 0;
         // the anticheat object must still go through; bots need real deaths
         if ((noclipMode() & who) && obj != m_anticheatSpike &&
-            !bot::isOn() && !tree::isOn() && !brute::isOn()) {
+            !bot::isOn() && !tree::isOn() && !brute::isOn() && !platformer::isOn()) {
             recorder::taint();
             return;
         }
