@@ -103,9 +103,6 @@ void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_s
 int predictOrbMissed(int tick, PlayerObject* real) {
     for (auto const& [t, obj] : g_fired) {
         if (t != tick) continue;
-        // never write off a dash orb: it can follow the player, so one bad guess
-        // hid it from the sim for the rest of the level
-        if (obj->m_objectID == 1704 || obj->m_objectID == 1751) return 0;
         bool const touching = real && real->m_touchingRings && real->m_touchingRings->containsObject(obj);
         if (touching) {
             // held since before this search: any press made during it is still fine.
@@ -117,6 +114,10 @@ int predictOrbMissed(int tick, PlayerObject* real) {
             g_fresh[obj] = limit;
             return 1;
         }
+        // never write off a dash orb: it can follow the player, so one bad guess
+        // hid it from the sim for the rest of the level. "Needs a fresh click"
+        // above is still learned
+        if (obj->m_objectID == 1704 || obj->m_objectID == 1751) return 0;
         // fake orbs are often grouped (toggled off later, so the sim still sees them)
         if (obj->m_groupCount > 0) {
             if (!real || ghostOrb(obj, real->getPositionX())) return 0;
