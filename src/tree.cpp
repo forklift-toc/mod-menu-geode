@@ -460,9 +460,11 @@ namespace {
         if (repeats(chunks.back().lane[cur].fails, flips, std::max(got, upTo)) >= 0) return;
         // died there before: find another way in
         if (stopped && predictYs().size() > 1 && isBad(predictXs().back(), predictYs().back())) return;
-        // shared dual: player 2 can drift from the sim, so re-check from the real state often
+        // shared dual: player 2 can drift from the sim, so re-check from the real state often.
+        // Not below 48 steps: a dead end throws away every shorter chunk in a row, which
+        // rewound whole dual sections
         if (pl->m_gameState.m_isDualMode && !bot::split(pl))
-            upTo = std::min(upTo, 24 * bot::tickScale());
+            upTo = std::min(upTo, 90 * bot::tickScale());
         // toggle orb: the sim can't know what it switches, so it stops there. Play the
         // click for real, then search again from the changed level
         if (stopped && std::string(predictWhy()) == "toggle orb")
@@ -501,13 +503,16 @@ namespace {
             simVy = predictVys();
             simState = predictStates();
             simMini = predictMinis();
-            simY2 = predictYs2();
-            simVy2 = predictVys2();
+            if (!chunks.back().split) { // 2P: player 2 keeps its own
+                simY2 = predictYs2();
+                simVy2 = predictVys2();
+                recent2.clear();
+                mismatched2 = drifted2 = false;
+            }
             recent.clear();
-            recent2.clear();
             tolerated = false;
-            mismatched = mismatched2 = false;
-            drifted = drifted2 = false;
+            mismatched = false;
+            drifted = false;
             offset = rebase = nextLook = 0;
             firstOff = -1;
             after = 0;
@@ -731,6 +736,22 @@ namespace {
             return;
         }
         if (chunks.size() == 1) {
+            if (!helping && c.best > 0) {
+                bool stopped = false;
+                points.clear();
+                simulating = true;
+                int const lived = predictPlan(pl, c.best + 24 * k, c.bestFlips, nullptr, nullptr, nullptr, &stopped);
+                simulating = false;
+                auto const& ys = predictYs();
+                auto const& vys = predictVys();
+                auto const& st = predictStates();
+                std::string clicks;
+                for (int f : c.bestFlips) clicks += fmt::format(" {}", f);
+                note(fmt::format("BEST player {} held {} lived {} limits {:.1f} to {:.1f} clicks{}", cur + 1,
+                    +c.startHeld, lived, pl->getMinPortalY(), pl->getMaxPortalY(), clicks));
+                for (size_t i = 0; i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 20))
+                    note(fmt::format("  t {} y {:.2f} vy {:.2f} st {}", i, ys[i], vys[i], st[i]));
+            }
             if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
             stop(pl, nullptr);
             return bot::resume(pl);
