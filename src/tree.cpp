@@ -752,9 +752,11 @@ namespace {
             simulating = true;
             int const got = predictPlan(pl, len + 1, c.known, nullptr, nullptr, nullptr, &stopped);
             simulating = false;
-            if (got < len && !stopped) {
-                note(fmt::format("SKIPPED remembered route: dies at {} of {} ticks", got, len));
-            } else if (repeats(c.fails, c.known, len) < 0) {
+            // played even if the sim says it dies: it passed for real before, and the
+            // log then shows where the sim is wrong. A real death blocks a second try
+            if (got < len && !stopped)
+                note(fmt::format("SIM says the remembered route dies at {} of {} ticks", got, len));
+            if (repeats(c.fails, c.known, len) < 0) {
                 note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
                 // stop 0.2 s early: its last ticks can already be a lost position
                 playReal(pl, c, c.known, std::min(len, std::max(24 * k, len - 48 * k)), 0);
@@ -1386,7 +1388,7 @@ namespace {
         if (!wholeNow() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 1 ? 0.125f : 0.25f; // ufo too: 2 unit cells merged away tight spam routes
+        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
         // below 1/240 s, branches one tick apart differ by very little
         Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         if (c.seen.insert(key).second) {
