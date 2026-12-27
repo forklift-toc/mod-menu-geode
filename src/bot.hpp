@@ -20,6 +20,7 @@ namespace recorder {
     bool changes(GameObject* obj);
     bool at(GameObject* obj, int t, float& x, float& y, bool& off);
     int movingCount();
+    std::vector<std::string> const& mismatches(); // for the tree log
     bool differsAfter(GameObject* obj, int t, float x, float y, bool off);
 }
 
