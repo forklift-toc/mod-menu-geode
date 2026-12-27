@@ -48,6 +48,7 @@ GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictYs2();
+std::vector<cocos2d::CCPoint> const& predictPath2();
 std::vector<float> const& predictVys();
 std::vector<int> const& predictStates();
 std::vector<int> const& predictStates2();
@@ -392,6 +393,12 @@ namespace {
         for (size_t i = std::max(1, tick / 6); i < points.size(); i++) {
             if (++lines > MAX_LINES) { treeDraw->clear(); lines = 0; }
             treeDraw->drawSegment(points[i - 1], points[i], width, col);
+        }
+        // shared dual: player 2 in cyan
+        auto const& other = predictPath2();
+        for (size_t i = std::max(1, tick / 6); i < other.size(); i++) {
+            if (++lines > MAX_LINES) { treeDraw->clear(); lines = 0; }
+            treeDraw->drawSegment(other[i - 1], other[i], width, ccc4f(0.2f, 0.9f, 1.f, col.a));
         }
     }
 
