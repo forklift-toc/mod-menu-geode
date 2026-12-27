@@ -155,13 +155,15 @@ namespace {
         return stopped = true;
     }
     // where the player was when a chunk started
-    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; float y2 = 0.f; };
+    struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; float y2 = 0.f; float vy2 = 0.f; int state2 = 0; };
     bool same(Spot const& a, Spot const& b) {
         // wave and ship: a fraction of a unit or of speed decides the next gap
         return std::abs(a.x - b.x) < 0.25f && std::abs(a.y - b.y) < (a.flies ? 0.1f : 0.5f)
             && std::abs(a.vy - b.vy) < (a.flies ? 0.05f : 0.2f)
             && a.state == b.state && a.held == b.held
-            && std::abs(a.y2 - b.y2) < (a.flies ? 0.1f : 0.5f);
+            && std::abs(a.y2 - b.y2) < (a.flies ? 0.1f : 0.5f)
+            // asymmetric duals: player 2's speed and gravity make it another state too
+            && std::abs(a.vy2 - b.vy2) < (a.flies ? 0.05f : 0.2f) && a.state2 == b.state2;
     }
     struct Chunk {
         Spot start;
@@ -478,7 +480,13 @@ namespace {
                 Spot here{xs[at], ys[at], vys[at], st[at], down};
                 // shared dual: another player 2 height is another state
                 auto const& ys2 = predictYs2();
-                if (at < ys2.size()) here.y2 = ys2[at];
+                if (at < ys2.size()) {
+                    here.y2 = ys2[at];
+                    auto const& vys2 = predictVys2();
+                    auto const& st2 = predictStates2();
+                    if (at < vys2.size()) here.vy2 = vys2[at];
+                    if (at < st2.size()) here.state2 = st2[at];
+                }
                 here.flies = chunks.back().start.flies;
                 for (auto const& d : chunks.back().dead)
                     if (same(d, here)) return;
@@ -1684,7 +1692,11 @@ class $modify(TreePlayLayer, PlayLayer) {
             first.cp = markCheckpoint();
             first.start.x = m_player1->getPositionX();
             first.start.y = m_player1->getPositionY();
-            if (m_gameState.m_isDualMode && m_player2) first.start.y2 = m_player2->getPositionY();
+            if (m_gameState.m_isDualMode && m_player2) {
+                first.start.y2 = m_player2->getPositionY();
+                first.start.vy2 = static_cast<float>(m_player2->m_yVelocity);
+                first.start.state2 = (m_player2->m_isOnGround ? 1 : 0) | (m_player2->m_isUpsideDown ? 2 : 0);
+            }
             chunks.push_back(std::move(first));
             phase = SEARCH;
             return;
@@ -1729,6 +1741,8 @@ class $modify(TreePlayLayer, PlayLayer) {
                 || m_player1->m_isBird || m_player1->m_isSwing};
         if (m_gameState.m_isDualMode && m_player2) {
             next.start.y2 = m_player2->getPositionY();
+            next.start.vy2 = static_cast<float>(m_player2->m_yVelocity);
+            next.start.state2 = (m_player2->m_isOnGround ? 1 : 0) | (m_player2->m_isUpsideDown ? 2 : 0);
             next.start.flies = next.start.flies || m_player2->m_isShip || m_player2->m_isDart
                 || m_player2->m_isBird || m_player2->m_isSwing;
         }
