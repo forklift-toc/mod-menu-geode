@@ -15,9 +15,6 @@
     "editor",
     "utility"
   ],
-  "resources": {
-    "files": ["resources/claude-spark.png"]
-  },
   "settings": {
     "show-group-button": {
       "type": "bool",
