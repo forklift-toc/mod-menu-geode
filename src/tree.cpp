@@ -938,7 +938,8 @@ namespace {
         // don't replay the whole route for every orb press: start from the deepest
         // saved state on this branch that shares its clicks and comes before the press
         int from = -1;
-        if (!c.replayOnly) {
+        // both players on one button: saved states drift, so always replay
+        if (!c.replayOnly && (!pl->m_gameState.m_isDualMode || bot::split(pl))) {
             for (size_t d = c.todo.size(); d-- > 0;) {
                 auto const& n = c.todo[d];
                 if (n.tick > press - k || n.slot < 0 || slotStamp[n.slot] != n.stamp) continue;
@@ -1163,7 +1164,8 @@ namespace {
         bool const fresh = n.slot >= 0 && slotStamp[n.slot] == n.stamp; // not overwritten since
         // wave resumes too: found() replays the whole route before playing it, and
         // sets replayOnly if a saved state turns out to be wrong
-        bool const noSaves = c.replayOnly;
+        bool const dual = pl->m_gameState.m_isDualMode && !bot::split(pl);
+        bool const noSaves = dual || c.replayOnly;
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
@@ -1435,7 +1437,8 @@ class $modify(TreePlayer, PlayerObject) {
                     note(fmt::format("LEARNED portal is {} steps later", tickNo - lateAt - 1));
                     // one step off on gravity is only a couple of units: note it
                     // and play on, instead of restarting at every portal
-                    if (lateUp >= 0 && tickNo - lateAt == 1) tolerated = true; // gravity or size
+                    // not on the wave: one step there is enough to hit the next slope
+                    if (lateUp >= 0 && tickNo - lateAt == 1 && !m_isDart) tolerated = true; // gravity or size
                     else relearn = !realRun;
                     lateAt = -1;
                 }
@@ -1454,7 +1457,8 @@ class $modify(TreePlayer, PlayerObject) {
                 && static_cast<bool>(simState[i + 1] & 2) == m_isUpsideDown
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) >= 0.05f
                 && predictEarly(static_cast<int>(i) + offset - rebase)) {
-                tolerated = true;
+                if (m_isDart) relearn = !realRun; // wave: search again from the corrected portal
+                else tolerated = true;
                 note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
             }
             // the sim changed speed at a mode portal and the game still has the old one
