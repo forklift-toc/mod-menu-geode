@@ -1079,6 +1079,13 @@ namespace {
         int const stride = std::clamp(l.dec, 1, k); // every tick on the finest pass
         size_t const most = (whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS) * (k / stride);
         if (l.orbSeen.empty()) l.orbCount.clear(); // a new pass starts over
+        // flying modes: how long it stays held after the orb changes where you go,
+        // so a short tap alone misses most lines
+        bool flies = false;
+        if (auto const pl = PlayLayer::get()) {
+            auto const p = cur ? pl->m_player2 : pl->m_player1;
+            flies = p && (p->m_isDart || p->m_isShip || p->m_isBird || p->m_isSwing);
+        }
         auto press = [&](int t, bool dash = false, bool isLate = false, bool multi = false) {
             // late presses have their own room, so they never push out normal ones
             if (t < 0 || t < first) return;
@@ -1115,6 +1122,14 @@ namespace {
                         plan.push_back(t + (c * gap + 1) * k);
                         if (l.orbSeen.insert(plan).second) q.push_back(std::move(plan));
                     }
+                }
+            }
+            if (flies && !dash) {
+                if (l.orbSeen.insert(f).second) q.push_back(f); // keep holding
+                for (int len : {12, 32, 64}) {
+                    auto g = f;
+                    g.push_back(t + len * k);
+                    if (l.orbSeen.insert(g).second) q.push_back(std::move(g));
                 }
             }
             f.push_back(t + 4 * k);
