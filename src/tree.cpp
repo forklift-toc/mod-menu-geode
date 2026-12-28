@@ -776,6 +776,27 @@ namespace {
         return true;
     }
 
+    // exact data of everything that can collide around a dead end: the map is too
+    // coarse to tell which side of a slope is solid, and it leaves out portals
+    void dumpObjects(PlayLayer* pl, float cx, float cy) {
+        if (!logging() || !pl->m_objects) return;
+        CCRect const area(cx - 90.f, cy - 70.f, 120.f, 120.f);
+        note(fmt::format("OBJECTS around x {:.1f} y {:.1f}", cx, cy));
+        int shown = 0;
+        for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (o->m_objectType == GameObjectType::Decoration) continue;
+            if (std::abs(o->getPositionX() - cx) > 300.f) continue;
+            auto const r = o->getObjectRect();
+            if (!r.intersectsRect(area)) continue;
+            note(fmt::format("  id {} type {} pos {:.2f} {:.2f} box {:.2f} {:.2f} {:.2f} {:.2f} rot {:.1f} scale {:.2f} {:.2f} flip {} {} groups {} notouch {} off {}",
+                o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
+                r.getMinX(), r.getMinY(), r.size.width, r.size.height, o->getRotation(),
+                o->getScaleX(), o->getScaleY(), +o->m_isFlipX, +o->m_isFlipY,
+                static_cast<int>(o->m_groupCount), +o->m_isNoTouch, +o->m_isGroupDisabled));
+            if (++shown >= 80) break;
+        }
+    }
+
     // nothing left in this chunk
     void exhausted(PlayLayer* pl) {
         stage = "dead end handling";
@@ -888,6 +909,7 @@ namespace {
                 simulating = true;
                 int const lived = predictPlan(pl, c.best + 24 * k, c.bestFlips, nullptr, nullptr, nullptr, &stopped);
                 simulating = false;
+                auto const& xs = predictXs();
                 auto const& ys = predictYs();
                 auto const& vys = predictVys();
                 auto const& st = predictStates();
@@ -895,8 +917,9 @@ namespace {
                 for (int f : c.bestFlips) clicks += fmt::format(" {}", f);
                 note(fmt::format("BEST player {} held {} lived {} limits {:.1f} to {:.1f} clicks{}", cur + 1,
                     +c.startHeld, lived, pl->getMinPortalY(), pl->getMaxPortalY(), clicks));
-                for (size_t i = 0; i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 20))
-                    note(fmt::format("  t {} y {:.2f} vy {:.2f} st {}", i, ys[i], vys[i], st[i]));
+                for (size_t i = 0; i < xs.size() && i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 40))
+                    note(fmt::format("  t {} x {:.2f} y {:.2f} vy {:.2f} st {}", i, xs[i], ys[i], vys[i], st[i]));
+                dumpObjects(pl, farX, farY);
             }
             if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
             stop(pl, nullptr);
