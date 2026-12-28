@@ -54,6 +54,9 @@ class $modify(TpsLayer, GJBaseGameLayer) {
 
 // the last clicks playback sent, for the report when it dies
 static std::deque<std::string> s_sent;
+// how many clicks had been recorded when each checkpoint was saved
+static std::unordered_map<CheckpointObject*, size_t> s_marks;
+static bool s_respawned = false;
 
 class $modify(MacroInput, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
@@ -64,13 +67,13 @@ class $modify(MacroInput, GJBaseGameLayer) {
             button == jumpinput::jump()) return;
         if (ours && button == jumpinput::jump() && (isPlayer1 || m_levelSettings->m_twoPlayerMode))
         {
-            // held again right after a respawn: the button was never let go, so
-            // drop the release resetLevel added instead of recording a new click
+            // a press of a button the macro already holds (re-pressed after a
+            // respawn) or a second release is not a new click
             auto& run = macro::run;
-            double const now = m_gameState.m_levelTime;
-            if (down && !run.empty() && !run.back().down && run.back().p2 == !isPlayer1
-                && std::abs(now - run.back().t - 0.5 / 240.0) < 1e-6) run.pop_back();
-            else run.push_back({now, down, !isPlayer1});
+            auto const last = std::find_if(run.rbegin(), run.rend(),
+                [isPlayer1](auto const& c) { return c.p2 == !isPlayer1; });
+            if (last == run.rend() || last->down != down)
+                run.push_back({m_gameState.m_levelTime, down, !isPlayer1});
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
@@ -89,6 +92,18 @@ class $modify(MacroPlayer, PlayerObject) {
             double const time = pl->m_gameState.m_levelTime;
             double const step = time - macro::lastTime;
             macro::lastTime = time;
+            // first step after a respawn: if the macro still holds a button that
+            // nothing pressed again, it was let go here
+            if (s_respawned) {
+                s_respawned = false;
+                for (bool p2 : {false, true}) {
+                    auto const player = p2 ? pl->m_player2 : pl->m_player1;
+                    auto const last = std::find_if(macro::run.rbegin(), macro::run.rend(),
+                        [p2](auto const& c) { return c.p2 == p2; });
+                    if (player && last != macro::run.rend() && last->down && !jumpinput::holding(player))
+                        macro::run.push_back({time, false, p2});
+                }
+            }
             if (step > 0.0 && step < 1.01) macro::tps = static_cast<int>(1.0 / step + 0.5);
             if (macro::replaying) {
                 if (macro::wantedTps && step > 0.0 && step < 0.05 &&
@@ -128,13 +143,24 @@ class $modify(MacroLevel, PlayLayer) {
         learned::watch(this); // before the respawn cuts the inputs off
         double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
         auto& run = macro::run;
-        while (!run.empty() && run.back().t >= cut) run.pop_back();
-        for (bool p2 : {false, true}) { // respawn lets go, for each player
-            auto last = std::find_if(run.rbegin(), run.rend(), [p2](auto const& c) { return c.p2 == p2; });
-            if (last != run.rend() && last->down) run.push_back({cut, false, p2});
+        // drop only what was clicked after the checkpoint was saved. Cutting by time
+        // also erased the clicks just before it, many of them at high TPS
+        auto const cp = m_checkpointArray && m_checkpointArray->count() > 0
+            ? static_cast<CheckpointObject*>(m_checkpointArray->lastObject()) : nullptr;
+        auto const mark = s_marks.find(cp);
+        if (cp && mark != s_marks.end()) run.resize(std::min(run.size(), mark->second));
+        else { // no checkpoint, or one not seen being saved
+            double const end = cp ? m_gameState.m_levelTime + 1e-9 : cut;
+            while (!run.empty() && run.back().t > end) run.pop_back();
         }
+        s_respawned = true;
         macro::next = 0;
         while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
+    }
+    CheckpointObject* markCheckpoint() {
+        auto const cp = PlayLayer::markCheckpoint();
+        if (cp) s_marks[cp] = macro::run.size();
+        return cp;
     }
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
@@ -157,6 +183,7 @@ class $modify(MacroLevel, PlayLayer) {
         if (macro::recording) macro::save();
         macro::recording = macro::replaying = false;
         macro::run.clear();
+        s_marks.clear();
         PlayLayer::onQuit();
     }
 };
