@@ -352,6 +352,13 @@ namespace {
             if (line.rfind("DIED", 0) == 0) deathLog += fmt::format("chunk {} ", atChunk.load());
             deathLog += line + "\n";
         }
+        // and where the sim first went wrong, which is usually why
+        static int keep = 0;
+        if (line.find("MISMATCH") != std::string::npos) keep = 16;
+        if (keep > 0 && deathLog.size() < 12000 && line.rfind("DIED", 0) != 0) {
+            deathLog += line + "\n";
+            keep--;
+        }
         treeLog += line + "\n";
         while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
         logDirty = true;
