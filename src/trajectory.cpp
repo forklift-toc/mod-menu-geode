@@ -1215,6 +1215,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         int scanned = 0; // how far the level read has got
         std::vector<GameObject*> rounds; // hazards with a circle hitbox (saws)
         std::vector<GameObject*> catchers; // what can stop or turn a falling player
+        std::set<int> lockGroups;          // groups a move trigger locks to the player's x
+        std::set<GameObject*> locked;      // dash orbs in those groups: they follow the player
         Ref<CCDrawNode> boxes;
         std::deque<TrailBox> trail;   // finite trail: one box per physics step
         // Infinite Trail: boxes are drawn once into their own node and never
@@ -1290,6 +1292,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         for (; m_fields->scanned < total && chunk > 0; m_fields->scanned++, chunk--) {
             auto obj = static_cast<GameObject*>(m_objects->objectAtIndex(m_fields->scanned));
             if (!obj) continue;
+            if (obj->m_objectID == 901) {
+                auto move = static_cast<EffectGameObject*>(obj);
+                if (move->m_lockToPlayerX) m_fields->lockGroups.insert(move->m_targetGroupID);
+            }
             if (obj->m_objectID == 286 || obj->m_objectID == 287) m_fields->duals.push_back(obj);
             if (wantedIds.count(obj->m_objectID)) m_fields->portals.push_back(obj);
             // blocks, slopes, orbs, pads, gravity, mode and teleport portals
@@ -1301,6 +1307,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 || obj->m_objectType == GameObjectType::AnimatedHazard)) m_fields->rounds.push_back(obj);
         }
         m_fields->dualsFound = m_fields->scanned >= total;
+        if (!m_fields->dualsFound) return;
+        // known from the triggers, so no real death is needed to find them out
+        for (auto o : m_fields->catchers) {
+            if ((o->m_objectID != 1704 && o->m_objectID != 1751) || !o->m_groups) continue;
+            for (int g = 0; g < o->m_groupCount; g++)
+                if (m_fields->lockGroups.count(o->m_groups->at(g))) m_fields->locked.insert(o);
+        }
     }
 
     bool trajReady() {
@@ -1836,7 +1849,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (o->m_objectID != 1704 && o->m_objectID != 1751) continue;
                 // a dash orb locked to the player's x goes where the sim goes,
                 // not where it sits while the level is frozen
-                bool const known = g_followers.count(o) > 0;
+                bool const known = g_followers.count(o) > 0 || m_fields->locked.count(o) > 0;
                 bool const near = std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
                 bool const moved = std::abs(o->getPositionX() - o->m_startPosition.x) > 30.f;
                 // riding: the orb travels with the player once it has reached where
