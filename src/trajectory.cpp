@@ -2562,6 +2562,13 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         g_ringTicks = rings;
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
         g_live = live;
+        // dual: player 2 can be the only one touching a speed portal (both get
+        // the speed). Keep its ticks, or the timing of that portal is never learned
+        if (!bot::split(pl))
+            for (auto const& e : g_flips) {
+                int const id = e.second->m_objectID;
+                if ((id >= 200 && id <= 203) || id == 1334) portalTicks.push_back(e);
+            }
         g_flips = portalTicks;
         g_fired = orbTicks;
         g_xs = xs;
