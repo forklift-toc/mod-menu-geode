@@ -165,6 +165,7 @@ class $modify(MacroLevel, PlayLayer) {
     }
     void destroyPlayer(PlayerObject* player, GameObject* obj) {
         PlayLayer::destroyPlayer(player, obj);
+        if (!Mod::get()->getSettingValue<bool>("macro-death-report")) return;
         if (!macro::replaying || s_sent.empty() || !player || !player->m_isDead) return;
         std::string out = fmt::format("=== MACRO DEATH ===\n{} | tps {} (saved at {}) | time {:.6f} x {:.2f} y {:.2f} killer {}\n",
             macro::name, macro::tps, macro::wantedTps, m_gameState.m_levelTime,
