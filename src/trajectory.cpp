@@ -65,6 +65,23 @@ static std::vector<std::pair<int, float>> g_speedsBack;
 // 2P: where the real game changed speed (x, speed). One player touching a portal
 // changes both, but a player searched alone only sees its own touch
 static std::vector<std::pair<float, float>> g_realSpeeds;
+static std::string g_speedsKey; // the level they were loaded for
+// kept on disk, so each spot only has to surprise us once
+static std::filesystem::path speedsFile(PlayLayer* pl) {
+    auto const key = fmt::format("speeds-{}-{}.txt", static_cast<int>(pl->m_level->m_levelID.value()),
+        std::hash<std::string>{}(std::string(pl->m_level->m_levelName)));
+    return std::filesystem::path(Mod::get()->getSaveDir().string()) / key;
+}
+static void loadSpeeds(PlayLayer* pl) {
+    if (!pl || !pl->m_level) return;
+    auto const file = speedsFile(pl).string();
+    if (file == g_speedsKey) return;
+    g_speedsKey = file;
+    g_realSpeeds.clear();
+    std::istringstream in(utils::file::readString(file).unwrapOr(""));
+    float x, speed;
+    while (in >> x >> speed) g_realSpeeds.push_back({x, speed});
+}
 static int g_redo = 0; // how many times this pair has been run again
 // shared dual: gravity portals one player takes turn the other the opposite way
 struct GravEvent {
@@ -102,7 +119,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_realSpeeds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -1037,11 +1054,19 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
         if (pl && static_cast<GJBaseGameLayer*>(pl) == this && bot::split(pl) && m_player1
             && !m_player1->m_isDead && std::abs(m_player1->m_playerSpeed - speed) > 0.01f) {
             float const x = m_player1->getPositionX();
+            loadSpeeds(pl);
             auto const known = std::find_if(g_realSpeeds.begin(), g_realSpeeds.end(), [&](auto const& e) {
                 return e.second == speed && std::abs(e.first - x) < 60.f;
             });
+            bool changed = true;
             if (known == g_realSpeeds.end()) g_realSpeeds.push_back({x, speed});
-            else known->first = std::min(known->first, x);
+            else if (x < known->first) known->first = x;
+            else changed = false;
+            if (changed && pl->m_level) {
+                std::string out;
+                for (auto const& [at, s] : g_realSpeeds) out += fmt::format("{} {}\n", at, s);
+                (void)utils::file::writeString(speedsFile(pl).string(), out);
+            }
         }
         GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
     }
@@ -1774,6 +1799,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_live.back() = from->live;
         }
         g_predicting = true;
+        if (bot::split(this)) loadSpeeds(this);
         bool const shared = m_gameState.m_isDualMode && !bot::split(this);
         if (src == m_player1) { g_speeds.clear(); g_gravs.clear(); }
         // portals ahead that would change the player's current state
