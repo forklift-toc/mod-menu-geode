@@ -869,6 +869,9 @@ namespace {
             return;
         }
         if (goSoft(c)) return;
+        // the walk up got far but less than half a chunk: still walk it, or a
+        // finer pass forgets it and dies early again
+        if (c.soft && playFarthest(pl, c, 108)) return;
         // about to throw this search away: play the start of a long route first
         if (playFarthest(pl, c, CHUNK / 2)) return;
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
