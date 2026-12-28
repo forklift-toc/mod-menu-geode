@@ -1,5 +1,4 @@
 
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include <atomic>
@@ -610,6 +609,22 @@ namespace {
         if (stopped && std::string(predictWhy()) == "toggle orb")
             upTo = end + 4 * bot::tickScale();
         if (atDual) upTo = end + 12 * bot::tickScale();
+        // don't checkpoint inside an orb that hasn't been clicked: the next search
+        // would start with its earlier press timings already gone
+        if (!stopped && !chunks.back().split) {
+            int const k = bot::tickScale();
+            auto const& rings = predictRings(); // first touch of each orb, in path order
+            for (auto it = rings.rbegin(); it != rings.rend(); ++it) {
+                int const ring = *it;
+                if (upTo <= ring - 8 * k || upTo > ring + 72 * k) continue;
+                bool clicked = false;
+                for (int t : flips) if (t >= ring - 3 * k && t < upTo) clicked = true;
+                int const before = ring - 8 * k;
+                if (clicked || before < 12 * k) continue;
+                note(fmt::format("ORB CUT chunk {} orb at tick {}: play {} instead of {}", chunks.size(), ring, before, upTo));
+                upTo = before;
+            }
+        }
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
