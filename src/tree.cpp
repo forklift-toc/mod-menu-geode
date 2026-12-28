@@ -80,6 +80,8 @@ namespace {
     // a real death: the clicks that led to it, and when it happened
     // skip: clicks this close to the death don't count (-1 = margin())
     struct Fail { std::vector<int> flips; int tick; int skip = -1; bool died = false; };
+    // one state of the 2P wave sweep
+    struct Ray { std::vector<int> flips; bool held = false; float y = 0.f; int slot = -1; unsigned stamp = 0; };
     struct Lane { // one player's search. Lane 1 is only used in 2-player dual
         std::vector<Node> todo;
         std::set<Key> seen;          // twin branches are only searched once
@@ -109,6 +111,9 @@ namespace {
         int trustLen = 0;
         int probes = 0;              // guesses already handed to the real game
         std::set<std::vector<int>> orbSeen;
+        std::vector<Ray> beam;       // 2P wave: states alive at beamTick
+        int beamTick = 0;
+        bool beamOff = false;        // it failed here: use the tree instead
         std::map<int, size_t> orbCount; // orb presses queued per half second
         std::deque<std::vector<int>> late; // presses late in an orb, only when stuck
         std::vector<Node> shelf;     // set aside by a jump back, searched later
@@ -1268,6 +1273,101 @@ namespace {
         c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
     }
 
+    // 2-player wave, each player on its own: move every live state forward
+    // together, one short step at a time, instead of going down one branch.
+    // A dead-end pocket just dies out while the other states carry on
+    void sweep(PlayLayer* pl, Lane& c) {
+        constexpr int WIDTH = 32; // parents + both children fit in the saved states
+        stage = "wave sweep";
+        int const k = bot::tickScale();
+        int const step = std::max(1, k / 2);
+        if (c.beam.empty()) {
+            c.beam.push_back({{}, c.startHeld});
+            c.beamTick = 0;
+        }
+        int const from = c.beamTick, end = from + step;
+
+        bool used[SLOTS] = {};
+        for (auto const& r : c.beam)
+            if (r.slot >= 0 && slotStamp[r.slot] == r.stamp) used[r.slot] = true;
+        int spare = 0;
+        std::vector<Ray> born;
+        std::set<std::tuple<long, bool, int>> here;
+        std::vector<int> unknown; // a route that reached something the sim can't see
+        int unknownAt = 0;
+        bool done = false;
+        std::vector<int> whole_;
+
+        for (auto const& r : c.beam) {
+            for (int press = 0; press < 2 && !done; press++) {
+                auto flips = r.flips;
+                if (press) flips.push_back(from);
+                bool const held = r.held != static_cast<bool>(press);
+                while (spare < SLOTS && used[spare]) spare++;
+                int const save = spare < SLOTS ? spare : -1;
+                int const resume = r.slot >= 0 && slotStamp[r.slot] == r.stamp ? r.slot : -1;
+                float y = 0.f, vy = 0.f;
+                int flags = 0;
+                bool stopped = false;
+                points.clear();
+                simulating = true;
+                predictResume(resume, save);
+                int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
+                simulating = false;
+                unsigned stamp = 0;
+                if (predictSaved() && save >= 0) {
+                    stamp = slotStamp[save] = ++stampNo;
+                }
+                total++;
+                simTicks += std::max(0, got - predictResumeTick());
+                int const miss = predictMissed();
+                if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+                int const dies = repeats(c.fails, flips, got);
+                if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
+                if (stopped) {
+                    if (got > unknownAt) { unknownAt = got; unknown = std::move(flips); }
+                    continue;
+                }
+                if (got < end) continue;
+                if (end >= horizon() || pastEnd(pl)) { done = true; whole_ = std::move(flips); break; }
+                if (!here.insert({std::lround(y * 2.f), held, flags}).second) continue;
+                if (stamp) used[save] = true;
+                born.push_back({std::move(flips), held, y, stamp ? save : -1, stamp});
+            }
+            if (done) break;
+        }
+        progress(chunks.back().time + from * bot::stepSeconds());
+
+        auto take = [&](std::vector<int> flips, int upTo, int len, char const* what) {
+            int const side = cur;
+            note(fmt::format("SWEEP player {} {} at tick {}", side + 1, what, len));
+            c.beamOff = true; // if the replay refuses it, the tree takes over
+            c.beam.clear();
+            found(pl, std::move(flips), upTo, len);
+        };
+        if (done) return take(std::move(whole_), 120 * k, end, "got through");
+        if (born.empty()) {
+            if (unknownAt >= 24 * k)
+                return take(std::move(unknown), std::max(24 * k, unknownAt - 120 * k), unknownAt, "reached the unknown");
+            auto const& r = c.beam[c.beam.size() / 2];
+            if (from >= 168 * k) return take(r.flips, 120 * k, from, "all end");
+            note(fmt::format("SWEEP player {} ran out at tick {} y {:.1f}", cur + 1, from, r.y));
+            c.beamOff = true;
+            c.beam.clear();
+            return;
+        }
+        // too many: keep them spread out by height, so no gap is forgotten
+        if (born.size() > WIDTH) {
+            std::sort(born.begin(), born.end(), [](Ray const& a, Ray const& b) { return a.y < b.y; });
+            std::vector<Ray> kept;
+            for (int i = 0; i < WIDTH; i++)
+                kept.push_back(std::move(born[i * (born.size() - 1) / (WIDTH - 1)]));
+            born = std::move(kept);
+        }
+        c.beam = std::move(born);
+        c.beamTick = end;
+    }
+
     // grow one branch
     void advance(PlayLayer* pl) {
         auto& c = chunks.back().lane[cur];
@@ -1335,6 +1435,8 @@ namespace {
                 return;
             }
         }
+        if (chunks.back().split && !c.beamOff && (cur ? pl->m_player2 : pl->m_player1)->m_isDart)
+            return sweep(pl, c);
         // everything newer is used up: go back to what a jump set aside
         if (c.todo.empty() && !c.shelf.empty()) {
             c.todo.push_back(std::move(c.shelf.back()));
@@ -1993,6 +2095,8 @@ class $modify(TreePlayLayer, PlayLayer) {
             lane.shelf.clear();
             lane.todo = {root(lane.startHeld)};
         }
+        lane.beam.clear(); // sweep again, without the clicks that died
+        lane.beamOff = false;
         forget(chunks.back());
         trim(this);
     }
