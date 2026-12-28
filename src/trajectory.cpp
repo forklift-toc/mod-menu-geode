@@ -1857,7 +1857,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 bool const riding = (known || (moved && near))
                     && fake->getPositionX() >= o->m_startPosition.x;
                 bool const follows = riding || near;
-                if (bot::isMover(o) && !follows) continue;
+                // still where the level put it: a press there hits it, even
+                // though it moves later (the usual contact check skips movers)
+                bool const parked = std::abs(o->getPositionX() - o->m_startPosition.x) <= 1.f;
+                if (bot::isMover(o) && !follows && !parked) continue;
                 auto box = fake->getObjectRect();
                 if (follows) {
                     box.origin.x -= fake->getPositionX() - o->getPositionX();
