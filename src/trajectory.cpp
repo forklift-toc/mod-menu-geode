@@ -1829,7 +1829,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 // a dash orb locked to the player's x goes where the sim goes,
                 // not where it sits while the level is frozen
                 bool const known = g_followers.count(o) > 0;
-                bool const follows = known || std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
+                // a follower waits where it is until the player reaches it
+                bool const follows = (known && fake->getPositionX() >= o->getPositionX())
+                    || std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
                 if (bot::isMover(o) && !follows) continue;
                 auto box = fake->getObjectRect();
                 if (follows) {
