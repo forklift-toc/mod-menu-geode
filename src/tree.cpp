@@ -119,6 +119,7 @@ namespace {
         int wall = 0;                // farthest death by a grouped or moving object
         bool soft = false;           // that wall is unproven: walk up to it and look again
         bool exactTried = false;     // dual: already searched again without saved states
+        bool forgave = false;        // already retried with the death bans lifted
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -882,6 +883,28 @@ namespace {
                 for (size_t i = 0; i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 20))
                     note(fmt::format("  t {} y {:.2f} vy {:.2f} st {}", i, ys[i], vys[i], st[i]));
             }
+            // one death that shouldn't have happened can ban the only route:
+            // lift the bans and search once more before giving up
+            if (!helping && !c.forgave && !c.fails.empty()) {
+                note(fmt::format("RETRY lifting {} death bans", c.fails.size()));
+                c.forgave = true;
+                c.fails.clear();
+                predictForgetZones();
+                bad.clear();
+                c.dec = c.sims = c.best = c.stale = c.jumps = c.dry = c.coarse = c.refinedAt = 0;
+                c.replayOnly = c.rolled = false;
+                c.bestFlips.clear();
+                c.seen.clear();
+                c.orbs.clear();
+                c.orbSeen.clear();
+                c.spams.clear();
+                c.spamSeen.clear();
+                c.late.clear();
+                c.shelf.clear();
+                c.todo = {root(c.startHeld)};
+                reachedAt = searchSec;
+                return;
+            }
             if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
             stop(pl, nullptr);
             return bot::resume(pl);
@@ -1352,6 +1375,11 @@ namespace {
         if (c.orbs.empty() && !c.late.empty() && (c.stale >= STALL || c.todo.empty())) c.orbs.swap(c.late);
         // take turns: orb presses must not starve the normal search
         if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
+        // still stuck close to the start after many tries: this step is too coarse
+        // here, so go finer now rather than using up the whole budget first
+        // wave only: in other modes exhausted() would go back instead of going finer
+        if ((cur ? pl->m_player2 : pl->m_player1)->m_isDart
+            && c.dec > k && c.sims >= 1500 && c.best < 60 * k) c.sims = MAX_SIMS;
         if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
