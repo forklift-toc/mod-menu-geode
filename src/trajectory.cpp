@@ -228,6 +228,8 @@ static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
 static std::set<int> g_dashTicks; // ticks where a dash orb was first touched
 bool predictDashAt(int tick) { return g_dashTicks.count(tick) > 0; }
+static std::set<int> g_multiTicks; // ticks where a multi-activate orb was first touched
+bool predictMultiAt(int tick) { return g_multiTicks.count(tick) > 0; }
 // first tick at which the path flew past a portal it should take (-1 = none)
 static int g_missTick = -1;
 int predictMissed() { return g_missTick; }
@@ -750,7 +752,8 @@ static bool nativeBoost(GJBaseGameLayer* layer, PlayerObject* p, EffectGameObjec
         // gravity orbs: the hidden player can get the speed but not the flip
         loadBoosts();
         auto it = g_learned.find(boostKey(p, obj));
-        if (it != g_learned.end() && it->second.flips && p->m_isUpsideDown == oldFlip)
+        // pink dash speed depends on the orb's angle: never copy a stored one
+        if (obj->m_objectID != 1751 && it != g_learned.end() && it->second.flips && p->m_isUpsideDown == oldFlip)
             return applyBoost(p, obj);
     }
     else {
@@ -773,6 +776,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (object && g_ringsMet.insert(object).second) {
                 g_ringTicks.push_back(g_simTick);
                 if (object->m_objectID == 1704 || object->m_objectID == 1751) g_dashTicks.insert(g_simTick);
+                if (object->m_isMultiActivate) g_multiTicks.insert(g_simTick);
             }
             // orbs touched on the same tick share one click
             bool shared = g_ringClickTick == g_simTick;
@@ -1133,6 +1137,7 @@ struct SimRun {
     bool dead = false, stop = false, hold = false;
     std::set<GameObject*> used;
     std::multiset<GameObject*> late;
+    std::map<GameObject*, int> usedAt;
     int ringClickTick = -1, srcMode = 0, pressTick = -1000;
     float tpX = -1e9f, tpY = 0.f;
     char const* why = "";
@@ -1142,7 +1147,7 @@ struct SimRun {
     void save() {
         player = g_fakePlayer; src = g_src;
         dead = g_fakeDead; stop = g_fakeStop; hold = g_fakeHold;
-        used = g_used; late = g_late;
+        used = g_used; late = g_late; usedAt = g_usedAt;
         tpX = g_tpX; tpY = g_tpY;
         ringClickTick = g_ringClickTick; srcMode = g_srcMode; pressTick = g_pressTick;
         why = g_stopWhy;
@@ -1153,7 +1158,7 @@ struct SimRun {
     void load() const {
         g_fakePlayer = player; g_src = src;
         g_fakeDead = dead; g_fakeStop = stop; g_fakeHold = hold;
-        g_used = used; g_late = late;
+        g_used = used; g_late = late; g_usedAt = usedAt;
         g_tpX = tpX; g_tpY = tpY;
         g_ringClickTick = ringClickTick; g_srcMode = srcMode; g_pressTick = pressTick;
         g_stopWhy = why;
@@ -2392,6 +2397,7 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
     auto layer = static_cast<TrajectoryPlayLayer*>(pl);
     bool stop = false;
     g_dashTicks.clear(); // filled by both players
+    g_multiTicks.clear();
     g_otherBits = 0;
     g_states2.clear();
     if (bot::split(pl)) { // separate buttons: only the player being searched
