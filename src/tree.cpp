@@ -119,7 +119,6 @@ namespace {
         int wall = 0;                // farthest death by a grouped or moving object
         bool soft = false;           // that wall is unproven: walk up to it and look again
         bool exactTried = false;     // dual: already searched again without saved states
-        bool forgave = false;        // already retried with the death bans lifted
     };
     // a jump back only postpones a branch: its parent already counts it as tried,
     // so deleting it would lose it for good
@@ -882,28 +881,6 @@ namespace {
                     +c.startHeld, lived, pl->getMinPortalY(), pl->getMaxPortalY(), clicks));
                 for (size_t i = 0; i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 20))
                     note(fmt::format("  t {} y {:.2f} vy {:.2f} st {}", i, ys[i], vys[i], st[i]));
-            }
-            // one death that shouldn't have happened can ban the only route:
-            // lift the bans and search once more before giving up
-            if (!helping && !c.forgave && !c.fails.empty()) {
-                note(fmt::format("RETRY lifting {} death bans", c.fails.size()));
-                c.forgave = true;
-                c.fails.clear();
-                predictForgetZones();
-                bad.clear();
-                c.dec = c.sims = c.best = c.stale = c.jumps = c.dry = c.coarse = c.refinedAt = 0;
-                c.replayOnly = c.rolled = false;
-                c.bestFlips.clear();
-                c.seen.clear();
-                c.orbs.clear();
-                c.orbSeen.clear();
-                c.spams.clear();
-                c.spamSeen.clear();
-                c.late.clear();
-                c.shelf.clear();
-                c.todo = {root(c.startHeld)};
-                reachedAt = searchSec;
-                return;
             }
             if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
             stop(pl, nullptr);
