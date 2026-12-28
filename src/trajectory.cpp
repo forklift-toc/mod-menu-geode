@@ -1829,9 +1829,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 // a dash orb locked to the player's x goes where the sim goes,
                 // not where it sits while the level is frozen
                 bool const known = g_followers.count(o) > 0;
-                // a follower waits where it is until the player reaches it
-                bool const follows = (known && fake->getPositionX() >= o->getPositionX())
-                    || std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
+                bool const near = std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
+                bool const moved = std::abs(o->getPositionX() - o->m_startPosition.x) > 30.f;
+                // riding: the orb travels with the player once it has reached where
+                // the orb was placed. It is then always in contact
+                bool const riding = (known || (moved && near))
+                    && fake->getPositionX() >= o->m_startPosition.x;
+                bool const follows = riding || near;
                 if (bot::isMover(o) && !follows) continue;
                 auto box = fake->getObjectRect();
                 if (follows) {
@@ -1841,7 +1845,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     for (auto const& m : bot::movers())
                         if (m.obj == o) box.origin.y -= bot::shift(m, fake->getPositionX(), i + 1).y;
                 }
-                if (!touches(box, o)) continue;
+                // its hitbox can lag behind where it is drawn, so don't test a rider
+                if (!riding && !touches(box, o)) continue;
                 auto const ring = static_cast<RingObject*>(o);
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
