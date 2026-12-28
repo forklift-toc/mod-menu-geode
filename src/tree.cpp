@@ -1,4 +1,3 @@
-
 // Tree search over the whole level, one chunk at a time:
 // search from a checkpoint, play the route for real, checkpoint, repeat.
 #include <atomic>
@@ -263,6 +262,9 @@ namespace {
     bool whole = false;               // setting: search on to the end of the level before playing
     int offset = 0;                   // ticks of the replayed route already played
     int firstOff = -1;                // route tick where the real y velocity first differed
+    int speedWatch = 0;     // ticks left to log around a speed change
+    std::string speedState; // last line logged, so only changes are written
+    int modeLate = -1; // tick a late portal was last learned from y velocity
     int lateAt = -1, lateTick = 0;    // a mode portal is slow: still measuring by how much
     float lateVy = 0;
     int lateUp = -1;                  // -1 = mode portal, 0/1 = gravity, 2/3 = size the game should end up with
@@ -1839,6 +1841,36 @@ class $modify(TreePlayer, PlayerObject) {
                 note(fmt::format("LEARNED teleport exit y {:.1f} flip {} at x {:.1f}",
                     getPositionY(), +m_isUpsideDown, getPositionX()));
             }
+            // what decides when a speed portal acts: log every change around one
+            if (logging()) {
+                auto const two = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
+                bool const simChanged = i >= 3 && i < simX.size()
+                    && std::abs((simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3])) > 0.03f;
+                if (simChanged) note(fmt::format("SPEED sim step {:.4f} at tick {}", simX[i] - simX[i - 1], tickNo));
+                auto const touching = [&](PlayerObject* pc) {
+                    std::string out;
+                    if (!pc || !pl->m_objects) return out;
+                    static std::set<int> const ids = {200, 201, 202, 203, 1334};
+                    for (auto o : CCArrayExt<GameObject*>(pl->m_objects))
+                        if (ids.count(o->m_objectID) && std::abs(o->getPositionX() - pc->getPositionX()) < 90.f
+                            && pc->getObjectRect().intersectsRect(o->getObjectRect()))
+                            out += fmt::format("{}@{:.0f} ", o->m_objectID, o->getPositionX());
+                    return out;
+                };
+                static float last1 = 0.f, last2 = 0.f;
+                float const now1 = m_playerSpeed, now2 = two ? two->m_playerSpeed : 0.f;
+                if (simChanged || (tickNo > 1 && (now1 != last1 || now2 != last2))) speedWatch = 80 * bot::tickScale();
+                last1 = now1; last2 = now2;
+                if (speedWatch > 0) {
+                    speedWatch--;
+                    auto const line = fmt::format("speed {} {} hold {} {} touch [{}] [{}]", now1, now2,
+                        +jumpinput::holding(this), two ? +jumpinput::holding(two) : 0, touching(this), touching(two));
+                    if (line != speedState) {
+                        speedState = line;
+                        note(fmt::format("SPEED tick {} x {:.2f} {}", tickNo, getPositionX(), line));
+                    }
+                }
+            }
             // dual on one button: follow player 2 as well, or its errors are invisible
             if (pl->m_gameState.m_isDualMode && pl->m_player2 && i < simY2.size()) {
                 auto p2 = pl->m_player2;
@@ -1874,7 +1906,8 @@ class $modify(TreePlayer, PlayerObject) {
                 if (std::abs(err) > 0.5f) drifted = true;
                 if (i >= 3) {
                     float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
-                    if (std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
+                    bool const counted = modeLate >= 0 && tickNo >= modeLate && tickNo - modeLate <= 6 * bot::tickScale();
+                    if (!counted && std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
                         if (late ? predictLate(at) : predictEarly(at)) {
@@ -1905,7 +1938,7 @@ class $modify(TreePlayer, PlayerObject) {
             if (lateAt >= 0) {
                 float const vy = static_cast<float>(m_yVelocity);
                 if (tickNo <= lateAt || tickNo - lateAt > 3 * bot::tickScale()) lateAt = -1;
-                else if (lateUp < 0 ? std::abs(vy - lateVy) > 1.f
+                else if (lateUp < 0 ? std::abs(std::abs(vy) - std::abs(lateVy)) > 1.f
                     : lateUp < 2 ? static_cast<int>(m_isUpsideDown) == lateUp
                     : static_cast<int>(m_vehicleSize < 1.f) == lateUp - 2) {
                     for (int n = tickNo - lateAt - 1; n > 0; n--) predictLate(lateTick);
@@ -1945,6 +1978,7 @@ class $modify(TreePlayer, PlayerObject) {
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
                 && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
                 note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
+                modeLate = tickNo;
                 lateAt = tickNo;
                 lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = -1;
