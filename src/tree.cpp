@@ -66,7 +66,7 @@ namespace {
     constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
     constexpr int COMMIT = 180;      // played before the next search (0.75 s)
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
-    constexpr int MAX_SIMS = 20000;  // per chunk and step size
+    constexpr int MAX_SIMS = 8000;   // per chunk and step size
     constexpr int MAX_LINES = 1500;
     constexpr int STALL = 600;       // tries without getting farther before jumping back
     constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
