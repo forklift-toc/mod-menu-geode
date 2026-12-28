@@ -1267,6 +1267,15 @@ namespace {
             std::vector<int> known;
             bool const h = c.startHeld; // the game can drop a held button on respawn
             if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), CHUNK * k, known)) {
+                // inputs you played: run them for real with the sim beside, so
+                // it learns where it's wrong, whether or not it agrees with them
+                double const seen = learned::watched(pl, pl->m_gameState.m_levelTime);
+                int const len = std::min(CHUNK * k, static_cast<int>(seen / bot::stepSeconds()));
+                if (!chunks.back().split && len >= 24 * k) {
+                    note(fmt::format("STUDY chunk {} playing {} watched ticks", chunks.size(), len));
+                    playReal(pl, c, known, len, 0);
+                    return;
+                }
                 // check a full chunk, play only half: never commit up to the edge of what was checked
                 found(pl, known, ahead, CHUNK * k);
                 // a stale remembered route failing says nothing about saved states
@@ -1536,6 +1545,7 @@ namespace tree {
         if (recorder::busy()) return say("Stop recording first");
         if (!pl || !pl->m_isPracticeMode) return say("Start practice mode first");
         if (pl->m_level && pl->m_level->isPlatformer()) return say("Platformer levels are not supported");
+        learned::watch(pl); // inputs you just played, before the restart drops them
         if (bot::isOn()) bot::toggle();
 
         makeDrawing(pl);
