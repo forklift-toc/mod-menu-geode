@@ -2,6 +2,7 @@
 
 
 
+
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -1323,7 +1324,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         return m_fields->fake && m_fields->botFake && m_fields->snapFake && m_fields->cp;
     }
 
-    void trajStart(PlayerObject* fake, PlayerObject* src, bool hold) {
+    // exact: src is a hidden player in the middle of a run (saving or resuming a
+    // state), so its input state is copied as is and nothing new gets pressed
+    void trajStart(PlayerObject* fake, PlayerObject* src, bool hold, bool exact = false) {
         g_fakePlayer = fake;
         auto cp = m_fields->cp.data();
         g_fakeDead = false;
@@ -1340,7 +1343,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_stopWhy = "";
         g_corrHeight = 0.f;
         // the player is alive here, so a zone that already covers this spot is wrong
-        for (auto& z : g_zones) {
+        if (!exact) for (auto& z : g_zones) {
             float const x = src->getPositionX(), y = src->getPositionY();
             z.off = x >= z.from && x <= z.to && (z.floor ? y <= z.y + 0.5f : y >= z.y - 0.5f);
         }
@@ -1452,9 +1455,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // respawn the flag can be set with nothing held, and a dash orb won't fire
         bool const realHeld = src->m_holdingButtons[static_cast<int>(PlayerButton::Jump)];
         fake->m_stateRingJump = hold && (!held || (realHeld && src->m_stateRingJump));
+        // a saved state taken while holding must not get its used click back, or
+        // resumed runs fire orbs that a full replay doesn't
+        if (exact) {
+            fake->m_jumpBuffered = src->m_jumpBuffered;
+            fake->m_stateRingJump = src->m_stateRingJump;
+        }
         // the Hold preview line never calls pushButton, so start the spider teleport here
         // (the search passes the real input state, so this does not run for it)
-        if (hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
+        if (!exact && hold && !held && src->m_isSpider && src->m_isOnGround) fake->spiderTestJump(false);
 
         g_simulating = false;
     }
@@ -1729,7 +1738,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_startedAt = from ? from->tick : 0;
         if (from) { // carry on from a saved state, the same copy the drift test checks
             held = from->held;
-            this->trajStart(fake, from->player.data(), held);
+            this->trajStart(fake, from->player.data(), held, true);
             from->run.load();
             g_fakePlayer = fake;
         } else this->trajStart(fake, src, held);
@@ -1810,7 +1819,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 SimRun keep;
                 keep.save();
                 auto next = m_fields->snapFake.data();
-                this->trajStart(next, fake, held);
+                this->trajStart(next, fake, held, true);
                 keep.load();
                 fake = g_fakePlayer = next;
                 g_simulating = true;
@@ -2223,7 +2232,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (to.player) {
                 to.run.save();
-                this->trajStart(to.player.data(), fake, held);
+                this->trajStart(to.player.data(), fake, held, true);
                 to.run.load();
                 to.held = held;
                 to.tick = i;
