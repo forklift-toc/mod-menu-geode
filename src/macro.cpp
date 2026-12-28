@@ -150,6 +150,7 @@ class $modify(MacroLevel, PlayLayer) {
         auto const mark = s_marks.find(cp);
         if (cp && mark != s_marks.end()) run.resize(std::min(run.size(), mark->second));
         else { // no checkpoint, or one not seen being saved
+            if (!cp) s_marks.clear(); // full restart: the old ones are gone
             double const end = cp ? m_gameState.m_levelTime + 1e-9 : cut;
             while (!run.empty() && run.back().t > end) run.pop_back();
         }
@@ -174,6 +175,8 @@ class $modify(MacroLevel, PlayLayer) {
         macro::say("Macro death report copied");
     }
     void levelComplete() {
+        // save now: restarting from the end screen clears the recorded clicks
+        if (macro::recording) macro::record();
         learned::keep(this);
         PlayLayer::levelComplete();
     }
