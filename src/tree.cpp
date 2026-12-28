@@ -1728,7 +1728,8 @@ class $modify(TreePlayer, PlayerObject) {
                         tickNo, simY2[i], i < simVy2.size() ? simVy2[i] : 0.f, p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
                         +p2->m_isUpsideDown, +p2->m_isOnGround, +jumpinput::holding(p2)));
                     if (recent2.size() > 12) recent2.pop_front();
-                    if (!mismatched2 && off > 1.5f) {
+                    // a wave in a tight corridor dies from 1 unit of error
+                    if (!mismatched2 && off > (p2->m_isDart ? 0.4f : 1.5f)) {
                         mismatched2 = true;
                         note(fmt::format("P2 MISMATCH tick {} x {:.1f}", tickNo, p2->getPositionX()));
                         noteNearby(pl, p2);
@@ -1973,14 +1974,18 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (lane.fails.size() <= 8) { reached = ch.time; reachedAt = searchSec; } // fresh give-up timer
         while (lane.todo.size() > 1 && lane.todo.back().tick >= keep) drop(lane);
         // a guess that left the simulated route shows the sim was wrong, so what it
-        // marked as already searched can't be trusted: start this chunk afresh
-        if ((realRun && mismatched) || tolerated) {
+        // marked as already searched can't be trusted: start this chunk afresh.
+        // A wave death too: the few tries left after it only reach the finest
+        // step, which can't get out of a wrong pocket
+        if ((realRun && mismatched) || tolerated || wave) {
             lane.dec = lane.sims = lane.best = lane.stale = lane.jumps = lane.dry = 0;
             lane.coarse = lane.refinedAt = 0;
             lane.replayOnly = false;
             lane.seen.clear();
             lane.orbs.clear();
             lane.orbSeen.clear();
+            lane.spams.clear();
+            lane.spamSeen.clear();
             lane.late.clear();
             lane.shelf.clear();
             lane.todo = {root(lane.startHeld)};
