@@ -30,6 +30,7 @@ cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 std::vector<int> const& predictRings();
 bool predictDashAt(int tick);
+bool predictMultiAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
@@ -1007,7 +1008,7 @@ namespace {
         int const stride = std::clamp(l.dec, 1, k); // every tick on the finest pass
         size_t const most = (whole ? MAX_ORB_PLANS * 25 : MAX_ORB_PLANS) * (k / stride);
         if (l.orbSeen.empty()) l.orbCount.clear(); // a new pass starts over
-        auto press = [&](int t, bool dash = false, bool isLate = false) {
+        auto press = [&](int t, bool dash = false, bool isLate = false, bool multi = false) {
             // late presses have their own room, so they never push out normal ones
             if (t < 0 || t < first) return;
             // one pot for the whole chunk ran out on the first orbs, and the ones
@@ -1026,10 +1027,23 @@ namespace {
             // after different lengths
             if (dash) {
                 if (l.orbSeen.insert(f).second) q.push_back(f);
-                for (int len : {8, 16, 24, 32, 48, 64, 96}) {
+                for (int len : {8, 16, 24, 32, 48, 64, 96, 128, 192, 288}) {
                     auto g = f;
                     g.push_back(t + len * k);
                     if (l.orbSeen.insert(g).second) q.push_back(std::move(g));
+                }
+            }
+            // multi-activate orbs take a new click each time: try 2 and 3 clicks
+            if (multi && t % (2 * k) == 0) {
+                for (int gap : {2, 4, 8, 12, 24}) {
+                    auto g = f; // ends with the first press
+                    for (int c = 1; c < 3; c++) {
+                        g.push_back(t + ((c - 1) * gap + 1) * k); // release
+                        g.push_back(t + c * gap * k);             // press again
+                        auto plan = g;
+                        plan.push_back(t + (c * gap + 1) * k);
+                        if (l.orbSeen.insert(plan).second) q.push_back(std::move(plan));
+                    }
                 }
             }
             f.push_back(t + 4 * k);
@@ -1041,11 +1055,11 @@ namespace {
             for (int pass = 0; pass < 2; pass++)
                 for (int t = ring - 3 * k; t <= ring + 24 * k; t += stride) {
                     bool const coarse = (t - (ring - 3 * k)) % (4 * stride) == 0;
-                    if (coarse == (pass == (whole ? 1 : 0))) press(t, predictDashAt(ring));
+                    if (coarse == (pass == (whole ? 1 : 0))) press(t, predictDashAt(ring), false, predictMultiAt(ring));
                 }
             // an orb can be touched for longer than 24 steps
             for (int t = ring + 24 * k + stride; t <= ring + 48 * k; t += stride)
-                press(t, predictDashAt(ring), true);
+                press(t, predictDashAt(ring), true, predictMultiAt(ring));
         }
         // frame perfects: press on the exact step of a landing or of leaving a block
         int const base = predictResumeTick();
