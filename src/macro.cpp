@@ -60,7 +60,15 @@ class $modify(MacroInput, GJBaseGameLayer) {
         if (ours && macro::replaying && macro::next < macro::playing.size() && !macro::sending &&
             button == jumpinput::jump()) return;
         if (ours && button == jumpinput::jump() && (isPlayer1 || m_levelSettings->m_twoPlayerMode))
-            macro::run.push_back({m_gameState.m_levelTime, down, !isPlayer1});
+        {
+            // held again right after a respawn: the button was never let go, so
+            // drop the release resetLevel added instead of recording a new click
+            auto& run = macro::run;
+            double const now = m_gameState.m_levelTime;
+            if (down && !run.empty() && !run.back().down && run.back().p2 == !isPlayer1
+                && std::abs(now - run.back().t - 0.5 / 240.0) < 1e-6) run.pop_back();
+            else run.push_back({now, down, !isPlayer1});
+        }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 };
@@ -102,6 +110,11 @@ class $modify(MacroPlayer, PlayerObject) {
 };
 
 class $modify(MacroLevel, PlayLayer) {
+    // trim the inputs before the other mods' respawn code runs: the search presses
+    // a held button again there, and trimming afterwards erased that press
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPost("PlayLayer::resetLevel", Priority::First);
+    }
     void resetLevel() {
         PlayLayer::resetLevel();
         learned::watch(this); // before the respawn cuts the inputs off
