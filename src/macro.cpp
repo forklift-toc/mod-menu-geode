@@ -52,6 +52,9 @@ class $modify(TpsLayer, GJBaseGameLayer) {
     }
 };
 
+// the last clicks playback sent, for the report when it dies
+static std::deque<std::string> s_sent;
+
 class $modify(MacroInput, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto pl = PlayLayer::get();
@@ -98,6 +101,10 @@ class $modify(MacroPlayer, PlayerObject) {
                 {
                     macro::sending = true;
                     auto const c = macro::playing[macro::next++];
+                    // same "at" on two lines = both went into one physics step
+                    s_sent.push_back(fmt::format("{:.6f} {} p{} | at {:.6f} x {:.2f} y {:.2f}", c.t,
+                        c.down ? "down" : "up", c.p2 ? 2 : 1, time, getPositionX(), getPositionY()));
+                    if (s_sent.size() > 40) s_sent.pop_front();
                     // 2-player levels: each side gets only its own presses
                     if (pl->m_levelSettings->m_twoPlayerMode) pl->handleButton(c.down, jumpinput::jump(), !c.p2);
                     else jumpinput::setHold(pl, c.down);
@@ -117,6 +124,7 @@ class $modify(MacroLevel, PlayLayer) {
     }
     void resetLevel() {
         PlayLayer::resetLevel();
+        s_sent.clear();
         learned::watch(this); // before the respawn cuts the inputs off
         double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
         auto& run = macro::run;
@@ -127,6 +135,17 @@ class $modify(MacroLevel, PlayLayer) {
         }
         macro::next = 0;
         while (macro::next < macro::playing.size() && macro::playing[macro::next].t < cut) macro::next++;
+    }
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        PlayLayer::destroyPlayer(player, obj);
+        if (!macro::replaying || s_sent.empty() || !player || !player->m_isDead) return;
+        std::string out = fmt::format("=== MACRO DEATH ===\n{} | tps {} (saved at {}) | time {:.6f} x {:.2f} y {:.2f} killer {}\n",
+            macro::name, macro::tps, macro::wantedTps, m_gameState.m_levelTime,
+            player->getPositionX(), player->getPositionY(), obj ? obj->m_objectID : 0);
+        for (auto const& line : s_sent) out += line + "\n";
+        s_sent.clear(); // once per death
+        geode::utils::clipboard::write(out);
+        macro::say("Macro death report copied");
     }
     void levelComplete() {
         learned::keep(this);
