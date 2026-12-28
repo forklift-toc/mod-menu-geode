@@ -41,6 +41,8 @@ static bool g_lenient = false; // ignore guessed crashes into moving blocks
 static std::map<GameObject*, int> g_fresh;
 static std::map<GameObject*, int> g_firedAge; // press age when the sim last fired each orb
 static std::set<GameObject*> g_ghost; // orbs the game doesn't have where the sim does
+// dash orbs the real game has shown to travel with the player
+static std::set<GameObject*> g_followers;
 // grouped orbs can be switched on and off, so these are only missing around one x
 static std::map<GameObject*, float> g_ghostAt;
 static bool ghostOrb(GameObject* orb, float x) {
@@ -97,7 +99,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -568,6 +570,11 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         bool oldFlip = m_isUpsideDown;
         PlayerObject::ringJump(object, skipCheck);
         if (real) learnBoost(this, object, oldY, oldFlip);
+        // a dash orb far from where it was placed, but right on the player, follows it
+        if (real && (object->m_objectID == 1704 || object->m_objectID == 1751)
+            && std::abs(object->getPositionX() - object->m_startPosition.x) > 30.f
+            && std::abs(object->getPositionX() - getPositionX()) < 10.f)
+            g_followers.insert(object);
         // the game just fired this orb, so drop any lesson that says it doesn't work
         if (real && (m_yVelocity != oldY || m_isUpsideDown != oldFlip)) {
             g_ghost.erase(object);
@@ -1817,11 +1824,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (o->m_objectID != 1704 && o->m_objectID != 1751) continue;
                 // a dash orb locked to the player's x goes where the sim goes,
                 // not where it sits while the level is frozen
-                bool const follows = std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
+                bool const known = g_followers.count(o) > 0;
+                bool const follows = known || std::abs(o->getPositionX() - src->getPositionX()) < 10.f;
                 if (bot::isMover(o) && !follows) continue;
                 auto box = fake->getObjectRect();
                 if (follows) {
                     box.origin.x -= fake->getPositionX() - o->getPositionX();
+                    // a learned follower is frozen wherever it was left: test at its centre
+                    if (known) box.origin.y = o->getPositionY() - box.size.height / 2.f;
                     for (auto const& m : bot::movers())
                         if (m.obj == o) box.origin.y -= bot::shift(m, fake->getPositionX(), i + 1).y;
                 }
