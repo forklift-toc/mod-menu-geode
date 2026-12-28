@@ -1081,17 +1081,20 @@ namespace {
         if (l.orbSeen.empty()) l.orbCount.clear(); // a new pass starts over
         // flying modes: how long it stays held after the orb changes where you go,
         // so a short tap alone misses most lines
-        bool flies = false;
+        bool flies = false, wave = false, robot = false;
         if (auto const pl = PlayLayer::get()) {
             auto const p = cur ? pl->m_player2 : pl->m_player1;
             flies = p && (p->m_isDart || p->m_isShip || p->m_isBird || p->m_isSwing);
+            wave = p && p->m_isDart;
+            robot = p && p->m_isRobot; // jump height follows how long it is held
         }
-        auto press = [&](int t, bool dash = false, bool isLate = false, bool multi = false) {
+        auto press = [&](int t, bool dash = false, bool isLate = false, bool multi = false, bool edge = false) {
             // late presses have their own room, so they never push out normal ones
             if (t < 0 || t < first) return;
             // one pot for the whole chunk ran out on the first orbs, and the ones
             // further on never got a timed press
-            size_t& used = l.orbCount[isLate ? -1 - t / (120 * k) : t / (120 * k)];
+            // edge presses have their own room too, so orbs never push them out
+            size_t& used = l.orbCount[edge ? -1000000 - t / (120 * k) : isLate ? -1 - t / (120 * k) : t / (120 * k)];
             if (used >= most / 2) return;
             auto& q = isLate ? l.late : l.orbs;
             std::vector<int> f;
@@ -1101,14 +1104,29 @@ namespace {
                 f.push_back(t - k);
             }
             f.push_back(t);
+            // edges go to the front of the queue (whole level pops from the back)
+            auto add = [&](std::vector<int> g) {
+                if (!l.orbSeen.insert(g).second) return false;
+                if (edge && !whole) q.push_front(std::move(g));
+                else q.push_back(std::move(g));
+                return true;
+            };
+            if (robot && edge) {
+                for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
+                    auto g = f;
+                    g.push_back(t + len * k);
+                    add(std::move(g));
+                }
+                add(f); // keep holding
+            }
             // a dash lasts only while held: keep holding first, then let go
             // after different lengths
             if (dash) {
-                if (l.orbSeen.insert(f).second) q.push_back(f);
-                for (int len : {8, 16, 24, 32, 48, 64, 96, 128, 192, 288}) {
+                add(f);
+                for (int len : {1, 2, 6, 8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 288}) {
                     auto g = f;
                     g.push_back(t + len * k);
-                    if (l.orbSeen.insert(g).second) q.push_back(std::move(g));
+                    add(std::move(g));
                 }
             }
             // multi-activate orbs take a new click each time: try 2 and 3 clicks
@@ -1125,15 +1143,22 @@ namespace {
                 }
             }
             if (flies && !dash) {
-                if (l.orbSeen.insert(f).second) q.push_back(f); // keep holding
+                add(f); // keep holding
                 for (int len : {12, 32, 64}) {
                     auto g = f;
                     g.push_back(t + len * k);
-                    if (l.orbSeen.insert(g).second) q.push_back(std::move(g));
+                    add(std::move(g));
+                }
+                // a blue or green orb turns a wave at once, and the exit
+                // often needs a much shorter tap
+                if (wave) for (int len : {1, 2, 6, 8, 16, 20, 24, 48}) {
+                    auto g = f;
+                    g.push_back(t + len * k);
+                    add(std::move(g));
                 }
             }
             f.push_back(t + 4 * k);
-            if (l.orbSeen.insert(f).second) { q.push_back(std::move(f)); used++; }
+            if (add(std::move(f))) used++;
         };
         for (int ring : predictRings()) {
             // every 4th press first, then the gaps: same presses, but a wide
@@ -1154,8 +1179,14 @@ namespace {
                 bool const was = (*st)[i - 1] & 1, now = (*st)[i] & 1;
                 if (was == now) continue;
                 int const t = base + static_cast<int>(i);
-                if (now) { press(t); press(t + 1); }               // landed
-                else { press(t - 1); press(t - 2); press(t - k); } // edge jump
+                if (now) { // landed
+                    for (int d : {0, 1, 2, std::max(1, k / 2), k, 2 * k})
+                        press(t + d, false, false, false, true);
+                } else { // edge jump: t is the first tick in the air
+                    for (int d : {8 * k, 6 * k, 4 * k, 3 * k, 2 * k, k, std::max(1, k / 2),
+                                  std::max(1, k / 4), 4, 3, 2, 1, 0})
+                        press(t - d, false, false, false, true);
+                }
             }
         }
     }
@@ -1209,9 +1240,10 @@ namespace {
         points.clear();
         simulating = true;
         predictResume(from, -1);
-        int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
+        int end2 = end;
+        int got = predictPlan(pl, end2, flips, &y, &vy, &flags, &stopped);
         simulating = false;
-        soften(c, got, end, stopped);
+        soften(c, got, end2, stopped);
         c.sims++;
         c.stale++; // orb tries count towards a stall too
         total++;
@@ -1226,23 +1258,41 @@ namespace {
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
         avoid(pl, c, got, stopped);
 
-        if (got < end && !stopped) return;
+        // the orb worked but it died later: it only needs another input after
+        // it. Cut the plan short of the death and let the tree carry on there
+        bool salvaged = false;
+        if (got < end && !stopped && got > press + 6 * k) {
+            end2 = std::max(press + 2 * k, got - 8 * k);
+            flips.erase(std::lower_bound(flips.begin(), flips.end(), end2), flips.end());
+            points.clear();
+            simulating = true;
+            predictResume(from, -1);
+            got = predictPlan(pl, end2, flips, &y, &vy, &flags, &stopped);
+            simulating = false;
+            total++;
+            simTicks += std::max(0, got - predictResumeTick());
+            if (got < end2 || stopped) return;
+            if (repeats(c.fails, flips, got) >= 0) return; // the game says these die
+            salvaged = true;
+        }
+
+        if (got < end2 && !stopped) return;
         // unknown ahead: stop short of it, so the next search has room to react
         if (stopped) return found(pl, flips, std::clamp(std::max(got - 120 * k, (flags >> 2) == 1 ? 0 : got / 3), 24 * k, ahead), got);
-        if (end >= chunk || pastEnd(pl)) return found(pl, flips, ahead, end);
+        if (!salvaged && (end2 >= chunk || pastEnd(pl))) return found(pl, flips, ahead, end2);
         // nothing new reached. On the finest pass keep it anyway: another timing
         // here can be the alignment a later orb needs
-        if (end <= deepest && c.dec > k) return;
+        if (end2 <= deepest - (salvaged ? 24 * k : 0) && c.dec > k) return;
         bool const down = c.startHeld != (flips.size() % 2 == 1);
-        Key const key = makeKey(end, y, vy, c.dec < bot::tickScale() ? 0.05f : 0.5f, flags, down);
+        Key const key = makeKey(end2, y, vy, c.dec < bot::tickScale() ? 0.05f : 0.5f, flags, down);
         if (!c.seen.insert(key).second) return;
-        if (end > c.best) {
-            c.best = end;
+        if (end2 > c.best) {
+            c.best = end2;
             c.bestFlips = flips;
             c.stale = c.jumps = c.dry = 0;
-            progress(chunks.back().time + end * bot::stepSeconds());
+            progress(chunks.back().time + end2 * bot::stepSeconds());
         }
-        c.todo.push_back(Node{std::move(flips), end, down, 0, -1, key});
+        c.todo.push_back(Node{std::move(flips), end2, down, 0, -1, key});
     }
 
     // wave: regular spam as one move, at several rates, including uneven ones
@@ -1368,7 +1418,8 @@ namespace {
                 }
                 if (got < end) continue;
                 if (end >= horizon() || pastEnd(pl)) { done = true; whole_ = std::move(flips); break; }
-                if (!here.insert({std::lround(y * 2.f), held, flags}).second) continue;
+                // a fresh click and a used one differ at the next orb: keep both
+                if (!here.insert({std::lround(y * 2.f), held, flags | (predictClick() << 8)}).second) continue;
                 if (stamp) used[save] = true;
                 born.push_back({std::move(flips), held, y, stamp ? save : -1, stamp});
             }
