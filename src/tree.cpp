@@ -282,6 +282,7 @@ namespace {
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<float> simVy2;
+    std::vector<int> simState2;      // 2P: player 2's simulated state
     std::vector<float> simY2;        // dual: player 2 heights the sim expects
     std::deque<std::string> recent2; // last ticks of player 2, sim against real
     bool mismatched2 = false;
@@ -646,6 +647,7 @@ namespace {
             if (!chunks.back().split) { // 2P: player 2 keeps its own
                 simY2 = predictYs2();
                 simVy2 = predictVys2();
+                simState2.clear();
                 recent2.clear();
                 mismatched2 = drifted2 = false;
             }
@@ -669,6 +671,7 @@ namespace {
         if (cur == 1 && chunks.back().split) { // 2P: player 2 was predicted alone
             simY2 = predictYs();
             simVy2 = predictVys();
+            simState2 = predictStates();
             recent2.clear();
             mismatched2 = drifted2 = false;
         }
@@ -1320,8 +1323,7 @@ namespace {
                 }
                 total++;
                 simTicks += std::max(0, got - predictResumeTick());
-                int const miss = predictMissed();
-                if (miss >= 0 && miss < got) { got = miss; stopped = false; }
+                // flying past a portal isn't a death for a wave: don't cut those
                 int const dies = repeats(c.fails, flips, got);
                 if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
                 if (stopped) {
@@ -1828,6 +1830,14 @@ class $modify(TreePlayer, PlayerObject) {
                 float const y2 = p2->getPositionY();
                 float const off = std::abs(y2 - simY2[i]);
                 if (off > 2.f) (bot::split(pl) ? drifted2 : drifted) = true;
+                // 2P: portal timing was only learned for player 1. The sim flipped
+                // player 2 on this tick and the game didn't: that portal is slow
+                if (bot::split(pl) && i > 0 && i < simState2.size() && ((simState2[i] ^ simState2[i - 1]) & 2)
+                    && static_cast<bool>(simState2[i] & 2) != p2->m_isUpsideDown
+                    && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
+                    relearn = !realRun;
+                    note(fmt::format("LEARNED late portal for player 2 at x {:.1f}", p2->getPositionX()));
+                }
                 if (logging()) {
                     recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} vy {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
                         tickNo, simY2[i], i < simVy2.size() ? simVy2[i] : 0.f, p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
