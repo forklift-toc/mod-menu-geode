@@ -39,6 +39,12 @@
       "description": "Labeled log of deaths, prediction errors and crash trails.",
       "default": false
     },
+    "macro-death-report": {
+      "type": "bool",
+      "name": "Macro: death reports",
+      "description": "Copy a report to the clipboard when a replayed macro dies.",
+      "default": false
+    },
     "hybrid": {
       "name": "Live Bot: hybrid",
       "description": "When the live bot keeps dying at one spot, let the tree search solve it, then carry on.",
