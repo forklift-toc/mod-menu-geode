@@ -119,6 +119,8 @@ namespace lessons {
 // farthest route per level (learned.cpp)
 namespace learned {
     void keep(PlayLayer* pl);
+    void watch(PlayLayer* pl);                   // remember these inputs, in memory only
+    double watched(PlayLayer* pl, double start); // seconds of watched inputs past start
     bool flips(PlayLayer* pl, int side, bool held, double start, double tickSec, int ticks, std::vector<int>& out);
     std::string bakeText(PlayLayer* pl);
 }
