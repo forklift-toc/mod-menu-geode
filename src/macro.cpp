@@ -104,6 +104,7 @@ class $modify(MacroPlayer, PlayerObject) {
 class $modify(MacroLevel, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
+        learned::watch(this); // before the respawn cuts the inputs off
         double const cut = m_gameState.m_levelTime - 0.5 / 240.0;
         auto& run = macro::run;
         while (!run.empty() && run.back().t >= cut) run.pop_back();
@@ -119,6 +120,7 @@ class $modify(MacroLevel, PlayLayer) {
         PlayLayer::levelComplete();
     }
     void onQuit() {
+        learned::watch(this);
         if (m_player1 && !m_player1->m_isDead) learned::keep(this);
         if (macro::recording) macro::save();
         macro::recording = macro::replaying = false;
