@@ -1270,7 +1270,9 @@ namespace {
                 // inputs you played: run them for real with the sim beside, so
                 // it learns where it's wrong, whether or not it agrees with them
                 double const seen = learned::watched(pl, pl->m_gameState.m_levelTime);
-                int const len = std::min(CHUNK * k, static_cast<int>(seen / bot::stepSeconds()));
+                // stop 0.5 s short of the last click: that run may have died right after
+                // it, and a checkpoint saved there would already be doomed
+                int const len = std::min(CHUNK * k, static_cast<int>(seen / bot::stepSeconds()) - 120 * k);
                 if (!chunks.back().split && len >= 24 * k) {
                     note(fmt::format("STUDY chunk {} playing {} watched ticks", chunks.size(), len));
                     playReal(pl, c, known, len, 0);
