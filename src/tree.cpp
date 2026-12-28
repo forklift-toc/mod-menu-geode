@@ -247,6 +247,7 @@ namespace {
     // ---- log, only with Recon Logger on ----
     constexpr size_t MAX_LOG = 40000; // oldest lines are dropped first
     std::string treeLog;
+    std::string deathLog; // deaths only, never trimmed from the start
     std::vector<float> simX, simY;    // what the sim expects for the route being played
     bool wasGrounded = false; // player 1 on the last step, for crush deaths
     bool tolerated = false; // a gravity portal was a step off: played on anyway
@@ -345,6 +346,12 @@ namespace {
         if (line.rfind("LEARNED", 0) == 0 && g_treeLessons.size() < 8000) g_treeLessons += line + "\n";
         if (!logging()) return;
         std::lock_guard<std::mutex> lock(logLock);
+        // deaths are also kept apart: a long run trims the start of the log
+        if ((line.rfind("DIED", 0) == 0 || line.rfind("KILLER", 0) == 0 || line.rfind("  before death", 0) == 0)
+            && deathLog.size() < 12000) {
+            if (line.rfind("DIED", 0) == 0) deathLog += fmt::format("chunk {} ", atChunk.load());
+            deathLog += line + "\n";
+        }
         treeLog += line + "\n";
         while (treeLog.size() > MAX_LOG) treeLog.erase(0, treeLog.find('\n') + 1);
         logDirty = true;
@@ -435,13 +442,15 @@ namespace {
 
     void saveLog(bool copy = true) {
         if (treeLog.empty()) return;
-        auto const all = "=== TREE LOG ===\n" + treeLog;
+        auto const all = "=== TREE LOG ===\n--- every death this run ---\n"
+            + (deathLog.empty() ? std::string("none\n") : deathLog) + "--- log ---\n" + treeLog;
         (void)utils::file::writeString((Mod::get()->getSaveDir() / "tree-log.txt").string(), all);
         if (copy) { // manual play only writes the file, the clipboard is left alone
             copyOnQuit(all);
             say("Tree log copied");
         }
         treeLog.clear();
+        deathLog.clear();
         logDirty = false;
         (void)utils::file::writeString(liveFile("tree-live.txt"), "");
     }
