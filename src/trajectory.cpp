@@ -62,6 +62,9 @@ static int g_resumeSlot = -1, g_saveSlot = -1, g_startedAt = 0;
 static bool g_saved = false;
 // shared dual: speed portals only player 2 touched, fed back into player 1's run
 static std::vector<std::pair<int, float>> g_speedsBack;
+// 2P: where the real game changed speed (x, speed). One player touching a portal
+// changes both, but a player searched alone only sees its own touch
+static std::vector<std::pair<float, float>> g_realSpeeds;
 static int g_redo = 0; // how many times this pair has been run again
 // shared dual: gravity portals one player takes turn the other the opposite way
 struct GravEvent {
@@ -99,7 +102,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_dualBounds.clear(); g_realSpeeds.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -1029,6 +1032,16 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
         if (g_simulating) {
             if (g_fakePlayer) g_fakePlayer->updateTimeMod(speed, true);
             return;
+        }
+        auto const pl = PlayLayer::get();
+        if (pl && static_cast<GJBaseGameLayer*>(pl) == this && bot::split(pl) && m_player1
+            && !m_player1->m_isDead && std::abs(m_player1->m_playerSpeed - speed) > 0.01f) {
+            float const x = m_player1->getPositionX();
+            auto const known = std::find_if(g_realSpeeds.begin(), g_realSpeeds.end(), [&](auto const& e) {
+                return e.second == speed && std::abs(e.first - x) < 60.f;
+            });
+            if (known == g_realSpeeds.end()) g_realSpeeds.push_back({x, speed});
+            else known->first = std::min(known->first, x);
         }
         GJBaseGameLayer::updateTimeMod(speed, players, noEffects);
     }
@@ -2017,6 +2030,19 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (first)
                     for (auto const& e : g_gravsBack)
                         if (e.tick == i && e.mode == mode) fake->flipGravity(!e.flipped, true);
+            }
+            // 2P: take the speed change where the game really made it
+            if (!g_realSpeeds.empty() && !g_xs.empty() && bot::split(this)) {
+                for (auto const& [x, speed] : g_realSpeeds) {
+                    if (g_xs.back() >= x || fake->getPositionX() < x) continue;
+                    int const id = speed < 0.8f ? 200 : speed < 1.f ? 201 : speed < 1.2f ? 202 : speed < 1.45f ? 203 : 1334;
+                    // a respawn also sets the speed: only trust a spot by a portal
+                    for (auto o : m_fields->portals)
+                        if (o->m_objectID == id && std::abs(o->getPositionX() - x) < 80.f) {
+                            fake->updateTimeMod(speed, true);
+                            break;
+                        }
+                }
             }
             // already dual: player 2 is predicted after player 1, on its speeds
             if (shared && src == m_player1) {
