@@ -272,7 +272,8 @@ namespace macro {
     }
 
     inline void save() {
-        if (run.empty()) return say("No clicks to save");
+        // only releases = a restart cleared the run: don't overwrite a good macro
+        if (std::none_of(run.begin(), run.end(), [](auto const& c) { return c.down; })) return say("No clicks to save");
         std::string out = fmt::format("tps {}\n", tps);
         for (auto const& c : run) out += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
         (void)geode::utils::file::createDirectoryAll(folder().string());
