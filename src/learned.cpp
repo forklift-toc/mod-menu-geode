@@ -8,6 +8,7 @@ namespace {
     };
     std::string key;
     Route best;
+    Route session; // inputs watched since the game started. Never written to disk
 
     std::filesystem::path routeFile() {
         return std::filesystem::path(Mod::get()->getSaveDir().string()) / "routes" / (key + ".txt");
@@ -30,6 +31,7 @@ namespace {
         if (now == key) return;
         key = now;
         best.clear();
+        session.clear();
         std::istringstream in(utils::file::readString(routeFile().string()).unwrapOr(""));
         double t;
         int code;
@@ -44,6 +46,20 @@ namespace recorder {
 }
 
 namespace learned {
+    void watch(PlayLayer* pl) {
+        // the bots' own clicks aren't something to learn from
+        if (!pl || tree::isOn() || bot::isOn() || recorder::busy() || recorder::tainted()) return;
+        if (pl->m_startPosObject) return;
+        load(pl);
+        if (lastTime(macro::run) > lastTime(session)) session = macro::run;
+    }
+
+    double watched(PlayLayer* pl, double start) {
+        if (!pl || pl->m_startPosObject) return 0.0;
+        load(pl);
+        return std::max(0.0, lastTime(session) - start);
+    }
+
     void keep(PlayLayer* pl) {
         if (!pl || recorder::busy() || recorder::tainted()) return; // noclip passes prove nothing
         if (pl->m_startPosObject) return; // StartPos times don't match a full run
@@ -60,13 +76,15 @@ namespace learned {
         out.clear();
         if (!pl || pl->m_startPosObject) return false;
         load(pl);
-        if (lastTime(best) <= start) return false;
+        // what was watched this session comes before the route saved on disk
+        Route const& use = lastTime(session) > start ? session : best;
+        if (lastTime(use) <= start) return false;
         bool want = false;
-        for (auto const& c : best)
+        for (auto const& c : use)
             if (c.p2 == (side == 1) && c.t < start - tickSec * 0.5) want = c.down;
         if (want != held) out.push_back(0);
         bool down = want;
-        for (auto const& c : best) {
+        for (auto const& c : use) {
             if (c.p2 != (side == 1) || c.t < start - tickSec * 0.5 || c.down == down) continue;
             int const tick = std::max(0, static_cast<int>(std::lround((c.t - start) / tickSec)));
             if (tick >= ticks) break;
@@ -84,3 +102,4 @@ namespace learned {
         return out + "}},\n";
     }
 }
+ 
