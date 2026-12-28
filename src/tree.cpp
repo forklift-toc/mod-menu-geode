@@ -610,7 +610,11 @@ namespace {
         // click for real, then search again from the changed level
         if (stopped && std::string(predictWhy()) == "toggle orb")
             upTo = end + 4 * bot::tickScale();
-        if (atDual) upTo = end + 12 * bot::tickScale();
+        // just far enough to be dual: the sim has checked nothing past the portal
+        if (atDual) upTo = end + 4 * bot::tickScale();
+        // and no playback path may fly on blind past what the sim covered there
+        if (stopped && std::string(predictWhy()) == "dual portal")
+            upTo = std::min(upTo, static_cast<int>(predictYs().size()) + 4 * bot::tickScale());
         // don't checkpoint inside an orb that hasn't been clicked: the next search
         // would start with its earlier press timings already gone
         if (!stopped && !chunks.back().split) {
