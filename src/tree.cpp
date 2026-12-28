@@ -672,6 +672,9 @@ namespace {
         // 2-player dual: the other player needs a route too before playing
         if (ch.split && !ch.lane[1 - cur].commit) {
             cur = 1 - cur;
+            // or the second player is logged with the first one's farthest point
+            farthest = 0;
+            fates.clear();
             // progress is measured per player: without this the second one has to
             // get past the first one's farthest point before the give-up timer resets
             reached = ch.time;
@@ -1412,7 +1415,7 @@ namespace {
             c.dry++;
             // a whole level tree never runs out, so the finer step in exhausted()
             // never comes: halve it here when stalls repeat (tight ship gaps)
-            if (whole && c.dry >= 2 && c.dec > 1) {
+            if (wholeNow() && c.dry >= 2 && c.dec > 1) {
                 if (!c.coarse) c.coarse = c.dec;
                 c.dec = std::max(1, c.dec / 2); // down to one physics tick
                 c.refinedAt = c.best;
