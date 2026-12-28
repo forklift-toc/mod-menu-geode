@@ -809,6 +809,10 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (!object->m_isMultiActivate && g_src && object->hasBeenActivatedByPlayer(g_src)) return;
             if (shared) player->m_stateRingJump = true;
             int id = object->m_objectID;
+            // wave on a pink dash orb: the game ignored every click made before
+            // touching it, so only a press on the contact step fires
+            if (g_predicting && id == 1751 && player->m_isDart
+                && (g_pressTick < 0 || g_simTick != g_pressTick)) return;
             // dash, trigger and teleport orbs can't be predicted safely
             if (id == 1594 || id == 3027) { // dash orbs are no longer refused
                 g_stopWhy = id == 1594 ? "toggle orb" : "teleport orb"; g_fakeStop = true; return;
