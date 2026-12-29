@@ -283,6 +283,12 @@ static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
 static std::set<int> g_dashTicks; // ticks where a dash orb was first touched
+// black orbs under the hidden player on each tick, for the multi-click search
+static std::map<int, int> g_blackAt;
+int predictBlackOrbs(int tick) {
+    auto const it = g_blackAt.find(tick);
+    return it == g_blackAt.end() ? 0 : it->second;
+}
 bool predictDashAt(int tick) { return g_dashTicks.count(tick) > 0; }
 static std::set<int> g_multiTicks; // ticks where a multi-activate orb was first touched
 bool predictMultiAt(int tick) { return g_multiTicks.count(tick) > 0; }
@@ -2078,6 +2084,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto const ring = static_cast<RingObject*>(o);
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
+            int blackHere = 0;
+            for (auto ring : inside)
+                if (ring && ring->m_objectID == 1330) blackHere++;
+            g_blackAt[i] = blackHere;
             // ground state before the first press of this tick
             bool groundFirst = false;
             int presses = 0;
