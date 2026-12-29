@@ -71,7 +71,6 @@ class $modify(AutoTestLayer, PlayLayer) {
             (void)utils::file::writeString(file, "");
         }
         autotest::upload(left);
-        this->scheduleOnce(schedule_selector(AutoTestLayer::autoStart), 2.f);
     }
 
     void autoStart(float) {
