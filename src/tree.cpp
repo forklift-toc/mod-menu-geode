@@ -2264,6 +2264,13 @@ class $modify(TreePlayer, PlayerObject) {
                     && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) < 0.05f;
                 if (std::abs(y - simY[i]) > 2.f || (((state ^ simState[i]) & 2) && !flagOnly)
                     || (m_isShip && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.5f)) drifted = true;
+                // every tick, so a small error or a short mode change can't hide
+                if (logging()) note(fmt::format(
+                    "TRACE t {} x {:.4f} mode {} mini {} | sim y {:.4f} vy {:.4f} st {} | real y {:.4f} vy {:.4f} st {} hold {}",
+                    tickNo, getPositionX(), m_isShip ? "ship" : m_isBird ? "ufo" : m_isBall ? "ball" : m_isDart ? "wave"
+                        : m_isRobot ? "robot" : m_isSpider ? "spider" : m_isSwing ? "swing" : "cube",
+                    +(m_vehicleSize < 1.f), simY[i], simVy[i], simState[i], y, static_cast<float>(m_yVelocity),
+                    state, +jumpinput::holding(this)));
                 if (logging() && (!mismatched || after > 0)) {
                     float const vy = static_cast<float>(m_yVelocity);
                     recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
