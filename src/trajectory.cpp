@@ -2183,7 +2183,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 bool const walks = !(fake->m_isShip || fake->m_isBird || fake->m_isDart || fake->m_isSwing
                     || fake->m_isBall);
                 // the real mini cube refused jumps one tick after leaving an edge
-                bool const mini = fake->m_vehicleSize < 1.f;
+                // but a mini robot did jump as it left one (from a tree log)
+                bool const mini = fake->m_vehicleSize < 1.f && !fake->m_isRobot;
                 bool const slow = walks && !mini && !fake->m_isOnGround && fake->m_isUpsideDown == wasFlipped
                     && g_used.size() == usedBefore && fall >= 0.0 && fall <= LEDGE_FALL;
                 // starts only from the ground, so the top of a jump doesn't count
