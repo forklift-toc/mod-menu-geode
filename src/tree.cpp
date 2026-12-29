@@ -1849,6 +1849,7 @@ namespace tree {
         predictForgetZones(); // deaths from an earlier search must not block this one
         cur = 0;
         relearn = false;
+        speedAt = p2At = -1;
         whole = Mod::get()->getSettingValue<bool>("tree-whole-level");
         chunks.clear();
         pl->markCheckpoint();
@@ -2011,7 +2012,9 @@ class $modify(TreePlayer, PlayerObject) {
                         p2At = -1;
                         relearn = !realRun;
                     }
-                    else if (tickNo - p2At > 3 * bot::tickScale()) {
+                    // 30 = the most predictLate accepts. A shorter wait wrongly
+                    // marked slow portals as never taken
+                    else if (tickNo - p2At >= 30) {
                         predictEarly(p2Tick); // take back the first step: player 1 shares it
                         if (predictSkipP2(p2Tick)) note("LEARNED player 2 does not take that portal");
                         p2At = -1;
@@ -2069,7 +2072,10 @@ class $modify(TreePlayer, PlayerObject) {
                     float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
                     bool const counted = modeLate >= 0 && tickNo >= modeLate && tickNo - modeLate <= 6 * bot::tickScale();
                     // the x step shrinks as the TPS rises, so the limit does too
-                    float const least = std::max(0.004f, static_cast<float>(0.03 * 240.0 * bot::stepSeconds()));
+                    // and never below what a float x can resolve this far into a level
+                    float const grain = std::nextafter(std::abs(simX[i]), 1e9f) - std::abs(simX[i]);
+                    float const least = std::max({0.004f, 4.f * grain,
+                        static_cast<float>(0.03 * 240.0 * bot::stepSeconds())});
                     if (speedAt < 0 && !counted && std::abs(change) > least && std::abs(err) > least && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
@@ -2225,6 +2231,15 @@ class $modify(TreePlayLayer, PlayLayer) {
         }
         if (phase != PLAY || (player != m_player1 && player != m_player2) || !player->m_isDead) return;
         bool const second = player == m_player2;
+        // died while a slow portal was still being measured: that route was built
+        // on the old timing. Search again, don't ban it or learn kill zones from it
+        if (!realRun && (speedAt >= 0 || p2At >= 0)
+            && (relearnCount < 3 || std::abs(player->getPositionX() - relearnX) > 60.f)) {
+            speedAt = p2At = -1;
+            relearn = true;
+            note(fmt::format("DIED while measuring a portal at x {:.1f}, searching again", player->getPositionX()));
+            return;
+        }
         // record where the movers were at the moment of death. Without this the
         // record stops a frame short, and the sim repeats the same death
         bot::lookForMovers(this);
@@ -2541,6 +2556,7 @@ class $modify(TreeScheduler, CCScheduler) {
         // don't play on (or checkpoint) a route built on the old guess
         if (relearn && phase == PLAY && pl && !pl->m_isPaused && !chunks.empty()) {
             relearn = false;
+            speedAt = p2At = -1;
             auto& ch = chunks.back();
             // a correction only changes what comes after it: keep the branches
             // from before (with room, the sim can reach a portal a bit early)
