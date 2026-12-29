@@ -2117,7 +2117,7 @@ namespace {
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
         float const cell = !flyMode(mode) ? (c.dec > k ? 0.05f : 0.01f) : c.dec > k ? (mode == 4 ? 0.125f : mode == 1 ? 0.125f : 0.5f) : mode == 2 ? 0.5f : mode == 1 ? 0.03f : 0.06f;
         // below 1/240 s, branches one tick apart differ by very little
-        Key const key = makeKey(end, y, vy, mode == 5 ? 0.01f : c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
+        Key key = makeKey(end, y, vy, mode == 5 ? 0.01f : c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
         // robot: same height and speed but a different hold time still jumps
         // differently from here, so don't merge them
         if ((flags >> 2) == 5 && down) {
