@@ -32,6 +32,8 @@ bool predictMultiAt(int tick);
 void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
+bool predictSkipP2(int tick);
+std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
 bool predictStacked(int tick);
 void predictHeld(int held);
@@ -268,6 +270,13 @@ namespace {
     int modeLate = -1; // tick a late portal was last learned from y velocity
     int lateAt = -1, lateTick = 0;    // a mode portal is slow: still measuring by how much
     float lateVy = 0;
+    // a late speed portal being measured: since when, the x step it should give
+    int speedAt = -1;
+    float speedStep = 0, speedTol = 0, speedLastX = 0;
+    int speedTick = 0;
+    // a player 2 portal the sim took and the game didn't, being measured
+    int p2At = -1, p2Tick = 0;
+    bool p2Flip = false;
     int lateUp = -1;                  // -1 = mode portal, 0/1 = gravity, 2/3 = size the game should end up with
     bool realRun = false;             // playing without the sim's approval
     int doubtAt = -1;                 // such a run: tick where the sim says it dies
@@ -386,6 +395,7 @@ namespace {
                 o->m_objectID, o->getPositionX(), o->getPositionY(), o->getRotation(),
                 box.getMinX(), box.getMinY(), box.size.width, box.size.height,
                 me.getMinX(), me.getMinY(), me.size.width, me.size.height));
+            if (o->m_objectID == 67) note(fmt::format("    pad: {}", predictPadNote(o)));
             if (++shown >= 12) break;
         }
     }
@@ -1991,12 +2001,31 @@ class $modify(TreePlayer, PlayerObject) {
                 float const y2 = p2->getPositionY();
                 float const off = std::abs(y2 - simY2[i]);
                 if (off > 2.f) (bot::split(pl) ? drifted2 : drifted) = true;
+                // learn the whole delay at once. One step per restart took up to 30
+                // searches, and never ended for a portal player 2 doesn't take
+                if (p2At >= 0) {
+                    if (tickNo <= p2At) p2At = -1;
+                    else if (p2->m_isUpsideDown == p2Flip) {
+                        for (int n = tickNo - p2At - 1; n > 0; n--) predictLate(p2Tick);
+                        note(fmt::format("LEARNED player 2 portal is {} steps later", tickNo - p2At));
+                        p2At = -1;
+                        relearn = !realRun;
+                    }
+                    else if (tickNo - p2At > 3 * bot::tickScale()) {
+                        predictEarly(p2Tick); // take back the first step: player 1 shares it
+                        if (predictSkipP2(p2Tick)) note("LEARNED player 2 does not take that portal");
+                        p2At = -1;
+                        relearn = !realRun;
+                    }
+                }
                 // 2P: portal timing was only learned for player 1. The sim flipped
                 // player 2 on this tick and the game didn't: that portal is slow
-                if (bot::split(pl) && i > 0 && i < simState2.size() && ((simState2[i] ^ simState2[i - 1]) & 2)
+                if (p2At < 0 && bot::split(pl) && i > 0 && i < simState2.size() && ((simState2[i] ^ simState2[i - 1]) & 2)
                     && static_cast<bool>(simState2[i] & 2) != p2->m_isUpsideDown
                     && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
-                    relearn = !realRun;
+                    p2At = tickNo;
+                    p2Tick = static_cast<int>(i) - 1 + offset - rebase;
+                    p2Flip = simState2[i] & 2;
                     note(fmt::format("LEARNED late portal for player 2 at x {:.1f}", p2->getPositionX()));
                 }
                 if (logging()) {
@@ -2013,6 +2042,24 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                 }
             }
+            // count the steps until the game takes a slow speed portal, and learn
+            // them all at once: one per restart is far too slow at a high TPS
+            float const realStep = getPositionX() - speedLastX;
+            speedLastX = getPositionX();
+            if (speedAt >= 0) {
+                if (tickNo <= speedAt) speedAt = -1;
+                else {
+                    bool const taken = std::abs(realStep - speedStep) < speedTol;
+                    if (taken) {
+                        for (int n = tickNo - speedAt - 1; n > 0; n--) predictLate(speedTick);
+                        note(fmt::format("LEARNED speed portal is {} steps later", tickNo - speedAt));
+                    }
+                    if (taken || tickNo - speedAt > 3 * bot::tickScale()) {
+                        speedAt = -1;
+                        relearn = !realRun;
+                    }
+                }
+            }
             // speed portals only show in x. Act only on the step where the sim's
             // speed changed, so other x errors never teach a portal anything
             if (i < simX.size()) {
@@ -2021,11 +2068,19 @@ class $modify(TreePlayer, PlayerObject) {
                 if (i >= 3) {
                     float const change = (simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3]);
                     bool const counted = modeLate >= 0 && tickNo >= modeLate && tickNo - modeLate <= 6 * bot::tickScale();
-                    if (!counted && std::abs(change) > 0.03f && std::abs(err) > 0.03f && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
+                    // the x step shrinks as the TPS rises, so the limit does too
+                    float const least = std::max(0.004f, static_cast<float>(0.03 * 240.0 * bot::stepSeconds()));
+                    if (speedAt < 0 && !counted && std::abs(change) > least && std::abs(err) > least && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
                         if (late ? predictLate(at) : predictEarly(at)) {
-                            relearn = !realRun;
+                            if (late) { // restart once it's measured
+                                speedAt = tickNo;
+                                speedTick = at;
+                                speedStep = simX[i] - simX[i - 1];
+                                speedTol = std::abs(change) * 0.25f;
+                            }
+                            else relearn = !realRun;
                             note(fmt::format("LEARNED {} speed portal at x {:.1f} (off {:.3f})",
                                 late ? "late" : "early", getPositionX(), err));
                         }
