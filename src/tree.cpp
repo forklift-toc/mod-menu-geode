@@ -20,6 +20,8 @@ inline std::string g_treeLessons; // same variable as in shared.hpp
 
 using namespace geode::prelude;
 
+namespace autotest { void upload(std::string const& text); } // autotest.cpp
+
 // defined in main.cpp
 int predictMissed();
 int predictTickNow();
@@ -470,6 +472,7 @@ namespace {
         auto const all = "=== TREE LOG ===\n--- every death this run ---\n"
             + (deathLog.empty() ? std::string("none\n") : deathLog) + "--- log ---\n" + treeLog;
         (void)utils::file::writeString((Mod::get()->getSaveDir() / "tree-log.txt").string(), all);
+        autotest::upload(all);
         if (copy) { // manual play only writes the file, the clipboard is left alone
             copyOnQuit(all);
             say("Tree log copied");
