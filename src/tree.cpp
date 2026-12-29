@@ -1016,6 +1016,9 @@ namespace {
             int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
             while (l.todo.size() > 1 && l.todo.back().tick > target) shelve(l);
             l.stale = l.dry = 0;
+            // tries spent finding the trapped route don't count against the next one,
+            // or the chunk runs out almost at once and gives up
+            l.sims = 0;
             l.best = l.todo.back().tick;
         }
         forget(prev);
