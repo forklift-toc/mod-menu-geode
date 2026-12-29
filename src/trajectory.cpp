@@ -283,11 +283,11 @@ static bool g_predicting = false; // the bot is predicting, not the preview line
 static std::set<GameObject*> g_ringsMet;
 static std::vector<int> g_ringTicks;
 static std::set<int> g_dashTicks; // ticks where a dash orb was first touched
-// black orbs under the hidden player on each tick, for the multi-click search
-static std::map<int, int> g_blackAt;
-int predictBlackOrbs(int tick) {
-    auto const it = g_blackAt.find(tick);
-    return it == g_blackAt.end() ? 0 : it->second;
+// orbs of any kind under the hidden player on each tick, for the multi-click search
+static std::map<int, int> g_orbsAt;
+int predictOrbsAt(int tick) {
+    auto const it = g_orbsAt.find(tick);
+    return it == g_orbsAt.end() ? 0 : it->second;
 }
 bool predictDashAt(int tick) { return g_dashTicks.count(tick) > 0; }
 static std::set<int> g_multiTicks; // ticks where a multi-activate orb was first touched
@@ -949,18 +949,14 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 // multi-activate black orb: the first click fires it, the next one
                 // goes past the orb and acts as a normal click, in every gamemode
                 auto const at = g_usedAt.find(object);
+                if (player->m_isRobot && g_movedRing && at != g_usedAt.end() && at->second == g_simTick) {
+                    player->m_stateRingJump = false;
+                    return;
+                }
                 if (object->m_objectID == 1330) {
                     if (!player->m_isRobot) return;
                     // robot (from the game logs): a click on a later tick fires the
-                    // orb again. On the same tick it jumps only from the ground, and
-                    // in the air it is used up, so nothing jumps on landing
-                    if (at != g_usedAt.end() && at->second == g_simTick) {
-                        // only for the click itself, not the physics step after it.
-                        // Either way the click can't fire this orb again, or a
-                        // ground jump is slammed straight back down next tick
-                        if (g_movedRing) player->m_stateRingJump = false;
-                        return;
-                    }
+                    // orb again
                 }
                 if (!object->m_isMultiActivate || (at != g_usedAt.end() && at->second == g_simTick)) return;
             }
@@ -2084,10 +2080,11 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto const ring = static_cast<RingObject*>(o);
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
-            int blackHere = 0;
+            int orbsHere = 0;
             for (auto ring : inside)
-                if (ring && ring->m_objectID == 1330) blackHere++;
-            g_blackAt[i] = blackHere;
+                if (ring && !ring->m_isGroupDisabled && !ring->m_isNoTouch
+                    && !ghostOrb(ring, fake->getPositionX())) orbsHere++;
+            g_orbsAt[i] = orbsHere;
             // ground state before the first press of this tick
             bool groundFirst = false;
             int presses = 0;
@@ -2101,15 +2098,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     // of a ground jump. The hidden player's own orb list stays empty
                     // (we intercept the touch), so hide the ground from pushButton
                     // robot, several clicks on one tick (from hand-played logs):
-                    // each black orb under the player eats one, the next jumps.
+                    // each orb under the player eats one, the next jumps.
                     // Two orbs: the third click jumps
                     if (!presses++) groundFirst = fake->m_isOnGround;
                     bool eaten = false;
                     if (fake->m_isRobot && presses > 1 && g_ringClickTick == i) {
-                        int black = 0;
+                        int fired = 0;
                         for (auto ring : inside)
-                            if (ring && ring->m_objectID == 1330 && g_used.count(ring)) black++;
-                        eaten = presses <= black;
+                            if (ring && g_used.count(ring)) fired++;
+                        eaten = presses <= fired;
                         fake->m_isOnGround = !eaten && groundFirst;
                     }
                     bool const ground = fake->m_isOnGround;
