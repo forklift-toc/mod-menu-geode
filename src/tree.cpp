@@ -593,8 +593,9 @@ namespace {
             size_t n = 0;
             while (i < flips.size() && flips[i] == t) { i++; n++; }
             out += fmt::format(" {}", t);
+            size_t const presses = held ? n / 2 : (n + 1) / 2;
             if (n == 2) out += held ? " RELEASE+CLICK" : " SWIFT";
-            else if (n >= 3) out += held ? " RELEASE+SWIFT" : " SWIFT+CLICK";
+            else if (n > 2) out += fmt::format(" x{} CLICKS", presses);
             if (n % 2) held = !held;
         }
         return out;
@@ -1258,18 +1259,23 @@ namespace {
                 g.push_back(t);
                 add(std::move(g));
             }
-            if (robot && edge) {
-                // swift, then click again on the same tick: the robot needs
-                // this to jump. f already ends with the first click at t
-                auto again = f;
-                again.push_back(t); // release
-                again.push_back(t); // click
-                add(again);         // keep holding
-                for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
-                    auto g = again;
-                    g.push_back(t + len * k);
-                    add(std::move(g));
+            // several clicks on one tick (swift, then click again): each black
+            // orb under the player eats one before a jump gets through. Every
+            // count is simulated, and only a plan that survives gets played
+            if (robot) {
+                auto many = f; // ends with the first click at t
+                for (int clicks = 2; clicks <= 5; clicks++) {
+                    many.push_back(t); // release
+                    many.push_back(t); // click
+                    add(many);         // keep holding
+                    for (int len : {1, 8, 24, 48, 96}) {
+                        auto g = many;
+                        g.push_back(t + len * k);
+                        add(std::move(g));
+                    }
                 }
+            }
+            if (robot && edge) {
                 for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
                     auto g = f;
                     g.push_back(t + len * k);
