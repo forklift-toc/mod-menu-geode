@@ -914,6 +914,9 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             // a multi-activate orb fires again on a new click, never twice in one tick
             if (g_used.count(object)) {
+                // multi-activate black orb: the first click fires it, the next one
+                // goes past the orb and acts as a normal click, in every gamemode
+                if (object->m_objectID == 1330) return;
                 auto const at = g_usedAt.find(object);
                 if (!object->m_isMultiActivate || (at != g_usedAt.end() && at->second == g_simTick)) return;
             }
@@ -2049,7 +2052,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     bool const ground = fake->m_isOnGround;
                     bool orb = false;
                     for (auto ring : inside)
-                        if (ring && (!g_used.count(ring) || ring->m_isMultiActivate) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
+                        if (ring && (!g_used.count(ring) || (ring->m_isMultiActivate
+                                && ring->m_objectID != 1330)) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
                             && !ghostOrb(ring, fake->getPositionX())
                             && (ring->m_isMultiActivate || !g_src || !ring->hasBeenActivatedByPlayer(g_src))) orb = true;
                     if (orb) fake->m_isOnGround = false;
