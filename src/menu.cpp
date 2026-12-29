@@ -712,10 +712,11 @@ protected:
         m_trajLenLbl = CCLabelBMFont::create(lenText().c_str(), "chatFont.fnt");
         m_trajIn = this->numberRow(t, -74.f, m_trajLenLbl, g_trajLen,
             menu_selector(ModMenuWindow::onTrajLen), 30, [this](int v) {
-                g_trajLen = std::clamp(v, 30, 1200);
+                g_trajLen = std::max(v, 30);
                 Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
                 m_trajLenLbl->setString(lenText().c_str());
             });
+        m_trajIn->setMaxCharCount(9);
 
     }
 
@@ -782,7 +783,7 @@ protected:
 
     void onTrajLen(CCObject* sender) {
         int d = static_cast<CCNode*>(sender)->getTag();
-        g_trajLen = std::clamp(g_trajLen + d, 30, 1200);
+        g_trajLen = std::max(g_trajLen + d, 30);
         Mod::get()->setSavedValue<int>("traj-len", g_trajLen);
         m_trajLenLbl->setString(lenText().c_str());
         m_trajIn->setString(std::to_string(g_trajLen));
