@@ -606,6 +606,27 @@ std::string predictGravity() {
 }
 
 // record the real step, so TPS mods and time warp are followed
+// What the real game does with clicks played by hand (robot, Tree Search off,
+// Recon Logger on). Uploaded on death, restart or quit
+namespace autotest { void upload(std::string const& text); }
+static std::string g_hand;
+static int g_handSteps = 0; // physics steps still to record after a click
+
+static void handNote(char const* what, PlayerObject* p) {
+    if (g_hand.size() > 200000) return;
+    auto pl = PlayLayer::get();
+    g_hand += fmt::format("{} t {:.4f} x {:.2f} y {:.2f} vy {:.2f} ground {} ringjump {} buffered {}\n",
+        what, pl ? static_cast<double>(pl->m_gameState.m_levelTime) : 0.0, p->getPositionX(),
+        p->getPositionY(), static_cast<double>(p->m_yVelocity), +p->m_isOnGround,
+        +p->m_stateRingJump, +p->m_jumpBuffered);
+}
+
+static void handSend() {
+    if (!g_hand.empty()) autotest::upload("=== HAND CLICKS ===\n" + g_hand);
+    g_hand.clear();
+    g_handSteps = 0;
+}
+
 class $modify(TrajectoryPlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
@@ -621,6 +642,10 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         double const was = m_yVelocity;
         bool const air = !m_isOnGround && !m_isDashing && !m_isDart;
         PlayerObject::update(dt);
+        if (g_handSteps > 0 && !g_simulating && pl && pl->m_player1 == this && dt > 0.f) {
+            g_handSteps--;
+            handNote("  step", this);
+        }
         int const who = g_simulating ? 1 : pl && pl->m_player1 == this ? 0 : -1;
         double const dv = std::abs(m_yVelocity - was);
         // jumps and boosts change the speed far more than one step of gravity
@@ -645,6 +670,7 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         double oldY = m_yVelocity;
         bool oldFlip = m_isUpsideDown;
         PlayerObject::ringJump(object, skipCheck);
+        if (g_handSteps > 0 && real && !g_simulating) handNote("  orb fired", this);
         if (real) learnBoost(this, object, oldY, oldFlip);
         // a dash orb far from where it was placed, but right on the player, follows it
         if (real && (object->m_objectID == 1704 || object->m_objectID == 1751)
@@ -923,7 +949,13 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                     // orb again. On the same tick it jumps only from the ground, and
                     // in the air it is used up, so nothing jumps on landing
                     if (at != g_usedAt.end() && at->second == g_simTick) {
-                        if (!player->m_isOnGround) player->m_stateRingJump = player->m_jumpBuffered = false;
+                        // only for the click itself, not the physics step after it.
+                        // Either way the click can't fire this orb again, or a
+                        // ground jump is slammed straight back down next tick
+                        if (g_movedRing) {
+                            player->m_stateRingJump = false;
+                            if (!player->m_isOnGround) player->m_jumpBuffered = false;
+                        }
                         return;
                     }
                 }
@@ -2595,7 +2627,15 @@ class $modify(PathInput, GJBaseGameLayer) {
                 if (std::lround(c.held * 240.0) <= SWIFT_TICKS) g_swifts++;
             }
         }
+        bool const record = pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && m_player1
+            && m_player1->m_isRobot && button == static_cast<int>(PlayerButton::Jump)
+            && !tree::isOn() && Mod::get()->getSettingValue<bool>("drift-logger");
+        if (record) {
+            handNote(down ? "PRESS before" : "RELEASE before", m_player1);
+            g_handSteps = 8;
+        }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        if (record) handNote("  after", m_player1);
     }
 };
 
@@ -2604,7 +2644,13 @@ class $modify(PathPlayLayer, PlayLayer) {
         CCLabelBMFont* hud = nullptr;
     };
 
+    void onQuit() {
+        handSend();
+        PlayLayer::onQuit();
+    }
+
     void resetLevel() {
+        handSend();
         g_clicks.clear();
         g_swifts = 0;
         PlayLayer::resetLevel();
