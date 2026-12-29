@@ -116,6 +116,7 @@ namespace {
         std::vector<Ray> beam;       // 2P wave: states alive at beamTick
         int beamTick = 0;
         bool beamOff = false;        // it failed here: use the tree instead
+        bool fine = false;           // second sweep for spam parts: keep closer states apart
         std::map<int, size_t> orbCount; // orb presses queued per half second
         std::deque<std::vector<int>> late; // presses late in an orb, only when stuck
         std::vector<Node> shelf;     // set aside by a jump back, searched later
@@ -1476,7 +1477,7 @@ namespace {
                 if (got < end) continue;
                 if (end >= horizon() || pastEnd(pl)) { done = true; whole_ = std::move(flips); break; }
                 // a fresh click and a used one differ at the next orb: keep both
-                if (!here.insert({std::lround(y * 2.f), held, flags | (predictClick() << 8)}).second) continue;
+                if (!here.insert({std::lround(y * (c.fine ? 8.f : 2.f)), held, flags | (predictClick() << 8)}).second) continue;
                 if (stamp) used[save] = true;
                 born.push_back({std::move(flips), held, y, stamp ? save : -1, stamp});
             }
@@ -1498,13 +1499,20 @@ namespace {
             auto const& r = c.beam[c.beam.size() / 2];
             if (from >= 168 * k) return take(r.flips, 120 * k, from, "all end");
             note(fmt::format("SWEEP player {} ran out at tick {} y {:.1f}", cur + 1, from, r.y));
-            c.beamOff = true;
+            // once more from the start before giving up on the sweep
+            c.beamOff = c.fine;
+            c.fine = true;
             c.beam.clear();
             return;
         }
         // too many: keep them spread out by height, so no gap is forgotten
         if (born.size() > WIDTH) {
-            std::sort(born.begin(), born.end(), [](Ray const& a, Ray const& b) { return a.y < b.y; });
+            // the second pass also keeps held and released states apart, so a
+            // spam corridor never loses one of the two
+            std::sort(born.begin(), born.end(), [&](Ray const& a, Ray const& b) {
+                if (c.fine && a.held != b.held) return a.held < b.held;
+                return a.y < b.y;
+            });
             std::vector<Ray> kept;
             for (int i = 0; i < WIDTH; i++)
                 kept.push_back(std::move(born[i * (born.size() - 1) / (WIDTH - 1)]));
