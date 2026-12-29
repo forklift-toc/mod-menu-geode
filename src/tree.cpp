@@ -885,7 +885,8 @@ namespace {
             && ((c.dec <= k && c.best < 48 * k) || (c.dec <= 4 * k && c.best < 24 * k));
         // above 960 TPS single ticks are far finer than any input needs, and a
         // pass at that step took most of the search time
-        int const finest = std::max(1, k / 4);
+        // a tight wave can need single ticks even at a high TPS
+        int const finest = wave ? 1 : std::max(1, k / 4);
         if (c.dec > finest && !doomed) { // try again with finer timing
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
             c.sims = 0;
