@@ -1053,19 +1053,11 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
 
     // speed portals hit by the hidden player must not change the real game speed
     void updateTimeMod(float speed, bool players, bool noEffects) {
-        auto const pl = PlayLayer::get();
         if (g_simulating) {
-            if (!g_fakePlayer) return;
-            // 2P: the hidden player can touch a speed portal before the game acts
-            // on it. Where the real spot is known, wait for it (applied later)
-            if (pl && static_cast<GJBaseGameLayer*>(pl) == this && bot::split(pl)) {
-                float const x = g_fakePlayer->getPositionX();
-                for (auto const& [at, s] : g_realSpeeds)
-                    if (s == speed && x < at - 0.02f && at - x < 60.f) return;
-            }
-            g_fakePlayer->updateTimeMod(speed, true);
+            if (g_fakePlayer) g_fakePlayer->updateTimeMod(speed, true);
             return;
         }
+        auto const pl = PlayLayer::get();
         if (pl && static_cast<GJBaseGameLayer*>(pl) == this && bot::split(pl) && m_player1
             && !m_player1->m_isDead && std::abs(m_player1->m_playerSpeed - speed) > 0.01f) {
             float const x = m_player1->getPositionX();
@@ -2075,7 +2067,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // 2P: take the speed change where the game really made it
             if (!g_realSpeeds.empty() && !g_xs.empty() && bot::split(this)) {
                 for (auto const& [x, speed] : g_realSpeeds) {
-                    if (g_xs.back() >= x - 0.02f || fake->getPositionX() < x - 0.02f) continue;
+                    if (g_xs.back() >= x || fake->getPositionX() < x) continue;
                     int const id = speed < 0.8f ? 200 : speed < 1.f ? 201 : speed < 1.2f ? 202 : speed < 1.45f ? 203 : 1334;
                     // a respawn also sets the speed: only trust a spot by a portal
                     for (auto o : m_fields->portals)
