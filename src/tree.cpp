@@ -1263,7 +1263,7 @@ namespace {
             }
             // micro clicks and releases: the other timings here are whole 240 TPS
             // ticks, so also try holds and gaps of 1 or 2 real ticks
-            if (k > 1) {
+            if (k > 1 && isLate) { // only once stuck: these used up the try budget
                 bool const releases = f.size() >= 2 && f[f.size() - 2] == t - k;
                 for (int gap : {0, 1, 2}) {
                     if (gap && !releases) break;
