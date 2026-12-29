@@ -6,7 +6,7 @@ $on_mod(Loaded) {
     g_speed = static_cast<float>(Mod::get()->getSavedValue<double>("speedhack", 1.0));
     if (!(g_speed > 0.f)) g_speed = 1.f;
     g_trajOn = Mod::get()->getSavedValue<bool>("traj-on", false);
-    g_trajLen = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 600), 30, 1200);
+    g_trajLen = std::max(Mod::get()->getSavedValue<int>("traj-len", 600), 30);
 }
 
 // ---------- object paths (playing and editor) and the editor hitbox trail ----------
