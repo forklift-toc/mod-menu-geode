@@ -1,6 +1,6 @@
 
-
 #include "shared.hpp"
+#include "bot.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
 static int g_killer = 0; // object id that ended the last prediction (0 = unknown)
@@ -195,7 +195,8 @@ bool predictLate(int tick) {
                 return true;
             }
             int& wait = g_slow[obj];
-            if (wait >= 30) return false;
+            // the most a portal can be late, as time rather than a step count
+            if (wait >= 30 * std::max(1, bot::tickScale() / 16)) return false;
             if (wait == 0) countGravityLag(obj, 1);
             wait++;
             return true;
@@ -220,6 +221,19 @@ bool predictEarly(int tick) {
     return false;
 }
 bool predictSaved() { return g_saved; }
+// 2P speed changes replayed from a recorded x: the game took this one later
+bool predictMoveSpeed(float from, float to) {
+    bool moved = false;
+    for (auto& [x, speed] : g_realSpeeds)
+        if (x > from - 3.f && x <= from + 1.f && to > x) { x = to; moved = true; }
+    auto const pl = PlayLayer::get();
+    if (moved && pl && pl->m_level) {
+        std::string out;
+        for (auto const& [at, s] : g_realSpeeds) out += fmt::format("{} {}\n", at, s);
+        (void)utils::file::writeString(speedsFile(pl).string(), out);
+    }
+    return moved;
+}
 // 2P: the portal the sim took on this tick does nothing for player 2
 bool predictSkipP2(int tick) {
     for (auto const& [t, obj] : g_flips)
