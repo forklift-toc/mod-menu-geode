@@ -592,6 +592,19 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
     return true;
 }
 
+// airborne speed change per step, [0] real player, [1] hidden player
+static double g_gravSum[2] = {};
+static long g_gravN[2] = {};
+
+std::string predictGravity() {
+    auto avg = [](int i) { return g_gravN[i] ? g_gravSum[i] / g_gravN[i] : 0.0; };
+    auto text = fmt::format("GRAVITY per step real {:.6f} ({} steps) sim {:.6f} ({} steps) dt {:.6f}",
+        avg(0), g_gravN[0], avg(1), g_gravN[1], g_realDt);
+    g_gravSum[0] = g_gravSum[1] = 0.0;
+    g_gravN[0] = g_gravN[1] = 0;
+    return text;
+}
+
 // record the real step, so TPS mods and time warp are followed
 class $modify(TrajectoryPlayer, PlayerObject) {
     void update(float dt) {
@@ -605,7 +618,16 @@ class $modify(TrajectoryPlayer, PlayerObject) {
             last = m_totalTime;
             g_dtSeen = true;
         }
+        double const was = m_yVelocity;
+        bool const air = !m_isOnGround && !m_isDashing && !m_isDart;
         PlayerObject::update(dt);
+        int const who = g_simulating ? 1 : pl && pl->m_player1 == this ? 0 : -1;
+        double const dv = std::abs(m_yVelocity - was);
+        // jumps and boosts change the speed far more than one step of gravity
+        if (who >= 0 && air && !m_isOnGround && dt > 0.f && dv < 2.0 * dt) {
+            g_gravSum[who] += dv;
+            g_gravN[who]++;
+        }
     }
 
     // no effects from the simulated player
