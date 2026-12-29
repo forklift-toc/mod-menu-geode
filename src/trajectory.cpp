@@ -624,7 +624,7 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         int const who = g_simulating ? 1 : pl && pl->m_player1 == this ? 0 : -1;
         double const dv = std::abs(m_yVelocity - was);
         // jumps and boosts change the speed far more than one step of gravity
-        if (who >= 0 && air && !m_isOnGround && dt > 0.f && dv < 2.0 * dt) {
+        if (who >= 0 && air && !m_isOnGround && dt > 0.f && dv > 1e-6 && dv < 2.0 * dt) { // 0 = at top speed
             g_gravSum[who] += dv;
             g_gravN[who]++;
         }
@@ -1897,6 +1897,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (dx <= 0.f || std::abs(o->getPositionY() - p->getPositionY()) > 600.f) continue;
                 if (id == mode || (id == 10 && !p->m_isUpsideDown) || (id == 11 && p->m_isUpsideDown)
                     || (id == 101 && mini) || (id == 99 && !mini)) continue;
+                // 2P: a gravity portal turns only the player touching it, so neither
+                // side has to take one. Dying is what rules a path out
+                if (bot::split(this) && gravityPortal(o)) continue;
                 want.push_back(o);
             }
         }
@@ -1913,6 +1916,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         std::vector<GameObject*> saws;
         for (auto o : m_fields->rounds)
             if (std::abs(o->getPositionX() - startX) < std::max(3000.f, ticks * 2.5f)) saws.push_back(o);
+        // found once per run: scanning every catcher on every tick adds up at a high TPS
+        std::vector<std::remove_reference_t<decltype(*m_fields->catchers.begin())>> dashOrbs;
+        for (auto o : m_fields->catchers)
+            if (o->m_objectID == 1704 || o->m_objectID == 1751) dashOrbs.push_back(o);
         int i = g_startedAt;
         SimRun twin;
         bool twinOn = false, twinHeld = false;
@@ -1946,8 +1953,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             g_touching.clear();
             // the game dashes on the click itself if we're already on a dash orb. The
             // touch list can miss that first contact, so test the boxes directly
-            for (auto o : m_fields->catchers) {
-                if (o->m_objectID != 1704 && o->m_objectID != 1751) continue;
+            for (auto o : dashOrbs) {
                 // a dash orb locked to the player's x goes where the sim goes,
                 // not where it sits while the level is frozen
                 bool const known = g_followers.count(o) > 0;
