@@ -100,6 +100,7 @@ namespace {
         bool tried = false;          // remembered route already tried
         bool replayOnly = false;     // set once saved states prove wrong here
         int rejects = 0;             // routes the full replay refused
+        int resumed = 0;             // tries started from a saved state
         int coarse = 0, refinedAt = 0; // step to return to, once past a tight spot
         std::vector<int> bestFlips;  // clicks of the farthest branch
         bool playedPart = false;     // tried once
@@ -493,6 +494,17 @@ namespace {
         held[side] = want;
         if (bot::split(pl)) jumpinput::setSide(pl, side, want);
         else if (side == 0) jumpinput::setHold(pl, want, true);
+    }
+
+    // sections the real player has already got through: the clicks and how long.
+    // Kept in memory only, and replayed when a chunk starts at the same spot
+    std::map<std::string, std::pair<std::vector<int>, int>> locked;
+    std::string lockKey(Chunk const& c) {
+        auto const pl = PlayLayer::get();
+        if (!pl || !pl->m_level) return "";
+        auto const& a = c.start;
+        return fmt::format("{} {} {:.3f} {:.1f} {:.1f} {:.2f} {} {}", static_cast<int>(pl->m_level->m_levelID.value()),
+            std::string(pl->m_level->m_levelName), c.time, a.x, a.y, a.vy, a.state, +c.lane[0].startHeld);
     }
 
     Chunk newChunk(PlayLayer* pl, bool h0, bool h1) {
@@ -1062,6 +1074,7 @@ namespace {
         Spot const failed = chunks.back().start;
         chunks.pop_back();
         chunks.back().dead.push_back(failed);
+        locked.erase(lockKey(chunks.back()));
         variety++;
         // Flying: a bad alignment is set long before the gap that shows it. Each
         // dead end at the same wall goes back one more chunk (up to 3 extra)
@@ -1081,6 +1094,7 @@ namespace {
             Spot const spot = chunks.back().start;
             chunks.pop_back();
             chunks.back().dead.push_back(spot);
+            locked.erase(lockKey(chunks.back()));
         }
         // another route that ends almost the same way hits the same dead end:
         // drop the last second of this chunk's choices too (more each time)
@@ -1216,6 +1230,12 @@ namespace {
                 else q.push_back(std::move(g));
                 return true;
             };
+            // swift: press and let go on the same tick (flying modes ignore it)
+            if (!flies) {
+                auto g = f;
+                g.push_back(t);
+                add(std::move(g));
+            }
             if (robot && edge) {
                 for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
                     auto g = f;
@@ -1758,6 +1778,15 @@ namespace {
         }
         if (!c.tried) { // the remembered route first
             c.tried = true;
+            if (!chunks.back().split && !helping) {
+                if (auto it = locked.find(lockKey(chunks.back())); it != locked.end()) {
+                    auto [clicks, len] = std::move(it->second);
+                    locked.erase(it); // stored again only if it gets through again
+                    note(fmt::format("LOCKED chunk {} replaying {} ticks", chunks.size(), len));
+                    playReal(pl, c, std::move(clicks), len, 0);
+                    return;
+                }
+            }
             std::vector<int> known;
             bool const h = c.startHeld; // the game can drop a held button on respawn
             if (learned::flips(pl, cur, h, pl->m_gameState.m_levelTime, bot::stepSeconds(), CHUNK * k, known)) {
@@ -1936,6 +1965,21 @@ namespace {
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
+        // now and then run a resumed try again from the start. If they differ,
+        // saved states lose something here: stop using them for this chunk
+        if (resume >= 0 && ++c.resumed % 64 == 0) {
+            float y2 = 0.f, vy2 = 0.f;
+            int flags2 = 0;
+            bool stop2 = false;
+            predictResume(-1, depth % SLOTS);
+            int const full = predictPlan(pl, end, flips, &y2, &vy2, &flags2, &stop2);
+            if (full != got || std::abs(y2 - y) > 0.05f || std::abs(vy2 - vy) > 0.05f || flags2 != flags) {
+                note(fmt::format("DRIFT resumed at {}: lived {} vs {} y {:.2f} vs {:.2f} vy {:.2f} vs {:.2f} flags {} vs {}",
+                    from, got, full, y, y2, vy, vy2, flags, flags2));
+                c.replayOnly = true;
+            }
+            got = full; y = y2; vy = vy2; flags = flags2; stopped = stop2;
+        }
         simulating = false;
         int const slot = predictSaved() ? depth % SLOTS : resume;
         soften(c, got, end, stopped);
@@ -2685,6 +2729,12 @@ class $modify(TreePlayLayer, PlayLayer) {
         fates.clear();
         farthest = 0;
         learned::keep(this);
+        if (!chunks.back().split && !helping && tickNo > 0) {
+            std::vector<int> clicks;
+            for (int f : chunks.back().lane[0].plan)
+                if (f < tickNo) clicks.push_back(f);
+            locked[lockKey(chunks.back())] = {std::move(clicks), tickNo};
+        }
         progress(m_gameState.m_levelTime);
         cur = 0;
         auto next = newChunk(this, held[0], held[1]);
