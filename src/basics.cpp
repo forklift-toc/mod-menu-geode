@@ -7,11 +7,12 @@
 namespace autotest { void upload(std::string const& text); } // autotest.cpp
 
 // what would have killed a noclip player, once per object, sent on leave or restart
-static std::set<GameObject*> s_touched;
+static std::set<std::pair<GameObject*, bool>> s_touched; // once per object as wave, once otherwise
+static int s_mode = -1; // 1 wave, 0 not, on the last step
 static std::string s_hits;
 
 static void noteHit(PlayerObject* p, int who, GameObject* obj) {
-    if (!obj || s_touched.size() >= 300 || !s_touched.insert(obj).second) return;
+    if (!obj || s_touched.size() >= 300 || !s_touched.insert({obj, p->m_isDart}).second) return;
     auto const a = p->getObjectRect();
     auto const b = obj->getObjectRect();
     s_hits += fmt::format("P{} x {:.2f} y {:.2f} vy {:.3f} dart {} mini {} dashing {} box {:.1f} {:.1f} {:.1f} {:.1f}"
@@ -26,6 +27,7 @@ static void sendHits() {
     if (!s_hits.empty()) autotest::upload("=== NOCLIP HITS ===\n" + s_hits);
     s_hits.clear();
     s_touched.clear();
+    s_mode = -1;
 }
 
 class $modify(BasicsNoclip, PlayLayer) {
@@ -44,6 +46,21 @@ class $modify(BasicsNoclip, PlayLayer) {
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
+    }
+
+    // where player 1 switches between wave and the other modes, and its height after
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (!(noclipMode() & 1) || !m_player1 || bot::isOn() || tree::isOn()) return;
+        static int left = 0; // steps still to write after a switch
+        int const mode = m_player1->m_isDart ? 1 : 0;
+        if (s_mode != -1 && mode != s_mode) left = 12;
+        s_mode = mode;
+        if (left > 0 && s_hits.size() < 100000) {
+            left--;
+            s_hits += fmt::format("SWITCH frame x {:.2f} y {:.2f} vy {:.3f} dart {}\n",
+                m_player1->getPositionX(), m_player1->getPositionY(), m_player1->m_yVelocity, mode);
+        }
     }
 
     void resetLevel() {
