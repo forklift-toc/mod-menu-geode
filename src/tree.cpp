@@ -929,6 +929,11 @@ namespace {
                 r.getMinX(), r.getMinY(), r.size.width, r.size.height, o->getRotation(),
                 o->getScaleX(), o->getScaleY(), +o->m_isFlipX, +o->m_isFlipY,
                 static_cast<int>(o->m_groupCount), +o->m_isNoTouch, +o->m_isGroupDisabled));
+            // orbs: what the mod reads for multi-activate
+            static std::set<int> const orbs = {36, 84, 141, 1022, 1330, 1333, 1594, 1704, 1751, 3004, 3027};
+            if (orbs.count(o->m_objectID))
+                note(fmt::format("    orb {} multi activate {}", o->m_objectID,
+                    +static_cast<EffectGameObject*>(o)->m_isMultiActivate));
             if (++shown >= 80) break;
         }
     }
@@ -1230,8 +1235,9 @@ namespace {
                 else q.push_back(std::move(g));
                 return true;
             };
-            // swift: press and let go on the same tick (flying modes ignore it)
-            if (!flies) {
+            // swift: press and let go on the same tick. On orbs (dash, toggle, black)
+            // it matters in every mode; landings and edges only on foot
+            if (!flies || !edge) {
                 auto g = f;
                 g.push_back(t);
                 add(std::move(g));
