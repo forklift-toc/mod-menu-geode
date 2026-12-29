@@ -35,6 +35,7 @@ void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
 bool predictSkipP2(int tick);
+bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
 bool predictStacked(int tick);
@@ -277,6 +278,7 @@ namespace {
     int speedAt = -1;
     float speedStep = 0, speedTol = 0, speedLastX = 0;
     int speedTick = 0;
+    float speedFromX = 0;
     // a player 2 portal the sim took and the game didn't, being measured
     int p2At = -1, p2Tick = 0;
     bool p2Flip = false;
@@ -2025,7 +2027,7 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                     // 30 = the most predictLate accepts. A shorter wait wrongly
                     // marked slow portals as never taken
-                    else if (tickNo - p2At >= 30) {
+                    else if (tickNo - p2At >= 30 * std::max(1, bot::tickScale() / 16)) {
                         predictEarly(p2Tick); // take back the first step: player 1 shares it
                         if (predictSkipP2(p2Tick)) note("LEARNED player 2 does not take that portal");
                         p2At = -1;
@@ -2064,13 +2066,18 @@ class $modify(TreePlayer, PlayerObject) {
                 if (tickNo <= speedAt) speedAt = -1;
                 else {
                     bool const taken = std::abs(realStep - speedStep) < speedTol;
-                    if (taken) {
+                    bool learnt = speedTick >= 0; // one step was already learned
+                    if (taken && speedTick >= 0) {
                         for (int n = tickNo - speedAt - 1; n > 0; n--) predictLate(speedTick);
                         note(fmt::format("LEARNED speed portal is {} steps later", tickNo - speedAt));
                     }
+                    else if (taken && predictMoveSpeed(speedFromX, getPositionX() - realStep * 0.5f)) {
+                        learnt = true;
+                        note(fmt::format("LEARNED speed change is at x {:.2f}, not {:.2f}", getPositionX(), speedFromX));
+                    }
                     if (taken || tickNo - speedAt > 3 * bot::tickScale()) {
                         speedAt = -1;
-                        relearn = !realRun;
+                        if (learnt) relearn = !realRun;
                     }
                 }
             }
@@ -2090,10 +2097,16 @@ class $modify(TreePlayer, PlayerObject) {
                     if (speedAt < 0 && !counted && std::abs(change) > least && std::abs(err) > least && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
                         bool const late = err * change < 0.f; // the game still has the old speed
-                        if (late ? predictLate(at) : predictEarly(at)) {
+                        // the portal can be logged a step or two after "at"
+                        int hit = -1;
+                        for (int t = at; late && hit < 0 && t <= at + 2; t++)
+                            if (predictLate(t)) hit = t;
+                        // late with no portal there: a recorded speed change, measure that
+                        if (late || predictEarly(at)) {
                             if (late) { // restart once it's measured
                                 speedAt = tickNo;
-                                speedTick = at;
+                                speedTick = hit;
+                                speedFromX = getPositionX();
                                 speedStep = simX[i] - simX[i - 1];
                                 speedTol = std::abs(change) * 0.25f;
                             }
