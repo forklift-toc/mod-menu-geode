@@ -1270,6 +1270,13 @@ namespace {
                         auto plan = g;
                         plan.push_back(t + (c * gap + 1) * k);
                         if (l.orbSeen.insert(plan).second) q.push_back(std::move(plan));
+                        // robot: jump height follows how long the last press is held
+                        if (robot)
+                            for (int len : {8, 16, 24, 48}) {
+                                auto held = g;
+                                held.push_back(t + (c * gap + len) * k);
+                                if (l.orbSeen.insert(held).second) q.push_back(std::move(held));
+                            }
                     }
                 }
             }
