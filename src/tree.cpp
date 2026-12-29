@@ -30,6 +30,7 @@ bool predictStepKnown();
 cocos2d::CCPoint predictOther();
 std::vector<char> const& predictLive();
 std::vector<int> const& predictRings();
+int predictBlackOrbs(int tick);
 bool predictDashAt(int tick);
 bool predictMultiAt(int tick);
 void predictResume(int from, int save);
@@ -1259,13 +1260,17 @@ namespace {
                 g.push_back(t);
                 add(std::move(g));
             }
-            // swift, then click again on the same tick. It is simulated first,
-            // and only a plan that survives gets played
+            // swift, then click again on the same tick, as often as the orbs
+            // need. Each count is simulated, only a surviving plan gets played
             if (robot) {
                 auto many = f; // ends with the first click at t
-                many.push_back(t); // release
-                many.push_back(t); // click
-                add(many);         // keep holding
+                // one click per black orb here, then one more to jump
+                int const need = std::max(1, predictBlackOrbs(t)) + 1;
+                for (int clicks = 2; clicks <= need; clicks++) {
+                    many.push_back(t); // release
+                    many.push_back(t); // click
+                }
+                add(many); // keep holding
                 for (int len : {1, 8, 24, 48, 96}) {
                     auto g = many;
                     g.push_back(t + len * k);
