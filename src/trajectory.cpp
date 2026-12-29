@@ -796,6 +796,7 @@ bool predictTeleport(int tick, float y, bool flipped) {
     return false;
 }
 
+static int g_swapTick = -1; // step on which a mode portal last fired
 static void usePortal(PlayerObject* p, GameObject* portal) {
     // every mode portal the search goes through, to see where it can be survived
     int const pid = portal->m_objectID;
@@ -838,7 +839,9 @@ static void usePortal(PlayerObject* p, GameObject* portal) {
             break;
         case 749: break; // exit portal: does nothing by itself
         case 2902: g_stopWhy = "teleport"; g_fakeStop = true; break;
-        default: switchFake(p, portal);
+        default:
+            if (g_predicting) g_swapTick = g_simTick;
+            switchFake(p, portal);
     }
 }
 
@@ -1091,6 +1094,9 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     auto used = static_cast<EffectGameObject*>(obj);
                     if (!used->m_isMultiActivate && used->hasBeenActivatedByPlayer(g_src)) continue;
                 }
+                // the real game was still mini on the step a cube portal fired, with
+                // the size portal beside it: size changes wait for the next step
+                if (g_predicting && (id == 99 || id == 101) && g_swapTick == g_simTick) continue;
                 if (touches(box, obj, depth) && !g_used.count(obj)) {
                     if (g_predicting && gravityPortal(obj)) {
                         int const mode = modeOf(player);
@@ -1485,6 +1491,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeStop = false;
         g_killer = 0;
         g_killObj = nullptr;
+        g_swapTick = -1;
         g_fakeHold = hold;
         g_used.clear();
         g_usedAt.clear();
