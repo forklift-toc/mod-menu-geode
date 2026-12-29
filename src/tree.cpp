@@ -594,9 +594,10 @@ namespace {
             return true;
         };
         size_t const before = flips.size();
-        int budget = 300; // replays, so a long spam route can't stall the game
+        // this all runs in one frame: stop after 40 ms and keep what was pruned
+        auto const stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
         for (size_t block : {64, 16, 4, 2}) {
-            for (size_t i = 0; i + block <= flips.size() && budget > 0; budget--) {
+            for (size_t i = 0; i + block <= flips.size() && std::chrono::steady_clock::now() < stopAt;) {
                 auto f = flips;
                 f.erase(f.begin() + i, f.begin() + i + block);
                 if (run(f) == got && stopped == halt && same(y, predictYs(), st, predictStates())
