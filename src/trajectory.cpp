@@ -1591,7 +1591,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         // at most about 1 ms of work per frame, however heavy the level is
         auto start = std::chrono::steady_clock::now();
         for (int i = 0; m_fields->left > 0 && !g_fakeDead && !g_fakeStop && inRange(); i++) {
-            if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(1000)) break;
+            if (i % 4 == 0 && i > 0 && std::chrono::steady_clock::now() - start > std::chrono::microseconds(bot::tickScale() > 4 ? 4000 : 1000)) break;
             // same order as the game's own physics step
             fake->resetTouchedRings(false);
             fake->resetCollisionLog(false);
@@ -1612,8 +1612,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             fake->updateSpecial(step);
             fake->updateRotation(step);
             keepInCorridor(fake);
-            m_fields->pts.push_back(fake->getPosition());
             m_fields->left--;
+            // one point per 240 TPS tick is plenty, even at a very high TPS
+            if (m_fields->left % bot::tickScale() == 0) m_fields->pts.push_back(fake->getPosition());
         }
         g_simulating = false;
         died = g_fakeDead;
@@ -2462,10 +2463,22 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         bool died = false;
         bool const done = this->trajStep(died);
         m_fields->run.save();
-        if (!done) return; // old line stays on screen meanwhile
+        if (!done) {
+            // at a high TPS a path takes many frames: show it growing
+            static int frames = 0;
+            if (bot::tickScale() > 4 && ++frames % 8 == 0 && m_fields->pts.size() > 1) {
+                int const j = m_fields->job;
+                auto part = m_fields->lines[j].data();
+                part->clear();
+                this->trajDraw(part, m_fields->pts, false,
+                    j % 2 == 0 ? ccc4f(0.2f, 1.f, 0.2f, 0.9f) : ccc4f(1.f, 0.35f, 0.35f, 0.9f));
+            }
+            return; // otherwise the old line stays on screen
+        }
         char const* why = died ? "death" : g_fakeStop ? g_stopWhy
             : m_fields->left > 0 ? "screen edge" : "full length";
         m_fields->left = 0;
+        m_fields->pts.push_back(m_fields->fake->getPosition()); // the exact end
 
         int job = m_fields->job;
         bool hold = job % 2 == 0;
