@@ -1586,7 +1586,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         float step = g_realDt;
         float scale = std::max(0.2f, m_objectLayer->getScale());
         float reach = CCDirector::get()->getWinSize().width / scale;
-        auto inRange = [&] { return std::abs(fake->getPositionX() - m_fields->startX) < reach; };
+        auto inRange = [&] { return std::abs(fake->getPositionX() - m_fields->startX) < reach || g_trajLen > 1200; }; // long ones run off screen
         g_simulating = true;
         // at most about 1 ms of work per frame, however heavy the level is
         auto start = std::chrono::steady_clock::now();
@@ -2452,7 +2452,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             auto fake = m_fields->fake.data();
             this->trajStart(fake, job < 2 ? m_player1 : m_player2, job % 2 == 0);
             // Max is counted in 240 TPS ticks, so the look-ahead time stays the same
-            m_fields->left = std::min(static_cast<int>(g_trajLen * 0.25f / g_realDt), 4800);
+            m_fields->left = static_cast<int>(std::min(g_trajLen * 0.25 / g_realDt, 2e9)); // no cap
             m_fields->startX = fake->getPositionX();
             m_fields->pts.clear();
             m_fields->pts.push_back(fake->getPosition());
