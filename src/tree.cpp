@@ -73,10 +73,10 @@ namespace {
     constexpr int CHUNK = 360;       // searched ahead, in 1/240 s (1.5 s)
     constexpr int COMMIT = 180;      // played before the next search (0.75 s)
     constexpr int SLOTS = 96;        // same as SIM_SLOTS in main.cpp
-    constexpr int MAX_SIMS = 8000;   // per chunk and step size
+    constexpr int MAX_SIMS = 32000;   // per chunk and step size
     constexpr int MAX_LINES = 1500;
     constexpr int STALL = 600;       // tries without getting farther before jumping back
-    constexpr size_t MAX_ORB_PLANS = 800; // per chunk and step size
+    constexpr size_t MAX_ORB_PLANS = 4000; // per chunk and step size
 
     using Key = std::tuple<int, long, long, long, long, int, bool, long>;
     struct Node { std::vector<int> flips; int tick; bool held; int next = 0; int slot = -1; Key key{}; unsigned stamp = 0;
@@ -225,7 +225,7 @@ namespace {
     bool held[2] = {false, false}, simulating = false;
     int cur = 0; // lane being searched
     double searchSec = 0.0; // time spent searching, not playing
-    constexpr double GIVE_UP = 60.0;          // search seconds without getting farther
+    constexpr double GIVE_UP = 600.0;          // search seconds without getting farther
     double reached = 0.0, reachedAt = 0.0;    // farthest level time searched, and when
     long long simTicks = 0;                   // ticks really simulated, for the log
     int orbTries = 0;
@@ -1002,7 +1002,9 @@ namespace {
         // finer pass forgets it and dies early again
         if (c.soft && playFarthest(pl, c, 108)) return;
         // about to throw this search away: play the start of a long route first
-        if (playFarthest(pl, c, CHUNK / 2)) return;
+        // robot: not before the finer passes, or timings are never tried
+        bool const robotCoarse = (cur ? pl->m_player2 : pl->m_player1)->m_isRobot && c.dec > 1;
+        if (!robotCoarse && playFarthest(pl, c, CHUNK / 2)) return;
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
         // finest pass. Not for wave, where single ticks do matter
         auto game = PlayLayer::get();
@@ -1014,7 +1016,7 @@ namespace {
         // above 960 TPS single ticks are far finer than any input needs, and a
         // pass at that step took most of the search time
         // a tight wave can need single ticks even at a high TPS
-        int const finest = wave ? 1 : std::max(1, k / 4);
+        int const finest = wave || lead->m_isRobot ? 1 : std::max(1, k / 4);
         if (c.dec > finest && !doomed) { // try again with finer timing
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
             c.sims = 0;
@@ -1279,7 +1281,7 @@ namespace {
                 }
             }
             if (robot && edge) {
-                for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
+                for (int len : {1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64, 96}) {
                     auto g = f;
                     g.push_back(t + len * k);
                     add(std::move(g));
@@ -1396,6 +1398,20 @@ namespace {
                                   std::max(1, k / 4), 4, 3, 2, 1, 0})
                         press(t - d, false, false, false, true);
                 }
+            }
+        }
+        // robot: let go shortly before the death (spike above a jump)
+        if (robot) {
+            for (int d = 1; d <= 48 * k; d++) {
+                int const t = reach - d;
+                if (t < 0 || t < first) continue;
+                std::vector<int> f;
+                for (int x : flips) if (x < t) f.push_back(x);
+                if (l.startHeld == (f.size() % 2 == 1)) continue; // not holding then
+                size_t& used = l.orbCount[-3000000 - t / (120 * k)];
+                if (used >= cap) break;
+                f.push_back(t);
+                if (l.orbSeen.insert(f).second) { l.orbs.push_back(std::move(f)); used++; }
             }
         }
     }
@@ -1924,19 +1940,20 @@ namespace {
             total++;
             return;
         }
+        int const room = (cur ? pl->m_player2 : pl->m_player1)->m_isRobot ? 4 : 1;
         // stuck: now try the late orb presses too
         if (c.orbs.empty() && !c.late.empty() && (c.stale >= STALL || c.todo.empty())) c.orbs.swap(c.late);
         // take turns: orb presses must not starve the normal search
-        if (!c.orbs.empty() && c.sims < MAX_SIMS && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
+        if (!c.orbs.empty() && c.sims < MAX_SIMS * room && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
         // still stuck close to the start after many tries: this step is too coarse
         // here, so go finer now rather than using up the whole budget first
         // wave only: in other modes exhausted() would go back instead of going finer
         if ((cur ? pl->m_player2 : pl->m_player1)->m_isDart
             && c.dec > k && c.sims >= 1500 && c.best < 60 * k) c.sims = MAX_SIMS;
-        if (c.todo.empty() || c.sims >= MAX_SIMS) return exhausted(pl);
+        if (c.todo.empty() || c.sims >= MAX_SIMS * room) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
-        if (c.stale >= STALL) {
+        if (c.stale >= STALL * room) {
             if (goSoft(c)) return;
             c.stale = 0;
             // flying: half a chunk is worth playing at the first stall. Waiting for
@@ -1964,7 +1981,7 @@ namespace {
         }
         // finest step and still no farther after many jumps: the mistake is earlier
         if (c.dec <= std::max(1, k / 4) && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
-        if (!c.spams.empty() && c.sims < MAX_SIMS && (c.hovering > 0 || c.sims % 3 == 0))
+        if (!c.spams.empty() && c.sims < MAX_SIMS * room && (c.hovering > 0 || c.sims % 3 == 0))
             return trySpam(pl, c);
         auto& n = c.todo.back();
         if (n.next > 1) {
@@ -1994,7 +2011,7 @@ namespace {
         int const at = (std::get<5>(n.key) & 0xff) >> 2; // 0 at a root
         bool const mini = std::get<5>(n.key) & 0x400; // size can change inside a chunk
         auto limit = [&](int m) {
-            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
+            return m == 4 ? std::min(c.dec, (mini ? 2 : 4) * k) : m == 5 ? 1 : m == 3 ? std::min(c.dec, 4 * k) : m == 1 || m == 2 || m == 6 || m == 7 ? std::min(c.dec, 8 * k) : c.dec;
         };
         int const step = n.step ? n.step : std::min(limit(at), limit(mode2(n.key)));
         int const end = std::min(from + step, chunk);
@@ -2009,7 +2026,7 @@ namespace {
         // wave resumes too: found() replays the whole route before playing it, and
         // sets replayOnly if a saved state turns out to be wrong
         // dual uses them too: found() replays every route in full before playing it
-        bool const noSaves = c.replayOnly;
+        bool const noSaves = true; // every try from the start: slower, no saved state errors
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
@@ -2098,9 +2115,15 @@ namespace {
         if (!wholeNow() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
-        float const cell = !flyMode(mode) ? (c.dec > k ? 0.5f : 0.125f) : c.dec > k ? (mode == 4 ? 0.5f : mode == 1 ? 0.5f : 2.f) : mode == 2 ? 2.f : mode == 1 ? 0.125f : 0.25f;
+        float const cell = !flyMode(mode) ? (c.dec > k ? 0.05f : 0.01f) : c.dec > k ? (mode == 4 ? 0.125f : mode == 1 ? 0.125f : 0.5f) : mode == 2 ? 0.5f : mode == 1 ? 0.03f : 0.06f;
         // below 1/240 s, branches one tick apart differ by very little
-        Key const key = makeKey(end, y, vy, c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
+        Key const key = makeKey(end, y, vy, mode == 5 ? 0.01f : c.dec < k ? std::min(cell, 0.05f) : cell, flags, down);
+        // robot: same height and speed but a different hold time still jumps
+        // differently from here, so don't merge them
+        if ((flags >> 2) == 5 && down) {
+            int const since = end - (flips.empty() ? 0 : flips.back());
+            std::get<5>(key) |= std::min(since, 1023) << 21;
+        }
         if (c.seen.insert(key).second) {
             // past the tight spot: back to the fast step
             if (c.coarse && end > c.refinedAt + CHUNK * k) {
@@ -2256,6 +2279,10 @@ class $modify(TreePlayer, PlayerObject) {
                                 note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
                                     ring->getPositionX(), ring->getPositionY(), +ring->m_isMultiActivate, +bot::isMover(ring)));
                         noteNearby(pl, this);
+                        std::string near;
+                        for (int x : ch.lane[0].plan)
+                            if (x >= tickNo - 24 && x <= tickNo + 8) near += fmt::format(" {}", x);
+                        note(fmt::format("  route clicks near:{}", near.empty() ? " none" : near));
                         for (auto const& line : recent) note(line);
                         after = 8;
                     }
