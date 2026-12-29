@@ -54,6 +54,7 @@ bool predictSaved();
 int predictClick();
 char const* predictWhy();
 int predictKiller();
+std::string predictEntries();
 GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
@@ -926,6 +927,7 @@ namespace {
         int const k = bot::tickScale();
         if (farthest > 0) drawMap(PlayLayer::get(), farX, farY, farXs, farYs);
         note(fmt::format("DEAD END chunk {} step {} tries {} at {:.0f}/s | {}", chunks.size(), c.dec, c.sims, rate(), fateText()));
+        note("ENTRIES" + predictEntries());
         // the kept branches ran out: now restart this chunk fully
         if (c.rolled) {
             // the restart drops the best route: play its start first
