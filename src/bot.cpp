@@ -49,7 +49,7 @@ namespace {
     constexpr int STALL = 80;     // sims without progress before moving on
 
     float stepDt = 0.25f; // game time per physics step (0.25 = 240 TPS)
-    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 16); }
+    int stepsPer240() { return std::clamp(static_cast<int>(std::lround(0.25f / stepDt)), 1, 10000); } // 2.4M TPS; higher overflows the step counts
     int horizon() { return HORIZON * stepsPer240(); } // always 1 second
 
     // How good a path is. Safe the whole way beats "safe until something unknown",
