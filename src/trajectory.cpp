@@ -2559,6 +2559,9 @@ int predictPlan(PlayLayer* pl, int ticks, std::vector<int> const& flips, float* 
         // whether each can act (spider: on ground) must keep branches apart
         g_otherBits = (click1 << 4) | ((flags2 & 31) << 8);
         rings.insert(rings.end(), g_ringTicks.begin(), g_ringTicks.end());
+        // in path order for both players: found() and the orb presses rely on it
+        std::sort(rings.begin(), rings.end());
+        rings.erase(std::unique(rings.begin(), rings.end()), rings.end());
         g_ringTicks = rings;
         for (size_t i = 0; i < live.size() && i < g_live.size(); i++) live[i] = live[i] || g_live[i];
         g_live = live;
