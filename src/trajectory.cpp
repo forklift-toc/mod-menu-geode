@@ -127,7 +127,8 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+std::string predictEntries();
+void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -599,15 +600,20 @@ static bool applyBoost(PlayerObject* p, GameObject* obj) {
 }
 
 // airborne speed change per step, [0] real player, [1] hidden player
-static double g_gravSum[2] = {};
-static long g_gravN[2] = {};
+// split by gamemode, mini and flip: one mixed average can't be compared
+static double g_gravSum[2][32] = {};
+static long g_gravN[2][32] = {};
 
 std::string predictGravity() {
-    auto avg = [](int i) { return g_gravN[i] ? g_gravSum[i] / g_gravN[i] : 0.0; };
-    auto text = fmt::format("GRAVITY per step real {:.6f} ({} steps) sim {:.6f} ({} steps) dt {:.6f}",
-        avg(0), g_gravN[0], avg(1), g_gravN[1], g_realDt);
-    g_gravSum[0] = g_gravSum[1] = 0.0;
-    g_gravN[0] = g_gravN[1] = 0;
+    static char const* const names[8] = {"cube", "ship", "ufo", "ball", "wave", "robot", "spider", "swing"};
+    std::string text = fmt::format("GRAVITY per step, dt {:.6f}", g_realDt);
+    for (int k = 0; k < 32; k++) {
+        if (!g_gravN[0][k] && !g_gravN[1][k]) continue;
+        auto avg = [k](int i) { return g_gravN[i][k] ? g_gravSum[i][k] / g_gravN[i][k] : 0.0; };
+        text += fmt::format("\n  {} mini {} flip {}: real {:.6f} ({} steps) sim {:.6f} ({} steps)",
+            names[k / 4], (k / 2) % 2, k % 2, avg(0), g_gravN[0][k], avg(1), g_gravN[1][k]);
+        for (int i = 0; i < 2; i++) { g_gravSum[i][k] = 0.0; g_gravN[i][k] = 0; }
+    }
     return text;
 }
 
@@ -656,8 +662,9 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         double const dv = std::abs(m_yVelocity - was);
         // jumps and boosts change the speed far more than one step of gravity
         if (who >= 0 && air && !m_isOnGround && dt > 0.f && dv > 1e-6 && dv < 2.0 * dt) { // 0 = at top speed
-            g_gravSum[who] += dv;
-            g_gravN[who]++;
+            int const k = modeOf(this) * 4 + (m_vehicleSize < 1.f ? 2 : 0) + (m_isUpsideDown ? 1 : 0);
+            g_gravSum[who][k] += dv;
+            g_gravN[who][k]++;
         }
     }
 
