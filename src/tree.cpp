@@ -255,7 +255,7 @@ namespace {
     }
 
     // ---- log, only with Recon Logger on ----
-    constexpr size_t MAX_LOG = 40000; // oldest lines are dropped first
+    constexpr size_t MAX_LOG = 120000; // oldest lines are dropped first
     std::string treeLog;
     std::string deathLog; // deaths only, never trimmed from the start
     std::vector<float> simX, simY;    // what the sim expects for the route being played
@@ -1449,6 +1449,7 @@ namespace {
         bool done = false;
         std::vector<int> whole_;
 
+        int dead = 0, same = 0; // why branches were dropped, for the log
         for (auto const& r : c.beam) {
             for (int press = 0; press < 2 && !done; press++) {
                 auto flips = r.flips;
@@ -1478,16 +1479,30 @@ namespace {
                     if (got > unknownAt) { unknownAt = got; unknown = std::move(flips); }
                     continue;
                 }
-                if (got < end) continue;
+                if (got < end) { dead++; continue; }
                 if (end >= horizon() || pastEnd(pl)) { done = true; whole_ = std::move(flips); break; }
                 // a fresh click and a used one differ at the next orb: keep both
-                if (!here.insert({std::lround(y * (c.fine ? 8.f : 2.f)), held, flags | (predictClick() << 8)}).second) continue;
+                if (!here.insert({std::lround(y * (c.fine ? 8.f : 2.f)), held, flags | (predictClick() << 8)}).second) { same++; continue; }
                 if (stamp) used[save] = true;
                 born.push_back({std::move(flips), held, y, stamp ? save : -1, stamp});
             }
             if (done) break;
         }
         progress(chunks.back().time + from * bot::stepSeconds());
+
+        // every 5th step, and the step where all die: how many states are left
+        // and at what heights (h = held)
+        if (logging() && !done && ((from / step) % 5 == 0 || born.empty())) {
+            std::vector<std::pair<float, bool>> at;
+            if (born.empty()) for (auto const& r : c.beam) at.push_back({r.y, r.held});
+            else for (auto const& r : born) at.push_back({r.y, r.held});
+            std::sort(at.begin(), at.end());
+            std::string ys;
+            for (auto const& [h, held] : at) ys += fmt::format(" {:.1f}{}", h, held ? "h" : "");
+            note(fmt::format("BEAM p{} {} tick {} alive {} died {} merged {} |{}{}", cur + 1,
+                c.fine ? "fine" : "coarse", born.empty() ? from : end, born.size(), dead, same,
+                born.empty() ? " last alive:" : "", ys));
+        }
 
         auto take = [&](std::vector<int> flips, int upTo, int len, char const* what) {
             int const side = cur;
