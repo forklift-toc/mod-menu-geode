@@ -109,6 +109,7 @@ namespace {
         std::deque<std::vector<int>> orbs; // presses aimed at orbs, tried first
         std::deque<std::pair<int, std::vector<int>>> spams; // end tick, clicks
         std::set<int> spamSeen;      // areas that already got spam patterns
+        int hovering = 0;            // UFO tap rhythms still to try, before splitting
         int checked = 0;             // how far the chosen route was simulated
         std::vector<int> carry;      // rest of the last route, checked but not played
         int carryLen = 0;
@@ -1468,6 +1469,30 @@ namespace {
             }
     }
 
+    // UFO corridors: splitting one tap at a time rarely lands on a steady rhythm.
+    // Try every even tap spacing from the chunk start before anything else
+    void queueHover(Lane& c) {
+        int const k = bot::tickScale();
+        int const end = std::min(CHUNK * k, horizon());
+        int const release = 4 * k; // letting go does nothing to a UFO
+        // usual hover spacing first (24 ticks), then outwards: 12 to 44
+        for (int off = 0; off <= 20; off++)
+            for (int sign : {-1, 1}) {
+                int const gap = 24 + sign * off;
+                if ((!off && sign > 0) || gap < 12) continue;
+                for (int phase = 0; phase < gap; phase += 2) {
+                    std::vector<int> f;
+                    if (c.startHeld) f.push_back(0);
+                    for (int t = (phase + (c.startHeld ? 2 : 0)) * k; t < end; t += gap * k) {
+                        f.push_back(t);
+                        if (t + release < end) f.push_back(t + release);
+                    }
+                    c.spams.push_back({end, std::move(f)});
+                }
+            }
+        c.hovering = static_cast<int>(c.spams.size());
+    }
+
     // deepest saved state on this branch that shares these clicks and is before "before"
     int savedBefore(Lane const& c, std::vector<int> const& flips, int before) {
         if (c.replayOnly) return -1;
@@ -1502,7 +1527,23 @@ namespace {
         int const dies = repeats(c.fails, flips, got);
         if (dies >= 0) { got = std::min(got, dies - 1); stopped = false; }
         avoid(pl, c, got, stopped);
-        if (got < end || stopped) return;
+        bool const hover = c.hovering > 0;
+        if (hover) c.hovering--;
+        if (got < end || stopped) {
+            // a rhythm that got farthest: split on from 0.2 s before it failed
+            int const cut = got - 48 * bot::tickScale();
+            if (hover && !stopped && cut > 0 && got > c.best) {
+                flips.erase(std::lower_bound(flips.begin(), flips.end(), cut), flips.end());
+                c.best = got;
+                c.bestFlips = flips;
+                c.stale = c.jumps = c.dry = 0;
+                bool const held = c.startHeld != (flips.size() % 2 == 1);
+                c.todo.push_back(Node{std::move(flips), cut, held});
+            }
+            return;
+        }
+        // lasted the whole chunk: play it
+        if (end >= horizon()) return found(pl, std::move(flips), COMMIT * bot::tickScale(), end);
         bool const down = c.startHeld != (flips.size() % 2 == 1);
         Key const key = makeKey(end, y, vy, 0.05f, flags, down);
         if (!c.seen.insert(key).second) return;
@@ -1701,6 +1742,8 @@ namespace {
             }
             c.dec = base * k;
             note(fmt::format("SEARCH chunk {} player {} tps {:.0f} p1 {}", chunks.size(), cur + 1, 1.0 / bot::stepSeconds(), where(pl)));
+            c.hovering = 0;
+            if (p && p->m_isBird) queueHover(c);
         }
         // Start from what the last search already checked, but don't play it yet:
         // search on from shortly before its end, so there is room to steer
@@ -1843,7 +1886,8 @@ namespace {
         }
         // finest step and still no farther after many jumps: the mistake is earlier
         if (c.dec <= std::max(1, k / 4) && c.dry >= 5 && chunks.size() > 1) return exhausted(pl);
-        if (!c.spams.empty() && c.sims < MAX_SIMS && c.sims % 3 == 0) return trySpam(pl, c);
+        if (!c.spams.empty() && c.sims < MAX_SIMS && (c.hovering > 0 || c.sims % 3 == 0))
+            return trySpam(pl, c);
         auto& n = c.todo.back();
         if (n.next > 1) {
             // both choices died almost at once: split finer right here, down to
