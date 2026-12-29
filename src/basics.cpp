@@ -4,6 +4,30 @@
 #include <Geode/modify/EffectGameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
+namespace autotest { void upload(std::string const& text); } // autotest.cpp
+
+// what would have killed a noclip player, once per object, sent on leave or restart
+static std::set<GameObject*> s_touched;
+static std::string s_hits;
+
+static void noteHit(PlayerObject* p, int who, GameObject* obj) {
+    if (!obj || s_touched.size() >= 300 || !s_touched.insert(obj).second) return;
+    auto const a = p->getObjectRect();
+    auto const b = obj->getObjectRect();
+    s_hits += fmt::format("P{} x {:.2f} y {:.2f} vy {:.3f} dart {} mini {} dashing {} box {:.1f} {:.1f} {:.1f} {:.1f}"
+        " | id {} at {:.1f} {:.1f} box {:.1f} {:.1f} {:.1f} {:.1f} groups {}\n",
+        who, p->getPositionX(), p->getPositionY(), p->m_yVelocity, +p->m_isDart, +(p->m_vehicleSize < 1.f),
+        +p->m_isDashing, a.getMinX(), a.getMinY(), a.size.width, a.size.height, obj->m_objectID,
+        obj->getPositionX(), obj->getPositionY(), b.getMinX(), b.getMinY(), b.size.width, b.size.height,
+        static_cast<int>(obj->m_groupCount));
+}
+
+static void sendHits() {
+    if (!s_hits.empty()) autotest::upload("=== NOCLIP HITS ===\n" + s_hits);
+    s_hits.clear();
+    s_touched.clear();
+}
+
 class $modify(BasicsNoclip, PlayLayer) {
     // runs before the other death hooks, so a blocked death is never logged
     static void onModify(auto& self) {
@@ -16,9 +40,20 @@ class $modify(BasicsNoclip, PlayLayer) {
         if ((noclipMode() & who) && obj != m_anticheatSpike &&
             !bot::isOn() && !tree::isOn() && !brute::isOn() && !platformer::isOn()) {
             recorder::taint();
+            noteHit(player, who, obj);
             return;
         }
         PlayLayer::destroyPlayer(player, obj);
+    }
+
+    void resetLevel() {
+        sendHits();
+        PlayLayer::resetLevel();
+    }
+
+    void onQuit() {
+        sendHits();
+        PlayLayer::onQuit();
     }
 };
 
