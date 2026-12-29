@@ -1029,6 +1029,8 @@ namespace {
             }
             l.orbs.clear();
             l.late.clear();
+            l.beam.clear(); // sweep again: the trapped route is now in fails
+            l.beamOff = l.fine = false;
             if (l.todo.empty()) continue;
             // changes after the played part would lead to this same dead end
             int const target = std::min(l.todo.back().tick, played) - 90 * k * ++l.jumps;
@@ -2618,6 +2620,10 @@ class $modify(TreeScheduler, CCScheduler) {
                 l.bestFlips = l.todo.back().flips;
                 l.playedPart = false;
                 if (!l.rolled) l.replayOnly = false;
+                // a sweep that got through switched itself off: run it again,
+                // now with the corrected sim
+                l.beam.clear();
+                l.beamOff = l.fine = false;
             }
             forget(ch); // saved states hold the old guess
             reached = ch.time;
