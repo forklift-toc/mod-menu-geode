@@ -724,6 +724,38 @@ static void collideFake(GJBaseGameLayer* layer, PlayerObject* p, float dt) {
     }
 }
 
+struct Entering { GameObject* portal; int tick; float x, y; };
+struct EntryStats {
+    int count = 0, best = -1;
+    float x = 0, y = 0, minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+};
+static std::vector<Entering> g_entering; // this prediction
+static std::map<std::pair<int, int>, EntryStats> g_entries; // by portal id and x
+
+// call when a prediction ends
+static void countEntries(int endTick) {
+    for (auto const& e : g_entering) {
+        auto& s = g_entries[{e.portal->m_objectID, static_cast<int>(e.portal->getPositionX())}];
+        s.count++;
+        s.minX = std::min(s.minX, e.x);
+        s.maxX = std::max(s.maxX, e.x);
+        s.minY = std::min(s.minY, e.y);
+        s.maxY = std::max(s.maxY, e.y);
+        if (endTick - e.tick > s.best) { s.best = endTick - e.tick; s.x = e.x; s.y = e.y; }
+    }
+    g_entering.clear();
+}
+
+std::string predictEntries() {
+    std::string out;
+    for (auto const& [key, s] : g_entries)
+        out += fmt::format("\nPORTAL id {} at {}: {} entries, x {:.2f}..{:.2f} y {:.2f}..{:.2f}, "
+            "best lived {} ticks after entering at x {:.2f} y {:.2f}",
+            key.first, key.second, s.count, s.minX, s.maxX, s.minY, s.maxY, s.best, s.x, s.y);
+    g_entries.clear();
+    return out;
+}
+
 // apply a mode portal to the simulated player only
 static void switchFake(PlayerObject* p, GameObject* portal) {
     if (!portal) return;
@@ -765,6 +797,14 @@ bool predictTeleport(int tick, float y, bool flipped) {
 }
 
 static void usePortal(PlayerObject* p, GameObject* portal) {
+    // every mode portal the search goes through, to see where it can be survived
+    int const pid = portal->m_objectID;
+    if (g_predicting && (pid == 12 || pid == 13 || pid == 47 || pid == 111 || pid == 660 || pid == 745
+        || pid == 1331 || pid == 1933)) {
+        bool seen = false;
+        for (auto const& e : g_entering) seen = seen || e.portal == portal;
+        if (!seen) g_entering.push_back({portal, g_simTick, p->getPositionX(), p->getPositionY()});
+    }
     switch (portal->m_objectID) {
         case 10: p->flipGravity(false, true); break;
         case 11: p->flipGravity(true, true); break;
@@ -2354,6 +2394,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             }
             if (g_fakeDead || g_fakeStop) break;
         }
+        countEntries(g_simTick);
         g_predicting = false;
         if (path) path->push_back(fake->getPosition());
         // a saved state holds one player only, so past a dual portal we replay
