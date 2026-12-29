@@ -2094,9 +2094,14 @@ class $modify(TreePlayer, PlayerObject) {
                     float const grain = std::nextafter(std::abs(simX[i]), 1e9f) - std::abs(simX[i]);
                     float const least = std::max({0.004f, 4.f * grain,
                         static_cast<float>(0.03 * 240.0 * bot::stepSeconds())});
-                    if (speedAt < 0 && !counted && std::abs(change) > least && std::abs(err) > least && std::abs(err) < std::abs(change) * 5.f) { // a portal can be a few ticks off
+                    // late shows in this one step: the total x error also carries
+                    // old rounding drift, which can cancel it out or swamp it
+                    float const stepErr = realStep - (simX[i] - simX[i - 1]);
+                    bool const late = std::abs(stepErr) > least && stepErr * change < 0.f;
+                    bool const early = !late && std::abs(err) > least && err * change > 0.f
+                        && std::abs(err) < std::abs(change) * 5.f; // a portal can be a few ticks off
+                    if (speedAt < 0 && !counted && std::abs(change) > least && (late || early)) {
                         int const at = static_cast<int>(i) - 2 + offset - rebase;
-                        bool const late = err * change < 0.f; // the game still has the old speed
                         // the portal can be logged a step or two after "at"
                         int hit = -1;
                         for (int t = at; late && hit < 0 && t <= at + 2; t++)
