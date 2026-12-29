@@ -580,10 +580,10 @@ namespace {
         };
         int const got = run(flips);
         bool const halt = stopped;
-        auto const y = predictYs();
-        auto const y2 = predictYs2();
-        auto const st = predictStates();
-        auto const st2 = predictStates2();
+        auto y = predictYs();
+        auto y2 = predictYs2();
+        auto st = predictStates();
+        auto st2 = predictStates2();
         auto same = [](std::vector<float> const& a, std::vector<float> const& b,
             std::vector<int> const& was, std::vector<int> const& state) {
             if (a.size() != b.size()) return false;
@@ -596,6 +596,34 @@ namespace {
         size_t const before = flips.size();
         // this all runs in one frame: stop after 40 ms and keep what was pruned
         auto const stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+        // even spam: keep only every 4th or 2nd tap, if the sim still survives and
+        // ends at the same height. The zigzag gets wider, so tight gaps refuse it
+        auto ends = [](std::vector<float> const& a, std::vector<float> const& b) {
+            return a.size() == b.size() && (a.empty() || std::abs(a.back() - b.back()) <= 0.01f);
+        };
+        for (size_t i = 0; i + 4 < flips.size() && std::chrono::steady_clock::now() < stopAt; i++) {
+            int const gap = flips[i + 1] - flips[i];
+            size_t last = i + 1;
+            while (last + 1 < flips.size() && flips[last + 1] - flips[last] == gap) last++;
+            for (size_t n : {4, 2}) {
+                size_t const m = (last - i) / (2 * n) * (2 * n); // taps replaced
+                if (!m) continue;
+                std::vector<int> f(flips.begin(), flips.begin() + i);
+                for (size_t j = 0; j <= m; j += n) f.push_back(flips[i + j]);
+                f.insert(f.end(), flips.begin() + i + m + 1, flips.end());
+                if (run(f) == got && stopped == halt && ends(y, predictYs()) && ends(y2, predictYs2())) {
+                    flips = std::move(f);
+                    break;
+                }
+            }
+            if (last < flips.size()) i = std::max(i, std::min(last, flips.size() - 1) - 1);
+        }
+        // the pairs pass compares whole paths, so take the new one as its reference
+        run(flips);
+        y = predictYs();
+        y2 = predictYs2();
+        st = predictStates();
+        st2 = predictStates2();
         for (size_t block : {64, 16, 4, 2}) {
             for (size_t i = 0; i + block <= flips.size() && std::chrono::steady_clock::now() < stopAt;) {
                 auto f = flips;
@@ -1492,6 +1520,8 @@ namespace {
         int unknownAt = 0;
         bool done = false;
         std::vector<int> whole_;
+        float wholeOff = 0.f; // how far that one ends from the middle
+        float const mid = (pl->getMinPortalY() + pl->getMaxPortalY()) / 2.f;
 
         int dead = 0, same = 0; // why branches were dropped, for the log
         for (auto const& r : c.beam) {
@@ -1524,9 +1554,14 @@ namespace {
                     continue;
                 }
                 if (got < end) { dead++; continue; }
-                // several may finish: take the one with the fewest clicks
+                // several may finish: take the one ending nearest the middle, or
+                // holding into the ceiling wins for having no clicks
                 if (end >= horizon() || pastEnd(pl)) {
-                    if (!done || flips.size() < whole_.size()) whole_ = std::move(flips);
+                    float const off = std::abs(y - mid);
+                    if (!done || off < wholeOff - 3.f || (off < wholeOff + 3.f && flips.size() < whole_.size())) {
+                        whole_ = std::move(flips);
+                        wholeOff = off;
+                    }
                     done = true;
                     continue;
                 }
