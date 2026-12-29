@@ -1444,7 +1444,7 @@ namespace {
             if (r.slot >= 0 && slotStamp[r.slot] == r.stamp) used[r.slot] = true;
         int spare = 0;
         std::vector<Ray> born;
-        std::set<std::tuple<long, bool, int>> here;
+        std::map<std::tuple<long, bool, int>, size_t> here; // state -> place in born
         std::vector<int> unknown; // a route that reached something the sim can't see
         int unknownAt = 0;
         bool done = false;
@@ -1452,7 +1452,7 @@ namespace {
 
         int dead = 0, same = 0; // why branches were dropped, for the log
         for (auto const& r : c.beam) {
-            for (int press = 0; press < 2 && !done; press++) {
+            for (int press = 0; press < 2; press++) {
                 auto flips = r.flips;
                 if (press) flips.push_back(from);
                 bool const held = r.held != static_cast<bool>(press);
@@ -1481,13 +1481,31 @@ namespace {
                     continue;
                 }
                 if (got < end) { dead++; continue; }
-                if (end >= horizon() || pastEnd(pl)) { done = true; whole_ = std::move(flips); break; }
+                // several may finish: take the one with the fewest clicks
+                if (end >= horizon() || pastEnd(pl)) {
+                    if (!done || flips.size() < whole_.size()) whole_ = std::move(flips);
+                    done = true;
+                    continue;
+                }
                 // a fresh click and a used one differ at the next orb: keep both
-                if (!here.insert({std::lround(y * (c.fine ? 8.f : 2.f)), held, flags | (predictClick() << 8)}).second) { same++; continue; }
+                auto const [it, added] = here.try_emplace(
+                    std::make_tuple(std::lround(y * (c.fine ? 8.f : 2.f)), held, flags | (predictClick() << 8)), born.size());
+                if (!added) {
+                    same++;
+                    // same state by two ways: keep the one that clicked less, or
+                    // the route fills up with clicks that change nothing
+                    auto& other = born[it->second];
+                    if (flips.size() >= other.flips.size()) continue;
+                    if (other.slot >= 0) {
+                        used[other.slot] = false;
+                        spare = std::min(spare, other.slot);
+                    }
+                }
                 if (stamp) used[save] = true;
-                born.push_back({std::move(flips), held, y, stamp ? save : -1, stamp});
+                Ray ray{std::move(flips), held, y, stamp ? save : -1, stamp};
+                if (added) born.push_back(std::move(ray));
+                else born[it->second] = std::move(ray);
             }
-            if (done) break;
         }
         progress(chunks.back().time + from * bot::stepSeconds());
 
