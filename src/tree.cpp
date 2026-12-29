@@ -911,11 +911,10 @@ namespace {
             simulating = true;
             int const got = predictPlan(pl, len + 1, c.known, nullptr, nullptr, nullptr, &stopped);
             simulating = false;
-            // played even if the sim says it dies: it passed for real before, and the
-            // log then shows where the sim is wrong. A real death blocks a second try
+            // don't play it if the sim says it dies: it dies the same way for real
             if (got < len && !stopped)
                 note(fmt::format("SIM says the remembered route dies at {} of {} ticks", got, len));
-            if (repeats(c.fails, c.known, len) < 0) {
+            if ((got >= len || stopped) && repeats(c.fails, c.known, len) < 0) {
                 note(fmt::format("REMEMBERED chunk {} playing {} ticks without the sim", chunks.size(), len));
                 // stop 0.2 s early: its last ticks can already be a lost position
                 playReal(pl, c, c.known, std::min(len, std::max(24 * k, len - 48 * k)), 0);
@@ -2189,7 +2188,9 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
         }
         // a sliding wave crushed with no killer: don't let the sim slide through there again
-        if (!obj && wave && grounded) {
+        // a death the sim predicted teaches nothing: a spot there only blocks near misses
+        bool const foreseen = doubtAt >= 0 && tickNo <= doubtAt + 2;
+        if (!obj && wave && grounded && !foreseen) {
             float const px = player->getPositionX(), py = player->getPositionY();
             bool const rising = speedY > 0.0;
             predictKillSpot(px, py, !rising);
