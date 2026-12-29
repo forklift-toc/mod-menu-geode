@@ -952,10 +952,7 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                         // only for the click itself, not the physics step after it.
                         // Either way the click can't fire this orb again, or a
                         // ground jump is slammed straight back down next tick
-                        if (g_movedRing) {
-                            player->m_stateRingJump = false;
-                            if (!player->m_isOnGround) player->m_jumpBuffered = false;
-                        }
+                        if (g_movedRing) player->m_stateRingJump = false;
                         return;
                     }
                 }
@@ -2082,7 +2079,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
             // ground state before the first press of this tick
-            bool pressedOnce = false, groundFirst = false;
+            bool groundFirst = false;
+            int presses = 0;
             while (pos < flips.size() && flips[pos] <= i) {
                 held = !held;
                 pressed = held;
@@ -2092,10 +2090,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     // like the game: an orb we are already in takes the click instead
                     // of a ground jump. The hidden player's own orb list stays empty
                     // (we intercept the touch), so hide the ground from pushButton
-                    // robot swift, then click on the same tick: firing the orb
-                    // cleared the ground flag, but no physics step has run yet
-                    if (fake->m_isRobot && pressedOnce && g_ringClickTick == i) fake->m_isOnGround = groundFirst;
-                    if (!pressedOnce) { pressedOnce = true; groundFirst = fake->m_isOnGround; }
+                    // robot, several clicks on one tick (from hand-played logs):
+                    // each black orb under the player eats one, the next jumps.
+                    // Two orbs: the third click jumps
+                    if (!presses++) groundFirst = fake->m_isOnGround;
+                    bool eaten = false;
+                    if (fake->m_isRobot && presses > 1 && g_ringClickTick == i) {
+                        int black = 0;
+                        for (auto ring : inside)
+                            if (ring && ring->m_objectID == 1330 && g_used.count(ring)) black++;
+                        eaten = presses <= black;
+                        fake->m_isOnGround = !eaten && groundFirst;
+                    }
                     bool const ground = fake->m_isOnGround;
                     bool orb = false;
                     for (auto ring : inside)
@@ -2113,6 +2119,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     g_movedRing = true;
                     for (auto ring : inside) this->playerTouchedRing(fake, ring);
                     g_movedRing = false;
+                    if (eaten) fake->m_jumpBuffered = false;
                     if (orb && g_used.size() == before && g_ringClickTick != i) fake->m_isOnGround = ground; // none fired
                     g_ledge = false;
                 }
