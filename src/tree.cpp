@@ -566,9 +566,51 @@ namespace {
             for (auto& n : l.todo) n.slot = -1;
     }
 
+    // drop click pairs that leave the simulated path as it was (spam on the floor
+    // or ceiling). In the air nothing may move; resting, the sim bounces 0.3
+    void pruneClicks(PlayLayer* pl, std::vector<int>& flips, int len) {
+        if (len <= 0 || flips.size() < 2) return;
+        bool stopped = false;
+        auto run = [&](std::vector<int> const& f) {
+            points.clear();
+            simulating = true;
+            int const got = predictPlan(pl, len, f, nullptr, nullptr, nullptr, &stopped);
+            simulating = false;
+            return got;
+        };
+        int const got = run(flips);
+        bool const halt = stopped;
+        auto const y = predictYs();
+        auto const y2 = predictYs2();
+        auto const st = predictStates();
+        auto const st2 = predictStates2();
+        auto same = [](std::vector<float> const& a, std::vector<float> const& b,
+            std::vector<int> const& was, std::vector<int> const& state) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); i++) {
+                bool const rest = i < was.size() && i < state.size() && (was[i] & state[i] & 1);
+                if (std::abs(a[i] - b[i]) > (rest ? 0.35f : 0.01f)) return false;
+            }
+            return true;
+        };
+        size_t const before = flips.size();
+        int budget = 300; // replays, so a long spam route can't stall the game
+        for (size_t block : {64, 16, 4, 2}) {
+            for (size_t i = 0; i + block <= flips.size() && budget > 0; budget--) {
+                auto f = flips;
+                f.erase(f.begin() + i, f.begin() + i + block);
+                if (run(f) == got && stopped == halt && same(y, predictYs(), st, predictStates())
+                    && same(y2, predictYs2(), st2, predictStates2())) flips = std::move(f);
+                else i += block == 2 ? 1 : block;
+            }
+        }
+        if (flips.size() != before) note(fmt::format("PRUNE clicks {} -> {}", before, flips.size()));
+    }
+
     void found(PlayLayer* pl, std::vector<int> flips, int upTo, int end) {
         // replay the whole route once without saved states before trusting it
         stage = "route replay";
+        pruneClicks(pl, flips, end + 1);
         bool stopped = false;
         points.clear();
         simulating = true;
