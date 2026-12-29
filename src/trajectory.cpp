@@ -896,6 +896,11 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
         if (g_fakePlayer && player == g_fakePlayer) {
             // a moving orb is still drawn at its old spot while the level is frozen
             if (g_predicting && object && bot::isMover(object) && !g_movedRing) return;
+            // fake orbs (no touch, switched off, proven missing) must not count:
+            // timing clicks for them used up the tries meant for the real ones
+            if (object && (object->m_isNoTouch
+                || (g_predicting ? bot::offAt(object, g_simTick + 1) || ghostOrb(object, player->getPositionX())
+                    : object->m_isGroupDisabled))) return;
             g_onRing = true;
             if (object) g_touching.push_back(object);
             // remember where orbs are, clicked or not
@@ -1103,8 +1108,9 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     if (g_predicting && gravityPortal(obj)) {
                         int const mode = modeOf(player);
                         g_portalMode[obj] = mode;
-                        // first visit: start from what this gamemode showed so far
-                        if (g_gravityLag[mode] > 0 && !g_slow.count(obj) && early == g_early.end())
+                        // first visit: start from what this gamemode showed so far. It takes
+                        // two late portals: one alone made the next ones come out early
+                        if (g_gravityLag[mode] > 1 && !g_slow.count(obj) && early == g_early.end())
                             g_slow.emplace(obj, 1);
                     }
                     auto const slow = g_slow.find(obj);
