@@ -2049,6 +2049,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 auto const ring = static_cast<RingObject*>(o);
                 if (std::find(inside.begin(), inside.end(), ring) == inside.end()) inside.push_back(ring);
             }
+            // ground state before the first press of this tick
+            bool pressedOnce = false, groundFirst = false;
             while (pos < flips.size() && flips[pos] <= i) {
                 held = !held;
                 pressed = held;
@@ -2058,6 +2060,10 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     // like the game: an orb we are already in takes the click instead
                     // of a ground jump. The hidden player's own orb list stays empty
                     // (we intercept the touch), so hide the ground from pushButton
+                    // robot swift, then click on the same tick: firing the orb
+                    // cleared the ground flag, but no physics step has run yet
+                    if (fake->m_isRobot && pressedOnce && g_ringClickTick == i) fake->m_isOnGround = groundFirst;
+                    if (!pressedOnce) { pressedOnce = true; groundFirst = fake->m_isOnGround; }
                     bool const ground = fake->m_isOnGround;
                     bool orb = false;
                     for (auto ring : inside)
