@@ -1431,7 +1431,8 @@ namespace {
         constexpr int WIDTH = 32; // parents + both children fit in the saved states
         stage = "wave sweep";
         int const k = bot::tickScale();
-        int const step = std::max(1, k / 2);
+        // the second pass clicks twice as finely: less room needed in a tight gap
+        int const step = std::max(1, c.fine ? k / 4 : k / 2);
         if (c.beam.empty()) {
             c.beam.push_back({{}, c.startHeld});
             c.beamTick = 0;
@@ -1492,7 +1493,7 @@ namespace {
 
         // every 5th step, and the step where all die: how many states are left
         // and at what heights (h = held)
-        if (logging() && !done && ((from / step) % 5 == 0 || born.empty())) {
+        if (logging() && !done && ((from / step) % (c.fine ? 10 : 5) == 0 || born.empty())) {
             std::vector<std::pair<float, bool>> at;
             if (born.empty()) for (auto const& r : c.beam) at.push_back({r.y, r.held});
             else for (auto const& r : born) at.push_back({r.y, r.held});
@@ -1524,17 +1525,31 @@ namespace {
             c.beam.clear();
             return;
         }
-        // too many: keep them spread out by height, so no gap is forgotten
+        // too many: thin out the crowded heights only. Picking every n-th state
+        // dropped the few inside a narrow gap, and on the fine pass even the
+        // highest released one
         if (born.size() > WIDTH) {
-            // the second pass also keeps held and released states apart, so a
-            // spam corridor never loses one of the two
-            std::sort(born.begin(), born.end(), [&](Ray const& a, Ray const& b) {
-                if (c.fine && a.held != b.held) return a.held < b.held;
-                return a.y < b.y;
-            });
+            std::sort(born.begin(), born.end(), [](Ray const& a, Ray const& b) { return a.y < b.y; });
+            // held and released are kept apart: find the smallest spacing that fits
+            std::vector<size_t> pick;
+            for (float gap = 0.25f; ; gap *= 1.25f) {
+                pick.clear();
+                int last[2] = {-1, -1}; // place in pick
+                size_t top[2] = {born.size(), born.size()};
+                for (size_t i = 0; i < born.size(); i++) {
+                    int const h = born[i].held;
+                    top[h] = i;
+                    if (last[h] >= 0 && born[i].y - born[pick[last[h]]].y < gap) continue;
+                    last[h] = static_cast<int>(pick.size());
+                    pick.push_back(i);
+                }
+                // the highest of each always stays (the lowest is picked first)
+                for (int h = 0; h < 2; h++)
+                    if (last[h] >= 0) pick[last[h]] = top[h];
+                if (pick.size() <= WIDTH) break;
+            }
             std::vector<Ray> kept;
-            for (int i = 0; i < WIDTH; i++)
-                kept.push_back(std::move(born[i * (born.size() - 1) / (WIDTH - 1)]));
+            for (size_t i : pick) kept.push_back(std::move(born[i]));
             born = std::move(kept);
         }
         c.beam = std::move(born);
