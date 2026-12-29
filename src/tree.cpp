@@ -612,10 +612,10 @@ namespace {
         if (stopped && std::string(predictWhy()) == "toggle orb")
             upTo = end + 4 * bot::tickScale();
         // just far enough to be dual: the sim has checked nothing past the portal
-        if (atDual) upTo = end + 4 * bot::tickScale();
+        if (atDual) upTo = end + 2 * bot::tickScale();
         // and no playback path may fly on blind past what the sim covered there
         if (stopped && std::string(predictWhy()) == "dual portal")
-            upTo = std::min(upTo, static_cast<int>(predictYs().size()) + 4 * bot::tickScale());
+            upTo = std::min(upTo, static_cast<int>(predictYs().size()) + 2 * bot::tickScale());
         // don't checkpoint inside an orb that hasn't been clicked: the next search
         // would start with its earlier press timings already gone
         if (!stopped && !chunks.back().split) {
@@ -2190,15 +2190,6 @@ class $modify(TreePlayLayer, PlayLayer) {
             && player->getObjectRect().intersectsRect(obj->getObjectRect())) {
             predictKillBox(obj, player->getPositionX());
             note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
-        }
-        // a sliding wave crushed with no killer: don't let the sim slide through there again
-        // a death the sim predicted teaches nothing: a spot there only blocks near misses
-        bool const foreseen = doubtAt >= 0 && tickNo <= doubtAt + 2;
-        if (!obj && wave && grounded && !foreseen) {
-            float const px = player->getPositionX(), py = player->getPositionY();
-            bool const rising = speedY > 0.0;
-            predictKillSpot(px, py, !rising);
-            note(fmt::format("LEARNED crush spot y {:.1f} at x {:.1f}", py, px));
         }
         // died inside the part the sim had checked: remember it
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
