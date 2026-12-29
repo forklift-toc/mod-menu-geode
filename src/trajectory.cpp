@@ -910,16 +910,23 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 if (object->m_isMultiActivate) g_multiTicks.insert(g_simTick);
             }
             // orbs touched on the same tick share one click
-            // not black orbs: one click fires only one of them, so overlapping
-            // ones each use up a click before the player can jump
-            bool shared = g_ringClickTick == g_simTick && !(object && object->m_objectID == 1330);
+            bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             // a multi-activate orb fires again on a new click, never twice in one tick
             if (g_used.count(object)) {
                 // multi-activate black orb: the first click fires it, the next one
                 // goes past the orb and acts as a normal click, in every gamemode
-                if (object->m_objectID == 1330) return;
                 auto const at = g_usedAt.find(object);
+                if (object->m_objectID == 1330) {
+                    if (!player->m_isRobot) return;
+                    // robot (from the game logs): a click on a later tick fires the
+                    // orb again. On the same tick it jumps only from the ground, and
+                    // in the air it is used up, so nothing jumps on landing
+                    if (at != g_usedAt.end() && at->second == g_simTick) {
+                        if (!player->m_isOnGround) player->m_stateRingJump = player->m_jumpBuffered = false;
+                        return;
+                    }
+                }
                 if (!object->m_isMultiActivate || (at != g_usedAt.end() && at->second == g_simTick)) return;
             }
             // one click fires one blue orb: two overlapping ones would flip gravity back
@@ -2055,7 +2062,8 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     bool orb = false;
                     for (auto ring : inside)
                         if (ring && (!g_used.count(ring) || (ring->m_isMultiActivate
-                                && ring->m_objectID != 1330)) && !ring->m_isGroupDisabled && !ring->m_isNoTouch
+                                && (ring->m_objectID != 1330 || (fake->m_isRobot && g_usedAt[ring] != i))))
+                            && !ring->m_isGroupDisabled && !ring->m_isNoTouch
                             && !ghostOrb(ring, fake->getPositionX())
                             && (ring->m_isMultiActivate || !g_src || !ring->hasBeenActivatedByPlayer(g_src))) orb = true;
                     if (orb) fake->m_isOnGround = false;
