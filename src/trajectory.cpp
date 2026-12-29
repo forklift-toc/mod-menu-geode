@@ -1084,8 +1084,10 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     box = CCRect(box.origin.x - pad, box.origin.y - pad,
                                  box.size.width + 2 * pad, box.size.height + 2 * pad);
                 }
-                else if ((id == 10 || id == 11 || id == 2926) && tiltedBox(obj))
-                    depth = 0.56f;
+                // tilted gravity and speed portals need a small overlap first. One log
+                // shows a gravity portal not taken at 0.26 units and taken at 0.43
+                else if ((id == 10 || id == 11 || id == 2926 || (id >= 200 && id <= 203) || id == 1334) && tiltedBox(obj))
+                    depth = 0.35f;
                 else if (id == 10 || id == 11 || id == 2926)
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
