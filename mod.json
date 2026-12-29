@@ -59,6 +59,12 @@
       "min": 1,
       "max": 4
     },
+    "tree-precision": {
+        "name": "Tree Search: precision alignments",
+        "description": "For y alignment levels. Keeps near-identical heights apart and looks 3s ahead. Slower.",
+        "type": "bool",
+        "default": false
+    },
     "tree-whole-level": {
       "name": "Tree Search: whole level",
       "description": "Search as far as the simulation can see before playing. Experimental.",
