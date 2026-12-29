@@ -58,6 +58,7 @@ GameObject* predictKillObject();
 std::vector<float> const& predictXs();
 std::vector<float> const& predictYs();
 std::vector<float> const& predictYs2();
+std::string predictGravity();
 std::vector<float> const& predictVys2();
 std::vector<cocos2d::CCPoint> const& predictPath2();
 std::vector<float> const& predictVys();
@@ -528,6 +529,7 @@ namespace {
     }
 
     void stop(PlayLayer* pl, char const* why) {
+        note(predictGravity());
         phase = OFF;
         helping = false;
         predictLenient(false);
@@ -2188,6 +2190,15 @@ class $modify(TreePlayer, PlayerObject) {
                         note(fmt::format("P2 MISMATCH tick {} x {:.1f}", tickNo, p2->getPositionX()));
                         noteNearby(pl, p2);
                         for (auto const& line : recent2) note(line);
+                        // which clicks playback had sent to each player by now
+                        for (int side = 0; side < 2; side++) {
+                            auto const& plan = chunks.back().lane[side].plan;
+                            std::string sent;
+                            for (size_t k = pos[side] > 6 ? pos[side] - 6 : 0; k < pos[side] && k < plan.size(); k++)
+                                sent += fmt::format(" {}", plan[k]);
+                            note(fmt::format("  p{} sent{} | next {} | held {} split {}", side + 1, sent,
+                                pos[side] < plan.size() ? plan[pos[side]] : -1, +held[side], +bot::split(pl)));
+                        }
                     }
                 }
             }
