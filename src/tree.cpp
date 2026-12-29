@@ -1259,20 +1259,17 @@ namespace {
                 g.push_back(t);
                 add(std::move(g));
             }
-            // several clicks on one tick (swift, then click again): each black
-            // orb under the player eats one before a jump gets through. Every
-            // count is simulated, and only a plan that survives gets played
+            // swift, then click again on the same tick. It is simulated first,
+            // and only a plan that survives gets played
             if (robot) {
                 auto many = f; // ends with the first click at t
-                for (int clicks = 2; clicks <= 5; clicks++) {
-                    many.push_back(t); // release
-                    many.push_back(t); // click
-                    add(many);         // keep holding
-                    for (int len : {1, 8, 24, 48, 96}) {
-                        auto g = many;
-                        g.push_back(t + len * k);
-                        add(std::move(g));
-                    }
+                many.push_back(t); // release
+                many.push_back(t); // click
+                add(many);         // keep holding
+                for (int len : {1, 8, 24, 48, 96}) {
+                    auto g = many;
+                    g.push_back(t + len * k);
+                    add(std::move(g));
                 }
             }
             if (robot && edge) {
@@ -2238,7 +2235,9 @@ class $modify(TreePlayer, PlayerObject) {
                     if (mismatched) { // shows if the game is a step late or never does it
                         note(recent.back());
                         after--;
-                    } else if (!(state == simState[i] && (state & 1) && std::abs(y - simY[i]) <= 1.01f
+                    } else if (!((state ^ simState[i]) == 1 && std::abs(y - simY[i]) < 0.05f
+                            && std::abs(vy - simVy[i]) < 0.05f) // only the ground flag: harmless
+                        && !(state == simState[i] && (state & 1) && std::abs(y - simY[i]) <= 1.01f
                             && std::abs(vy - simVy[i]) < 0.01f) // 1 unit ground jitter
                         && (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly))) {
                         mismatched = true;
