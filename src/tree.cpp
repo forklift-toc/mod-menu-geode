@@ -12,6 +12,7 @@ inline std::string g_treeLessons; // same variable as in shared.hpp
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -582,6 +583,23 @@ namespace {
             for (auto& n : l.todo) n.slot = -1;
     }
 
+    // click list for the logs, marking inputs that share a tick:
+    // "36 SWIFT" = press and release, "36 SWIFT+CLICK" = then pressed again
+    std::string clickText(std::vector<int> const& flips, bool startHeld, int upTo) {
+        std::string out;
+        bool held = startHeld;
+        for (size_t i = 0; i < flips.size() && flips[i] < upTo;) {
+            int const t = flips[i];
+            size_t n = 0;
+            while (i < flips.size() && flips[i] == t) { i++; n++; }
+            out += fmt::format(" {}", t);
+            if (n == 2) out += held ? " RELEASE+CLICK" : " SWIFT";
+            else if (n >= 3) out += held ? " RELEASE+SWIFT" : " SWIFT+CLICK";
+            if (n % 2) held = !held;
+        }
+        return out;
+    }
+
     // drop click pairs that leave the simulated path as it was (spam on the floor
     // or ceiling). In the air nothing may move; resting, the sim bounces 0.3
     void pruneClicks(PlayLayer* pl, std::vector<int>& flips, int len) {
@@ -784,8 +802,7 @@ namespace {
             firstOff = -1;
             after = 0;
         }
-        std::string clicks;
-        for (int t : flips) if (t < upTo) clicks += fmt::format(" {}", t);
+        std::string const clicks = clickText(flips, chunks.back().lane[cur].startHeld, upTo);
         note(fmt::format("ROUTE chunk {} play {} of {} ticks, stopped '{}', total tries {} at {:.0f}/s, clicks{}",
             chunks.size(), upTo, end, stopped ? predictWhy() : "", total, rate(), clicks));
         realRun = false;
@@ -1058,8 +1075,7 @@ namespace {
                 auto const& ys = predictYs();
                 auto const& vys = predictVys();
                 auto const& st = predictStates();
-                std::string clicks;
-                for (int f : c.bestFlips) clicks += fmt::format(" {}", f);
+                std::string const clicks = clickText(c.bestFlips, c.startHeld, INT_MAX);
                 note(fmt::format("BEST player {} held {} lived {} limits {:.1f} to {:.1f} clicks{}", cur + 1,
                     +c.startHeld, lived, pl->getMinPortalY(), pl->getMaxPortalY(), clicks));
                 for (size_t i = 0; i < xs.size() && i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 40))
@@ -1243,6 +1259,17 @@ namespace {
                 add(std::move(g));
             }
             if (robot && edge) {
+                // swift, then click again on the same tick: the robot needs
+                // this to jump. f already ends with the first click at t
+                auto again = f;
+                again.push_back(t); // release
+                again.push_back(t); // click
+                add(again);         // keep holding
+                for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
+                    auto g = again;
+                    g.push_back(t + len * k);
+                    add(std::move(g));
+                }
                 for (int len : {1, 2, 8, 16, 24, 32, 48, 64, 96}) {
                     auto g = f;
                     g.push_back(t + len * k);
