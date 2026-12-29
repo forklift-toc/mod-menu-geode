@@ -64,6 +64,24 @@
       "description": "Search as far as the simulation can see before playing. Experimental.",
       "type": "bool",
       "default": false
+    },
+    "auto-test": {
+      "type": "bool",
+      "name": "Auto test",
+      "description": "Start Tree Search when a level opens and upload its logs.",
+      "default": false
+    },
+    "log-repo": {
+      "type": "string",
+      "name": "Auto test: log repo",
+      "description": "owner/name of the GitHub repo for logs.",
+      "default": ""
+    },
+    "log-token": {
+      "type": "string",
+      "name": "Auto test: GitHub token",
+      "description": "Fine-grained token for that repo only, Contents read and write.",
+      "default": ""
     }
   }
 }
