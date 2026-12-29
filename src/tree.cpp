@@ -239,7 +239,8 @@ namespace {
 
     bool isBad(float x, float y) {
         for (auto const& b : bad)
-            if (std::abs(b.x - x) < 30.f && std::abs(b.y - y) < 20.f) return true;
+            // only the same entry: a wide ban shut a whole portal after two deaths
+            if (std::abs(b.x - x) < 3.f && std::abs(b.y - y) < 1.5f) return true;
         return false;
     }
 
@@ -2203,9 +2204,10 @@ class $modify(TreePlayLayer, PlayLayer) {
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
         phase = DEAD;
         float const x = m_player1->getPositionX(), y = m_player1->getPositionY();
-        if (blind && !isBad(x, y)) {
-            bad.push_back({x, y});
-            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", x, y));
+        // ban where the sim stopped looking, not where the player died further on
+        if (blind && !simX.empty() && !simY.empty() && !isBad(simX.back(), simY.back())) {
+            bad.push_back({simX.back(), simY.back()});
+            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", simX.back(), simY.back()));
         }
         auto& ch = chunks.back();
         cur = ch.split && player == m_player2 ? 1 : 0;
