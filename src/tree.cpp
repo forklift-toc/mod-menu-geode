@@ -1091,6 +1091,10 @@ namespace {
             wave = p && p->m_isDart;
             robot = p && p->m_isRobot; // jump height follows how long it is held
         }
+        // dual: both players' orbs share the same room, so give them twice as much
+        auto const layer = PlayLayer::get();
+        bool const pair = layer && layer->m_gameState.m_isDualMode && !bot::split(layer);
+        size_t const cap = pair ? most : most / 2;
         auto press = [&](int t, bool dash = false, bool isLate = false, bool multi = false, bool edge = false) {
             // late presses have their own room, so they never push out normal ones
             if (t < 0 || t < first) return;
@@ -1098,7 +1102,7 @@ namespace {
             // further on never got a timed press
             // edge presses have their own room too, so orbs never push them out
             size_t& used = l.orbCount[edge ? -1000000 - t / (120 * k) : isLate ? -1 - t / (120 * k) : t / (120 * k)];
-            if (used >= most / 2) return;
+            if (used >= cap) return;
             auto& q = isLate ? l.late : l.orbs;
             std::vector<int> f;
             for (int x : flips) if (x < t - k) f.push_back(x);
@@ -1163,7 +1167,26 @@ namespace {
             f.push_back(t + 4 * k);
             if (add(std::move(f))) used++;
         };
+        // flying: an orb fires on contact if the button is held with an unused click,
+        // so some lines must stay released through the orb and press after it
+        auto skip = [&](int ring) {
+            for (int lead : {1, 4, 12}) {
+                int const off = ring - lead * k;
+                if (off < 0 || off < first) continue;
+                std::vector<int> f;
+                for (int x : flips) if (x < off) f.push_back(x);
+                if (l.startHeld != (f.size() % 2 == 1)) f.push_back(off); // let go
+                for (int len : {8, 16, 24, 32, 48, 64, 96}) {
+                    size_t& used = l.orbCount[-2000000 - ring / (120 * k)];
+                    if (used >= cap) return;
+                    auto g = f;
+                    g.push_back(ring + len * k); // press again past it
+                    if (l.orbSeen.insert(g).second) { l.orbs.push_back(std::move(g)); used++; }
+                }
+            }
+        };
         for (int ring : predictRings()) {
+            if (flies && !predictDashAt(ring)) skip(ring);
             // every 4th press first, then the gaps: same presses, but a wide
             // window is found sooner. Whole level pops from the back, so reversed
             for (int pass = 0; pass < 2; pass++)
