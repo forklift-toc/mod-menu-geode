@@ -1,6 +1,5 @@
 
 
-
 #include "shared.hpp"
 
 static PlayerObject* g_fakePlayer = nullptr;
@@ -10,6 +9,8 @@ static GameObject* g_killObj = nullptr;
 GameObject* predictKillObject() { return g_killObj; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
+static std::set<GameObject*> g_p2Skip; // 2P: portals the real player 2 never took
+static std::map<GameObject*, std::pair<int, char const*>> g_padSeen; // what the last run did at each blue pad
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
 static std::map<GameObject*, int> g_swaps; // times a correction was taken back
 static std::set<GameObject*> g_phantom; // blocks the sim landed on and the real player fell through
@@ -126,7 +127,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
-void predictForgetPortals() { g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -219,6 +220,18 @@ bool predictEarly(int tick) {
     return false;
 }
 bool predictSaved() { return g_saved; }
+// 2P: the portal the sim took on this tick does nothing for player 2
+bool predictSkipP2(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) return g_p2Skip.insert(obj).second;
+    return false;
+}
+// for the log: why a blue pad did or didn't fire in the sim
+std::string predictPadNote(GameObject* obj) {
+    auto const it = g_padSeen.find(obj);
+    if (it == g_padSeen.end()) return "the sim never touched it";
+    return fmt::format("sim tick {}: {}", it->second.first, it->second.second);
+}
 static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it last died
 cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
@@ -978,6 +991,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             int id = obj->m_objectID;
             if (portals.count(id)) {
                 if (obj->m_isGroupDisabled || obj->m_isNoTouch) continue; // switched off
+                if (g_p2Skip.count(obj) && PlayLayer::get() && g_src == PlayLayer::get()->m_player2) continue;
                 auto box = player->getObjectRect();
                 // a bare edge touch flips a step later
                 auto const early = g_early.find(obj);
@@ -1020,7 +1034,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             if (!g_predicting || !bot::isMover(obj)) specialBlock(obj, {0.f, 0.f});
             // blue pads can flip without bumpPlayer: remember them so a miss can be learned
             if (id == 67 && g_predicting) {
-                if (g_ghost.count(obj)) continue; // the real game didn't fire this one
+                if (g_ghost.count(obj)) { g_padSeen[obj] = {g_simTick, "learned as not firing"}; continue; }
                 auto const gap = [&](GameObject* o) {
                     return std::abs(o->getPositionX() - player->getPositionX())
                         + std::abs(o->getPositionY() - player->getPositionY());
@@ -1029,6 +1043,16 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
             }
             // a blue pad fires once. The game never records that for the hidden
             // player, so without this it flips gravity again on every tick
+            if (id == 67 && g_predicting && touches(player->getObjectRect(), obj)) {
+                auto used = static_cast<EffectGameObject*>(obj);
+                char const* what = g_ghost.count(obj) ? "learned as not firing"
+                    : g_used.count(obj) ? "counted as already used"
+                    : g_src && !used->m_isMultiActivate && used->hasBeenActivatedByPlayer(g_src) ? "used by the real player"
+                    : g_phantom.count(obj) ? "learned as not there" : "given to the game";
+                // keep the first touch: later ticks would only say "already used"
+                auto const [it, added] = g_padSeen.emplace(obj, std::make_pair(g_simTick, what));
+                if (!added && g_simTick <= it->second.first) it->second = {g_simTick, what};
+            }
             if (id == 67) {
                 auto pad = static_cast<EffectGameObject*>(obj);
                 if (!pad->m_isMultiActivate) {
