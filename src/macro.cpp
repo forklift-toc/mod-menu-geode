@@ -96,6 +96,23 @@ class $modify(MacroPlayer, PlayerObject) {
             // nothing pressed again, it was let go here
             if (s_respawned) {
                 s_respawned = false;
+                // the respawn drops the button: press it again if playback was
+                // holding it here
+                if (macro::replaying) {
+                    bool held[2] = {false, false};
+                    for (size_t i = 0; i < macro::next && i < macro::playing.size(); i++)
+                        held[macro::playing[i].p2] = macro::playing[i].down;
+                    macro::sending = true;
+                    if (pl->m_levelSettings->m_twoPlayerMode) {
+                        for (bool p2 : {false, true}) {
+                            auto const player = p2 ? pl->m_player2 : pl->m_player1;
+                            if (player && jumpinput::holding(player) != held[p2])
+                                pl->handleButton(held[p2], jumpinput::jump(), !p2);
+                        }
+                    }
+                    else jumpinput::setHold(pl, held[0]);
+                    macro::sending = false;
+                }
                 for (bool p2 : {false, true}) {
                     auto const player = p2 ? pl->m_player2 : pl->m_player1;
                     auto const last = std::find_if(macro::run.rbegin(), macro::run.rend(),
