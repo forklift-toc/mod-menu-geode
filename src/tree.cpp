@@ -2026,7 +2026,7 @@ namespace {
         // wave resumes too: found() replays the whole route before playing it, and
         // sets replayOnly if a saved state turns out to be wrong
         // dual uses them too: found() replays every route in full before playing it
-        bool const noSaves = true; // every try from the start: slower, no saved state errors
+        bool const noSaves = c.replayOnly;
         int const resume = noSaves || !fresh ? -1 : n.slot;
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
