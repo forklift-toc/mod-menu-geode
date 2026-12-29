@@ -1268,10 +1268,23 @@ namespace {
         bool stopped = false;
         points.clear();
         simulating = true;
-        predictResume(from, -1);
+        // keep the end state, so the branches after this orb don't replay it all
+        int save = c.replayOnly ? -1 : static_cast<int>(c.todo.size()) % SLOTS;
+        if (save == from) save = -1;
+        int slot = -1;
+        unsigned stamp = 0;
+        auto keep = [&] {
+            if (save >= 0 && predictSaved()) {
+                slot = save;
+                stamp = slotStamp[save] = ++stampNo;
+            }
+            else slot = -1, stamp = 0;
+        };
+        predictResume(from, save);
         int end2 = end;
         int got = predictPlan(pl, end2, flips, &y, &vy, &flags, &stopped);
         simulating = false;
+        keep();
         soften(c, got, end2, stopped);
         c.sims++;
         c.stale++; // orb tries count towards a stall too
@@ -1295,9 +1308,10 @@ namespace {
             flips.erase(std::lower_bound(flips.begin(), flips.end(), end2), flips.end());
             points.clear();
             simulating = true;
-            predictResume(from, -1);
+            predictResume(from, save);
             got = predictPlan(pl, end2, flips, &y, &vy, &flags, &stopped);
             simulating = false;
+            keep();
             total++;
             simTicks += std::max(0, got - predictResumeTick());
             if (got < end2 || stopped) return;
@@ -1321,7 +1335,7 @@ namespace {
             c.stale = c.jumps = c.dry = 0;
             progress(chunks.back().time + end2 * bot::stepSeconds());
         }
-        c.todo.push_back(Node{std::move(flips), end2, down, 0, -1, key});
+        c.todo.push_back(Node{std::move(flips), end2, down, 0, slot, key, stamp});
     }
 
     // wave: regular spam as one move, at several rates, including uneven ones
