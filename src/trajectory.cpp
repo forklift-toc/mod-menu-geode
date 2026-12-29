@@ -910,7 +910,9 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
                 if (object->m_isMultiActivate) g_multiTicks.insert(g_simTick);
             }
             // orbs touched on the same tick share one click
-            bool shared = g_ringClickTick == g_simTick;
+            // not black orbs: one click fires only one of them, so overlapping
+            // ones each use up a click before the player can jump
+            bool shared = g_ringClickTick == g_simTick && !(object && object->m_objectID == 1330);
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
             // a multi-activate orb fires again on a new click, never twice in one tick
             if (g_used.count(object)) {
