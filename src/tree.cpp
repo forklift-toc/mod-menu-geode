@@ -183,9 +183,16 @@ namespace {
         return stopped = true;
     }
     // where the player was when a chunk started
+    // precision levels: keep near-identical heights apart and look farther ahead
+    bool precise() { return Mod::get()->getSettingValue<bool>("tree-precision"); }
     struct Spot { float x = 0.f, y = 0.f, vy = 0.f; int state = 0; bool held = false; bool flies = false; float y2 = 0.f; float vy2 = 0.f; int state2 = 0; };
     bool same(Spot const& a, Spot const& b) {
         // wave and ship: a fraction of a unit or of speed decides the next gap
+        // a route that differs by a hair is a different alignment, not the same dead end
+        if (precise())
+            return std::abs(a.x - b.x) < 0.02f && std::abs(a.y - b.y) < 0.005f
+                && std::abs(a.vy - b.vy) < 0.005f && a.state == b.state && a.held == b.held
+                && std::abs(a.y2 - b.y2) < 0.005f && std::abs(a.vy2 - b.vy2) < 0.005f && a.state2 == b.state2;
         return std::abs(a.x - b.x) < 0.25f && std::abs(a.y - b.y) < (a.flies ? 0.1f : 0.5f)
             && std::abs(a.vy - b.vy) < (a.flies ? 0.05f : 0.2f)
             && a.state == b.state && a.held == b.held
@@ -300,7 +307,7 @@ namespace {
         auto pl = PlayLayer::get();
         return whole && !(pl && pl->m_gameState.m_isDualMode);
     }
-    int horizon() { return (wholeNow() ? 240 * 600 : CHUNK) * bot::tickScale(); }
+    int horizon() { return (wholeNow() ? 240 * 600 : precise() ? CHUNK * 2 : CHUNK) * bot::tickScale(); }
     int after = 0;                   // steps still to log after a mismatch
     std::vector<float> simVy;
     std::vector<float> simVy2;
@@ -1203,10 +1210,11 @@ namespace {
     Key makeKey(int end, float y, float vy, float cell, int flags, bool down) {
         // finest pass near orbs: an alignment can hang on hundredths of a unit
         if (cell < 0.6f && !flyMode(flags >> 2) && !predictRings().empty()) cell = std::min(cell, 0.01f);
+        if (precise()) cell = std::min(cell, cell < 0.1f ? 0.002f : 0.01f);
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
         float const fine2 = flyMode(mode2()) ? 8.f : 2.f; // a flying player 2 needs fine cells too
-        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.1f ? 64.f : cell < 0.5f ? 8.f : 2.f)),
+        return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.005f ? 256.f : cell < 0.1f ? 64.f : cell < 0.5f ? 8.f : 2.f)),
             std::lround(predictOther().x * fine2), std::lround(predictOther().y * fine2), flags, down,
             // same tick and height but a different x is a different speed alignment
             predictXs().empty() ? 0L : std::lround(predictXs().back() * (cell < 0.1f ? 32.f : 4.f))};
@@ -1866,6 +1874,7 @@ namespace {
                     playReal(pl, c, known, len, 0);
                     return;
                 }
+                note(fmt::format("REMEMBERED chunk {} checking an old route", chunks.size()));
                 // check a full chunk, play only half: never commit up to the edge of what was checked
                 found(pl, known, ahead, CHUNK * k);
                 // a stale remembered route failing says nothing about saved states
@@ -1944,13 +1953,13 @@ namespace {
         // stuck: now try the late orb presses too
         if (c.orbs.empty() && !c.late.empty() && (c.stale >= STALL || c.todo.empty())) c.orbs.swap(c.late);
         // take turns: orb presses must not starve the normal search
-        if (!c.orbs.empty() && c.sims < MAX_SIMS * room && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
+        if (!c.orbs.empty() && c.sims < MAX_SIMS * room * (precise() ? 4 : 1) && (c.sims % 2 == 0 || c.todo.empty())) return tryOrb(pl, c);
         // still stuck close to the start after many tries: this step is too coarse
         // here, so go finer now rather than using up the whole budget first
         // wave only: in other modes exhausted() would go back instead of going finer
         if ((cur ? pl->m_player2 : pl->m_player1)->m_isDart
-            && c.dec > k && c.sims >= 1500 && c.best < 60 * k) c.sims = MAX_SIMS;
-        if (c.todo.empty() || c.sims >= MAX_SIMS * room) return exhausted(pl);
+            && c.dec > k && c.sims >= 1500 && c.best < 60 * k) c.sims = MAX_SIMS * (precise() ? 4 : 1);
+        if (c.todo.empty() || c.sims >= MAX_SIMS * room * (precise() ? 4 : 1)) return exhausted(pl);
         // Depth first keeps changing only the latest decisions. If that gets no
         // farther, drop the last second (more each time) to change earlier ones
         if (c.stale >= STALL * room) {
@@ -2112,7 +2121,7 @@ namespace {
         bool const flies = flyMode(mode) || flyMode(mode2());
         // flying: play 0.5 s once 1.25 s is safe, so a tight gap right after
         // the checkpoint has already been seen
-        if (!wholeNow() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
+        if (!wholeNow() && !precise() && flies && end >= 300 * k) return found(pl, flips, 120 * k, end);
         // flying states rarely repeat exactly, so merge near ones (less so on the finest pass)
         // ship alignments differ by fractions of a unit: merge far less on the finest pass
         float const cell = !flyMode(mode) ? (c.dec > k ? 0.05f : 0.01f) : c.dec > k ? (mode == 4 ? 0.125f : mode == 1 ? 0.125f : 0.5f) : mode == 2 ? 0.5f : mode == 1 ? 0.03f : 0.06f;
