@@ -1259,6 +1259,22 @@ namespace {
                     add(std::move(g));
                 }
             }
+            // micro clicks and releases: the other timings here are whole 240 TPS
+            // ticks, so also try holds and gaps of 1 or 2 real ticks
+            if (k > 1) {
+                bool const releases = f.size() >= 2 && f[f.size() - 2] == t - k;
+                for (int gap : {0, 1, 2}) {
+                    if (gap && !releases) break;
+                    auto base = f;
+                    if (gap) base[base.size() - 2] = t - gap; // let go just before
+                    for (int len : {1, 2}) {
+                        auto g = base;
+                        g.push_back(t + len);
+                        add(std::move(g));
+                    }
+                    if (gap) { add(base); base.push_back(t + 4 * k); add(std::move(base)); }
+                }
+            }
             f.push_back(t + 4 * k);
             if (add(std::move(f))) used++;
         };
