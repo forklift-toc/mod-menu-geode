@@ -955,7 +955,8 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
     }
 };
 
-static bool touches(CCRect const& r, GameObject* obj);
+static bool touches(CCRect const& r, GameObject* obj, float depth = 0.f);
+static OBB2D* tiltedBox(GameObject* obj);
 
 class $modify(TrajectoryMirror, GJBaseGameLayer) {
     // the hidden player never sees coins, collectibles or dual portals
@@ -1009,12 +1010,17 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 auto box = player->getObjectRect();
                 // a bare edge touch flips a step later
                 auto const early = g_early.find(obj);
+                // the game takes a tilted gravity portal only once the boxes overlap
+                // this far (measured: not yet at 0.53, taken at 0.59)
+                float depth = 0.f;
                 if (early != g_early.end()) {
                     // first the exact edge, then one unit ahead of it
                     float const pad = 1.1f * std::max(0, early->second - 1);
                     box = CCRect(box.origin.x - pad, box.origin.y - pad,
                                  box.size.width + 2 * pad, box.size.height + 2 * pad);
                 }
+                else if ((id == 10 || id == 11 || id == 2926) && tiltedBox(obj))
+                    depth = 0.56f;
                 else if (id == 10 || id == 11 || id == 2926)
                     box = CCRect(box.origin.x + 0.05f, box.origin.y + 0.05f,
                                  box.size.width - 0.1f, box.size.height - 0.1f);
@@ -1023,7 +1029,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                     auto used = static_cast<EffectGameObject*>(obj);
                     if (!used->m_isMultiActivate && used->hasBeenActivatedByPlayer(g_src)) continue;
                 }
-                if (touches(box, obj) && !g_used.count(obj)) {
+                if (touches(box, obj, depth) && !g_used.count(obj)) {
                     if (g_predicting && gravityPortal(obj)) {
                         int const mode = modeOf(player);
                         g_portalMode[obj] = mode;
@@ -1162,7 +1168,7 @@ static OBB2D* tiltedBox(GameObject* obj) {
 }
 
 // does this upright box touch the object's real shape (circle, tilted or flat)?
-static bool touches(CCRect const& r, GameObject* obj) {
+static bool touches(CCRect const& r, GameObject* obj, float depth) {
     auto flat = obj->getObjectRect();
     if (float rad = roundRadius(obj); rad > 0.f) {
         float cx = flat.getMidX(), cy = flat.getMidY();
@@ -1185,7 +1191,9 @@ static bool touches(CCRect const& r, GameObject* obj) {
             a0 = std::min(a0, a); a1 = std::max(a1, a);
             b0 = std::min(b0, b); b1 = std::max(b1, b);
         }
-        if (a1 < b0 || b1 < a0) return false;
+        // depth: how far the two must overlap, in units, before it counts
+        float const len = std::hypot(axis.x, axis.y);
+        if (std::min(a1, b1) - std::max(a0, b0) < depth * len) return false;
     }
     return true;
 }
