@@ -1517,11 +1517,16 @@ namespace {
             if (unknownAt >= 24 * k)
                 return take(std::move(unknown), std::max(24 * k, unknownAt - 120 * k), unknownAt, "reached the unknown");
             auto const& r = c.beam[c.beam.size() / 2];
-            if (from >= 168 * k) return take(r.flips, 120 * k, from, "all end");
             note(fmt::format("SWEEP player {} ran out at tick {} y {:.1f}", cur + 1, from, r.y));
-            // once more from the start before giving up on the sweep
-            c.beamOff = c.fine;
-            c.fine = true;
+            // the finer pass goes first, however far this one got: committing a
+            // dead end's start can put the right gap out of reach
+            if (!c.fine) {
+                c.fine = true;
+                c.beam.clear();
+                return;
+            }
+            if (from >= 168 * k) return take(r.flips, 120 * k, from, "all end");
+            c.beamOff = true;
             c.beam.clear();
             return;
         }
