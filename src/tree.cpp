@@ -2636,7 +2636,11 @@ class $modify(TreePlayLayer, PlayLayer) {
         // died while a slow portal was still being measured: that route was built
         // on the old timing. Search again, don't ban it or learn kill zones from it
         if (!realRun && (speedAt >= 0 || p2At >= 0)
-            && (relearnCount < 3 || std::abs(player->getPositionX() - relearnX) > 60.f)) {
+            && (relearnCount < (p2At >= 0 ? 12 : 3) || std::abs(player->getPositionX() - relearnX) > 60.f)) {
+            // player 2 still hadn't flipped when it died: the portal is at least
+            // that late, so keep what was measured
+            if (p2At >= 0)
+                for (int n = tickNo - p2At - 1; n > 0; n--) predictLate(p2Tick);
             speedAt = p2At = -1;
             relearn = true;
             note(fmt::format("DIED while measuring a portal at x {:.1f}, searching again", player->getPositionX()));
