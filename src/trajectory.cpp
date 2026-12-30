@@ -37,6 +37,7 @@ static std::vector<std::pair<int, GameObject*>> g_flips; // tick and portal, las
 // the same for player 2's route being played: the other player is searched
 // after it, which overwrites g_flips
 static std::vector<std::pair<int, GameObject*>> g_p2Flips;
+static std::vector<std::pair<int, GameObject*>> g_p1Flips; // and player 1's
 // teleports: the ones the last prediction used, and where the game really put us
 static std::vector<std::pair<int, GameObject*>> g_tps;
 struct Landing { float y; bool flipped; };
@@ -133,7 +134,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
 std::string predictEntries();
-void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_slow2.clear(); g_early2.clear(); g_early.clear(); g_flips.clear(); g_p2Flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_slow2.clear(); g_early2.clear(); g_early.clear(); g_flips.clear(); g_p2Flips.clear(); g_p1Flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -197,7 +198,7 @@ bool predictStacked(int tick) {
     return learned;
 }
 bool predictLate(int tick) {
-    for (auto const& [t, obj] : g_flips)
+    for (auto const& [t, obj] : g_p1Flips)
         if (t == tick) {
             // "late" takes back an earlier "early" (a few times, never forever)
             if (auto e = g_early.find(obj); e != g_early.end()) {
@@ -218,7 +219,7 @@ bool predictLate(int tick) {
     return false;
 }
 bool predictEarly(int tick) {
-    for (auto const& [t, obj] : g_flips)
+    for (auto const& [t, obj] : g_p1Flips)
         if (t == tick) {
             if (auto s = g_slow.find(obj); s != g_slow.end() && s->second > 0) {
                 if (++g_swaps[obj] > 6) return false;
@@ -250,6 +251,23 @@ bool predictMoveSpeed(float from, float to) {
 }
 // 2P: the portal the sim took on this tick does nothing for player 2
 void predictKeepP2Flips() { g_p2Flips = g_flips; }
+void predictKeepP1Flips() { g_p1Flips = g_flips; }
+// for the log: the portals learning can see around this tick, and what it knows
+std::string predictFlipNote(bool second, int tick) {
+    auto const& flips = second ? g_p2Flips : g_p1Flips;
+    auto const& slow = second ? g_slow2 : g_slow;
+    auto const& early = second ? g_early2 : g_early;
+    std::string out = fmt::format("  LEARNDBG p{} tick {} | {} kept portals:", second ? 2 : 1, tick, flips.size());
+    for (auto const& [t, obj] : flips) {
+        if (std::abs(t - tick) > 30) continue;
+        auto const s = slow.find(obj);
+        auto const e = early.find(obj);
+        out += fmt::format(" [t{} id{} x{:.0f} slow{} early{} skip{}]", t, obj->m_objectID, obj->getPositionX(),
+            s == slow.end() ? -1 : s->second, e == early.end() ? -1 : e->second,
+            second ? static_cast<int>(g_p2Skip.count(obj)) : 0);
+    }
+    return out;
+}
 bool predictLateP2(int tick) {
     for (auto const& [t, obj] : g_p2Flips)
         if (t == tick) {
