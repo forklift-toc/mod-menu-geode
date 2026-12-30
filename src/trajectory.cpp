@@ -9,6 +9,7 @@ static GameObject* g_killObj = nullptr;
 GameObject* predictKillObject() { return g_killObj; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
+static std::map<GameObject*, int> g_slow2; // player 2's own portal delays
 static std::set<GameObject*> g_p2Skip; // 2P: portals the real player 2 never took
 static std::map<GameObject*, std::pair<int, char const*>> g_padSeen; // what the last run did at each blue pad
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
@@ -128,7 +129,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
 std::string predictEntries();
-void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_slow2.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -244,6 +245,24 @@ bool predictMoveSpeed(float from, float to) {
     return moved;
 }
 // 2P: the portal the sim took on this tick does nothing for player 2
+bool predictLateP2(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) {
+            int& wait = g_slow2[obj];
+            if (wait >= 30 * std::max(1, bot::tickScale() / 16)) return false;
+            ++wait;
+            return true;
+        }
+    return false;
+}
+void predictEarlyP2(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) {
+            auto const it = g_slow2.find(obj);
+            if (it != g_slow2.end() && it->second > 0) --it->second;
+            return;
+        }
+}
 bool predictSkipP2(int tick) {
     for (auto const& [t, obj] : g_flips)
         if (t == tick) return g_p2Skip.insert(obj).second;
@@ -1175,8 +1194,10 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                         if (g_gravityLag[mode] > 1 && !g_slow.count(obj) && early == g_early.end())
                             g_slow.emplace(obj, 1);
                     }
-                    auto const slow = g_slow.find(obj);
-                    if (slow != g_slow.end() && static_cast<int>(g_late.count(obj)) < slow->second) {
+                    bool const second = PlayLayer::get() && g_src == PlayLayer::get()->m_player2;
+                    auto const& delays = second ? g_slow2 : g_slow;
+                    auto const slow = delays.find(obj);
+                    if (slow != delays.end() && static_cast<int>(g_late.count(obj)) < slow->second) {
                         g_late.insert(obj);
                         continue;
                     }
