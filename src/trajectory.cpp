@@ -149,6 +149,14 @@ int predictOrbMissed(int tick, PlayerObject* real) {
         // hid it from the sim for the rest of the level. "Needs a fresh click"
         // above is still learned
         if (obj->m_objectID == 1704 || obj->m_objectID == 1751) return 0;
+        // an older click may already be used up: try "needs a fresh click"
+        // before deciding the orb isn't there
+        auto const age = g_firedAge.find(obj);
+        if (age != g_firedAge.end() && age->second > 0 && age->second < (1 << 30)
+            && !g_fresh.count(obj)) {
+            g_fresh[obj] = age->second - 1;
+            return 1;
+        }
         // fake orbs are often grouped (toggled off later, so the sim still sees them)
         if (obj->m_groupCount > 0) {
             if (!real || ghostOrb(obj, real->getPositionX())) return 0;
