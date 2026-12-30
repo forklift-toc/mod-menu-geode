@@ -807,6 +807,7 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     if ((id == 12 && cube) || (id == 13 && p->m_isShip) || (id == 47 && p->m_isBall) || (id == 111 && p->m_isBird)
         || (id == 660 && p->m_isDart) || (id == 745 && p->m_isRobot) || (id == 1331 && p->m_isSpider)
         || (id == 1933 && p->m_isSwing)) return;
+    bool const wasBall = p->m_isBall;
     p->toggleFlyMode(id == 13, true);
     p->toggleRollMode(id == 47, true);
     p->toggleBirdMode(id == 111, true);
@@ -814,6 +815,9 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleRobotMode(id == 745, true);
     p->toggleSpiderMode(id == 1331, true);
     p->toggleSwingMode(id == 1933, true);
+    // ball to cube on the floor: the real player has no fall speed left, the
+    // hidden one kept one tick of ball gravity
+    if (id == 12 && wasBall && p->m_isOnGround) p->m_yVelocity = 0.0;
     // ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
     g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
     // already this mode for real: the game's own limits are right
