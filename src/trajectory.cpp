@@ -817,7 +817,7 @@ static void switchFake(PlayerObject* p, GameObject* portal) {
     p->toggleSwingMode(id == 1933, true);
     // ball to cube on the floor: the real player has no fall speed left, the
     // hidden one kept one tick of ball gravity
-    if (id == 12 && wasBall && p->m_isOnGround) p->m_yVelocity = 0.0;
+    if (id == 12 && wasBall && p->m_isOnGround && std::abs(p->m_yVelocity) < 0.2) p->m_yVelocity = 0.0;
     // ball: 8 blocks, spider: 9, flying modes: 10, cube and robot: none
     g_corrHeight = id == 12 || id == 745 ? 0.f : id == 47 ? 240.f : id == 1331 ? 270.f : 300.f;
     // already this mode for real: the game's own limits are right
