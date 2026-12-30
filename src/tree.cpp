@@ -37,6 +37,8 @@ void predictResume(int from, int save);
 int predictResumeTick();
 bool predictLate(int tick);
 bool predictSkipP2(int tick);
+bool predictLateP2(int tick);
+void predictEarlyP2(int tick);
 bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
@@ -2384,7 +2386,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (p2At >= 0) {
                     if (tickNo <= p2At) p2At = -1;
                     else if (p2->m_isUpsideDown == p2Flip) {
-                        for (int n = tickNo - p2At - 1; n > 0; n--) predictLate(p2Tick);
+                        for (int n = tickNo - p2At - 1; n > 0; n--) predictLateP2(p2Tick);
                         note(fmt::format("LEARNED player 2 portal is {} steps later", tickNo - p2At));
                         p2At = -1;
                         relearn = !realRun;
@@ -2392,7 +2394,7 @@ class $modify(TreePlayer, PlayerObject) {
                     // 30 = the most predictLate accepts. A shorter wait wrongly
                     // marked slow portals as never taken
                     else if (tickNo - p2At >= 30 * std::max(1, bot::tickScale() / 16)) {
-                        predictEarly(p2Tick); // take back the first step: player 1 shares it
+                        predictEarlyP2(p2Tick); // take back the first step
                         if (predictSkipP2(p2Tick)) note("LEARNED player 2 does not take that portal");
                         p2At = -1;
                         relearn = !realRun;
@@ -2402,7 +2404,7 @@ class $modify(TreePlayer, PlayerObject) {
                 // player 2 on this tick and the game didn't: that portal is slow
                 if (p2At < 0 && bot::split(pl) && i > 0 && i < simState2.size() && ((simState2[i] ^ simState2[i - 1]) & 2)
                     && static_cast<bool>(simState2[i] & 2) != p2->m_isUpsideDown
-                    && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
+                    && predictLateP2(static_cast<int>(i) - 1 + offset - rebase)) {
                     p2At = tickNo;
                     p2Tick = static_cast<int>(i) - 1 + offset - rebase;
                     p2Flip = simState2[i] & 2;
@@ -2637,12 +2639,6 @@ class $modify(TreePlayLayer, PlayLayer) {
         // on the old timing. Search again, don't ban it or learn kill zones from it
         if (!realRun && (speedAt >= 0 || p2At >= 0)
             && (relearnCount < 3 || std::abs(player->getPositionX() - relearnX) > 60.f)) {
-            // player 2 never flipped: it doesn't take this portal. Take back the
-            // delay, because player 1 shares it and was being made late too
-            if (p2At >= 0) {
-                predictEarly(p2Tick);
-                if (predictSkipP2(p2Tick)) note("LEARNED player 2 does not take that portal");
-            }
             speedAt = p2At = -1;
             relearn = true;
             note(fmt::format("DIED while measuring a portal at x {:.1f}, searching again", player->getPositionX()));
