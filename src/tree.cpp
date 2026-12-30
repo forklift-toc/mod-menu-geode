@@ -39,6 +39,7 @@ bool predictLate(int tick);
 bool predictSkipP2(int tick);
 bool predictLateP2(int tick);
 void predictEarlyP2(int tick);
+bool predictEarlierP2(int tick);
 bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
@@ -2409,6 +2410,14 @@ class $modify(TreePlayer, PlayerObject) {
                     p2Tick = static_cast<int>(i) - 1 + offset - rebase;
                     p2Flip = simState2[i] & 2;
                     note(fmt::format("LEARNED late portal for player 2 at x {:.1f}", p2->getPositionX()));
+                }
+                // and the other way round: the game flipped player 2 one step
+                // before the sim does
+                else if (p2At < 0 && bot::split(pl) && i + 1 < simState2.size() && ((simState2[i + 1] ^ simState2[i]) & 2)
+                    && static_cast<bool>(simState2[i + 1] & 2) == p2->m_isUpsideDown
+                    && predictEarlierP2(static_cast<int>(i) + offset - rebase)) {
+                    relearn = !realRun;
+                    note(fmt::format("LEARNED early portal for player 2 at x {:.1f}", p2->getPositionX()));
                 }
                 if (logging()) {
                     recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} vy {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
