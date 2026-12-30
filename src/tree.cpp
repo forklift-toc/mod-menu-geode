@@ -40,6 +40,7 @@ bool predictSkipP2(int tick);
 bool predictLateP2(int tick);
 void predictEarlyP2(int tick);
 bool predictEarlierP2(int tick);
+void predictKeepP2Flips();
 bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
@@ -829,6 +830,7 @@ namespace {
             simState = predictStates();
             simMini = predictMinis();
             if (!chunks.back().split) { // 2P: player 2 keeps its own
+                predictKeepP2Flips();
                 simY2 = predictYs2();
                 simVy2 = predictVys2();
                 simState2.clear();
@@ -852,6 +854,7 @@ namespace {
         ch.lane[cur].plan = flips;
         ch.lane[cur].commit = upTo;
         if (cur == 1 && chunks.back().split) { // 2P: player 2 was predicted alone
+            predictKeepP2Flips();
             simY2 = predictYs();
             simVy2 = predictVys();
             simState2 = predictStates();
