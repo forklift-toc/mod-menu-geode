@@ -42,6 +42,7 @@ void predictEarlyP2(int tick);
 bool predictEarlierP2(int tick);
 void predictKeepP2Flips();
 void predictKeepP1Flips();
+std::string predictPortalDepth(PlayLayer* pl, PlayerObject* p);
 std::string predictFlipNote(bool second, int tick);
 bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
@@ -388,7 +389,7 @@ namespace {
         if (!logging()) return;
         std::lock_guard<std::mutex> lock(logLock);
         // deaths are also kept apart: a long run trims the start of the log
-        if ((line.rfind("DIED", 0) == 0 || line.rfind("KILLER", 0) == 0 || line.rfind("  before death", 0) == 0)
+        if ((line.rfind("DIED", 0) == 0 || line.rfind("KILLER", 0) == 0 || line.rfind("  before death", 0) == 0 || line.rfind("PORTALDEPTH", 0) == 0)
             && deathLog.size() < 12000) {
             if (line.rfind("DIED", 0) == 0) deathLog += fmt::format("chunk {} ", atChunk.load());
             deathLog += line + "\n";
@@ -2383,6 +2384,25 @@ class $modify(TreePlayer, PlayerObject) {
                         speedState = line;
                         note(fmt::format("SPEED tick {} x {:.2f} {}", tickNo, getPositionX(), line));
                     }
+                }
+            }
+            // the overlap on the step the game really flipped, and the step before
+            if (logging()) {
+                static std::string before[2];
+                static bool wasFlipped[2] = {false, false};
+                static int lastTick[2] = {-9, -9};
+                for (int side = 0; side < 2; side++) {
+                    auto p = side ? (pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr) : pl->m_player1;
+                    if (!p) continue;
+                    auto const now = predictPortalDepth(pl, p);
+                    bool const flipped = p->m_isUpsideDown;
+                    // only between neighbouring ticks, never across a restart
+                    if (flipped != wasFlipped[side] && tickNo == lastTick[side] + 1 && !(now.empty() && before[side].empty()))
+                        note(fmt::format("PORTALDEPTH p{} tick {} flip {} | taken{} | before{}",
+                            side + 1, tickNo, +flipped, now, before[side]));
+                    before[side] = now;
+                    wasFlipped[side] = flipped;
+                    lastTick[side] = tickNo;
                 }
             }
             // dual on one button: follow player 2 as well, or its errors are invisible
