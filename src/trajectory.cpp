@@ -1365,6 +1365,40 @@ static OBB2D* tiltedBox(GameObject* obj) {
     return obj->getOrientedBox();
 }
 
+// how far this box reaches into each tilted gravity portal nearby, in units.
+// Negative = a gap. The sim takes one once this passes its depth (0.35)
+std::string predictPortalDepth(PlayLayer* pl, PlayerObject* p) {
+    std::string out;
+    if (!pl || !pl->m_objects || !p) return out;
+    auto const r = p->getObjectRect();
+    CCPoint mine[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()},
+                       {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        int const id = obj->m_objectID;
+        if ((id != 10 && id != 11 && id != 2926) || std::abs(obj->getPositionX() - p->getPositionX()) > 45.f
+            || std::abs(obj->getPositionY() - p->getPositionY()) > 45.f) continue;
+        auto obb = tiltedBox(obj);
+        if (!obb) continue;
+        CCPoint axes[4] = {{1.f, 0.f}, {0.f, 1.f},
+            obb->m_corners[1] - obb->m_corners[0], obb->m_corners[3] - obb->m_corners[0]};
+        float depth = 1e9f;
+        for (auto const& axis : axes) {
+            float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
+            for (int k = 0; k < 4; k++) {
+                float a = mine[k].x * axis.x + mine[k].y * axis.y;
+                float b = obb->m_corners[k].x * axis.x + obb->m_corners[k].y * axis.y;
+                a0 = std::min(a0, a); a1 = std::max(a1, a);
+                b0 = std::min(b0, b); b1 = std::max(b1, b);
+            }
+            float const len = std::hypot(axis.x, axis.y);
+            if (len > 0.f) depth = std::min(depth, (std::min(a1, b1) - std::max(a0, b0)) / len);
+        }
+        out += fmt::format(" [id{} x{:.0f} y{:.0f} rot{:.0f} depth {:.3f}]", id, obj->getPositionX(),
+            obj->getPositionY(), obj->getRotation(), depth);
+    }
+    return out;
+}
+
 // does this upright box touch the object's real shape (circle, tilted or flat)?
 static bool touches(CCRect const& r, GameObject* obj, float depth) {
     auto flat = obj->getObjectRect();
@@ -2951,4 +2985,4 @@ void refreshTrajectory(PlayLayer* pl) {
     static_cast<TrajectoryPlayLayer*>(pl)->updateTrajectory();
 }
   
-  
+   
