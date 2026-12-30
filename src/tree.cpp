@@ -679,6 +679,34 @@ namespace {
         if (flips.size() != before) note(fmt::format("PRUNE clicks {} -> {}", before, flips.size()));
     }
 
+    // Don't start the next search right at a mode portal: the jump that has to
+    // meet it is then already locked in. Cut back to 100 units before it, or if
+    // that leaves too little, play on until 40 units past it. xs[from + n] is
+    // the x after n more ticks, "most" is the longest commit allowed
+    template <class Xs>
+    int clearOfPortals(PlayLayer* pl, Xs const& xs, int from, int upTo, int most) {
+        static std::set<int> const modes = {12, 13, 47, 111, 660, 745, 1331, 1933};
+        int const size = static_cast<int>(xs.size());
+        int const least = 48 * bot::tickScale();
+        auto x = [&](int n) { return static_cast<float>(xs[from + n]); };
+        if (upTo < 1 || from + upTo >= size) return upTo;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!modes.count(obj->m_objectID)) continue;
+            float const lo = obj->getPositionX() - 100.f, hi = obj->getPositionX() + 40.f;
+            if (x(upTo) < lo || x(upTo) > hi || x(0) >= lo) continue;
+            int n = upTo;
+            while (n > 0 && x(n) >= lo) n--;
+            if (n < least) {
+                n = upTo;
+                while (n < most && from + n + 1 < size && x(n) <= hi) n++;
+                if (x(n) <= hi) continue; // the route doesn't get past it
+            }
+            note(fmt::format("PORTAL {} at {:.0f}: commit {} -> {} ticks", obj->m_objectID, obj->getPositionX(), upTo, n));
+            upTo = n;
+        }
+        return upTo;
+    }
+
     void found(PlayLayer* pl, std::vector<int> flips, int upTo, int end) {
         // replay the whole route once without saved states before trusting it
         stage = "route replay";
@@ -720,6 +748,7 @@ namespace {
             return;
             }
         }
+        if (!stopped) upTo = clearOfPortals(pl, predictXs(), 0, upTo, got - 60 * bot::tickScale());
         // unknown ahead: walk only as far as the sim got, never past it
         if (stopped) upTo = std::min(upTo, end);
         // the sim can't see past a dual portal in some cases (2-player levels), so
@@ -2862,7 +2891,8 @@ class $modify(TreePlayLayer, PlayLayer) {
         // whole level: the rest of the route is already checked, play on
         auto& l = next.lane[0];
         int const k = bot::tickScale();
-        int const seg = std::min(COMMIT * k, l.carryLen - 120 * k);
+        int const seg = clearOfPortals(pl, simX, tickNo,
+            std::min(COMMIT * k, l.carryLen - 120 * k), l.carryLen - 60 * k);
         if (whole && !next.split && !drifted && seg >= 48 * k) {
             l.plan = l.carry;
             l.checked = l.carryLen;
