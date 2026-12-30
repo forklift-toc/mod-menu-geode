@@ -2891,7 +2891,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         // whole level: the rest of the route is already checked, play on
         auto& l = next.lane[0];
         int const k = bot::tickScale();
-        int const seg = clearOfPortals(pl, simX, tickNo,
+        int const seg = clearOfPortals(PlayLayer::get(), simX, tickNo,
             std::min(COMMIT * k, l.carryLen - 120 * k), l.carryLen - 60 * k);
         if (whole && !next.split && !drifted && seg >= 48 * k) {
             l.plan = l.carry;
