@@ -10,6 +10,7 @@ GameObject* predictKillObject() { return g_killObj; }
 static std::map<GameObject*, int> g_slow; // portals seen to act late, and by how many steps
 static std::multiset<GameObject*> g_late; // one entry per step already waited
 static std::map<GameObject*, int> g_slow2; // player 2's own portal delays
+static std::map<GameObject*, int> g_early2; // and its early portals
 static std::set<GameObject*> g_p2Skip; // 2P: portals the real player 2 never took
 static std::map<GameObject*, std::pair<int, char const*>> g_padSeen; // what the last run did at each blue pad
 static std::map<GameObject*, int> g_early; // portals seen to act before the sim touched them
@@ -129,7 +130,7 @@ static std::vector<KillBox> g_boxes; // where moving objects really killed
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
 std::string predictEntries();
-void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_slow2.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
+void predictForgetPortals() { predictEntries(); g_p2Skip.clear(); g_padSeen.clear(); g_dualBounds.clear(); g_realSpeeds.clear(); g_speedsKey.clear(); g_dualEntered = nullptr; g_slow.clear(); g_slow2.clear(); g_early2.clear(); g_early.clear(); g_flips.clear(); g_swaps.clear(); g_fresh.clear(); g_firedAge.clear(); g_ghost.clear(); g_followers.clear(); g_ghostAt.clear(); g_fired.clear(); g_zones.clear(); g_boxes.clear(); g_portalMode.clear(); g_phantom.clear(); g_grounds.clear(); g_tps.clear(); g_landings.clear(); std::fill(std::begin(g_gravityLag), std::end(g_gravityLag), 0); }
 // 0 = nothing new, 1 = the real player touches it but ignored the held click,
 // 2 = the real player isn't touching it at all (toggled off or moved away)
 int predictOrbMissed(int tick, PlayerObject* real) {
@@ -262,6 +263,21 @@ void predictEarlyP2(int tick) {
             if (it != g_slow2.end() && it->second > 0) --it->second;
             return;
         }
+}
+bool predictEarlierP2(int tick) {
+    for (auto const& [t, obj] : g_flips)
+        if (t == tick) {
+            if (auto s = g_slow2.find(obj); s != g_slow2.end() && s->second > 0) {
+                if (++g_swaps[obj] > 6) return false;
+                --s->second;
+                return true;
+            }
+            int& step = g_early2[obj];
+            if (step >= 3) return false;
+            ++step; // step 1 only undoes the gravity portal's shrunken box
+            return true;
+        }
+    return false;
 }
 bool predictSkipP2(int tick) {
     for (auto const& [t, obj] : g_flips)
@@ -1160,11 +1176,12 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                 if (g_p2Skip.count(obj) && PlayLayer::get() && g_src == PlayLayer::get()->m_player2) continue;
                 auto box = player->getObjectRect();
                 // a bare edge touch flips a step later
-                auto const early = g_early.find(obj);
+                auto const& earlies = PlayLayer::get() && g_src == PlayLayer::get()->m_player2 ? g_early2 : g_early;
+                auto const early = earlies.find(obj);
                 // the game takes a tilted gravity portal only once the boxes overlap
                 // this far (measured: not yet at 0.53, taken at 0.59)
                 float depth = 0.f;
-                if (early != g_early.end()) {
+                if (early != earlies.end()) {
                     // first the exact edge, then one unit ahead of it
                     float const pad = 1.1f * std::max(0, early->second - 1);
                     box = CCRect(box.origin.x - pad, box.origin.y - pad,
@@ -1191,7 +1208,7 @@ class $modify(TrajectoryMirror, GJBaseGameLayer) {
                         g_portalMode[obj] = mode;
                         // first visit: start from what this gamemode showed so far. It takes
                         // two late portals: one alone made the next ones come out early
-                        if (g_gravityLag[mode] > 1 && !g_slow.count(obj) && early == g_early.end())
+                        if (g_gravityLag[mode] > 1 && !g_slow.count(obj) && early == earlies.end())
                             g_slow.emplace(obj, 1);
                     }
                     bool const second = PlayLayer::get() && g_src == PlayLayer::get()->m_player2;
