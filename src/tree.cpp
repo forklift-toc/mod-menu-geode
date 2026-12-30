@@ -41,6 +41,8 @@ bool predictLateP2(int tick);
 void predictEarlyP2(int tick);
 bool predictEarlierP2(int tick);
 void predictKeepP2Flips();
+void predictKeepP1Flips();
+std::string predictFlipNote(bool second, int tick);
 bool predictMoveSpeed(float from, float to);
 std::string predictPadNote(GameObject* obj);
 bool predictTeleport(int tick, float y, bool flipped);
@@ -829,6 +831,7 @@ namespace {
             simVy = predictVys();
             simState = predictStates();
             simMini = predictMinis();
+            predictKeepP1Flips();
             if (!chunks.back().split) { // 2P: player 2 keeps its own
                 predictKeepP2Flips();
                 simY2 = predictYs2();
@@ -907,6 +910,8 @@ namespace {
         simVy = predictVys();
         simState = predictStates();
         simMini = predictMinis();
+        predictKeepP1Flips();
+        predictKeepP2Flips();
         simY2 = predictYs2();
         simVy2 = predictVys2();
         recent.clear();
@@ -2330,6 +2335,7 @@ class $modify(TreePlayer, PlayerObject) {
                                 note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
                                     ring->getPositionX(), ring->getPositionY(), +ring->m_isMultiActivate, +bot::isMover(ring)));
                         noteNearby(pl, this);
+                        note(predictFlipNote(false, static_cast<int>(i) + offset - rebase));
                         std::string near;
                         for (int x : ch.lane[0].plan)
                             if (x >= tickNo - 24 && x <= tickNo + 8) near += fmt::format(" {}", x);
@@ -2432,6 +2438,14 @@ class $modify(TreePlayer, PlayerObject) {
                         mismatched2 = true;
                         note(fmt::format("P2 MISMATCH tick {} x {:.1f}", tickNo, p2->getPositionX()));
                         noteNearby(pl, p2);
+                        {
+                            std::string states;
+                            for (size_t k = i > 3 ? i - 3 : 0; k < i + 3 && k < simState2.size(); k++)
+                                states += fmt::format(" {}:{}", k, simState2[k]);
+                            note(fmt::format("  LEARNDBG p2 split {} p2At {} p2Tick {} offset {} rebase {} real flip {} sim states{}",
+                                +bot::split(pl), p2At, p2Tick, offset, rebase, +p2->m_isUpsideDown, states));
+                            note(predictFlipNote(true, static_cast<int>(i) + offset - rebase));
+                        }
                         for (auto const& line : recent2) note(line);
                         // which clicks playback had sent to each player by now
                         for (int side = 0; side < 2; side++) {
@@ -2670,6 +2684,23 @@ class $modify(TreePlayLayer, PlayLayer) {
             note(fmt::format("DUAL limits {:.0f} to {:.0f} | p2 y {:.1f} died {}", this->getMinPortalY(),
                 this->getMaxPortalY(), m_player2->getPositionY(), +(player == m_player2)));
         noteNearby(this, player);
+        note(predictFlipNote(second, tickNo + offset - rebase));
+        // killer id 0: no object to blame, so list everything around the death
+        if (!obj && m_objects) {
+            note(fmt::format("  NOKILLER p{} ground y {:.1f} portal limits {:.1f} to {:.1f}", second ? 2 : 1,
+                player->getPositionY(), this->getMinPortalY(), this->getMaxPortalY()));
+            int shown = 0;
+            for (auto o : CCArrayExt<GameObject*>(m_objects)) {
+                if (std::abs(o->getPositionX() - player->getPositionX()) > 45.f
+                    || std::abs(o->getPositionY() - player->getPositionY()) > 45.f) continue;
+                auto const box = o->getObjectRect();
+                note(fmt::format("    obj id {} type {} at {:.1f} {:.1f} rot {:.1f} box {:.1f} {:.1f} {:.1f} {:.1f} off {} notouch {}",
+                    o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
+                    o->getRotation(), box.origin.x, box.origin.y, box.size.width, box.size.height,
+                    +o->m_isGroupDisabled, +o->m_isNoTouch));
+                if (++shown >= 25) break;
+            }
+        }
         drawMap(this, player->getPositionX(), player->getPositionY(), simX, second ? simY2 : simY);
         if (logging() && second && !recent2.empty()) {
             for (auto const& line : recent2) note(line);
