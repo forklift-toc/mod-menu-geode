@@ -416,7 +416,7 @@ namespace {
                 || std::abs(o->getPositionY() - p->getPositionY()) > 60.f) continue;
             auto const box = o->getObjectRect();
             auto const me = p->getObjectRect();
-            note(fmt::format("  near {} at x {:.1f} y {:.1f} rot {:.1f} box {:.2f} {:.2f} {:.2f} {:.2f} player {:.2f} {:.2f} {:.2f} {:.2f}",
+            note(fmt::format("  near {} at x {:.5f} y {:.5f} rot {:.5f} box {:.5f} {:.5f} {:.5f} {:.5f} player {:.5f} {:.5f} {:.5f} {:.5f}",
                 o->m_objectID, o->getPositionX(), o->getPositionY(), o->getRotation(),
                 box.getMinX(), box.getMinY(), box.size.width, box.size.height,
                 me.getMinX(), me.getMinY(), me.size.width, me.size.height));
@@ -461,10 +461,10 @@ namespace {
                     put(std::min(r.getMinX() + i * CELL, r.getMaxX() - 0.1f),
                         std::min(r.getMinY() + j * CELL, r.getMaxY() - 0.1f), c);
             if ((c == 'O' || c == '_') && listed++ < 8)
-                list += fmt::format(" {}@({:.1f},{:.1f})", o->m_objectID, o->getPositionX(), o->getPositionY());
+                list += fmt::format(" {}@({:.5f},{:.5f})", o->m_objectID, o->getPositionX(), o->getPositionY());
         }
         put(cx, cy, 'X');
-        note(fmt::format("MAP x {:.0f}..{:.0f} y {:.0f}..{:.0f} |{}", left, left + W * CELL, bottom, bottom + H * CELL, list));
+        note(fmt::format("MAP x {:.5f}..{:.5f} y {:.5f}..{:.5f} |{}", left, left + W * CELL, bottom, bottom + H * CELL, list));
         for (auto const& row : grid) note("|" + row + "|");
     }
 
@@ -472,7 +472,7 @@ namespace {
         if (!p) p = pl->m_player1;
         char const* mode = p->m_isShip ? "ship" : p->m_isBird ? "ufo" : p->m_isBall ? "ball" : p->m_isDart ? "wave"
             : p->m_isRobot ? "robot" : p->m_isSpider ? "spider" : p->m_isSwing ? "swing" : "cube";
-        return fmt::format("x {:.1f} y {:.1f} vy {:.2f} {} speed {} ground {} flip {} mini {} hold {}",
+        return fmt::format("x {:.5f} y {:.5f} vy {:.5f} {} speed {} ground {} flip {} mini {} hold {}",
             p->getPositionX(), p->getPositionY(), static_cast<double>(p->m_yVelocity), mode, p->m_playerSpeed,
             +p->m_isOnGround, +p->m_isUpsideDown, p->m_vehicleSize < 1.f ? 1 : 0, +jumpinput::holding(p));
     }
@@ -481,7 +481,7 @@ namespace {
     std::string farKill; // what ended the farthest branch in the sim
 
     std::string fateText() {
-        std::string out = fmt::format("farthest {} at x {:.1f} y {:.1f} |", farthest, farX, farY);
+        std::string out = fmt::format("farthest {} at x {:.5f} y {:.5f} |", farthest, farX, farY);
         for (auto const& [why, n] : fates) out += fmt::format(" {}={}", why, n);
         out += farKill;
         farKill.clear();
@@ -708,7 +708,7 @@ namespace {
                 while (n < most && from + n + 1 < size && x(n) <= hi) n++;
                 if (x(n) <= hi) continue; // the route doesn't get past it
             }
-            note(fmt::format("PORTAL {} at {:.0f}: commit {} -> {} ticks", obj->m_objectID, obj->getPositionX(), upTo, n));
+            note(fmt::format("PORTAL {} at {:.5f}: commit {} -> {} ticks", obj->m_objectID, obj->getPositionX(), upTo, n));
             upTo = n;
         }
         return upTo;
@@ -738,7 +738,7 @@ namespace {
             upTo = std::min(upTo, got - 120 * bot::tickScale());
         }
         if (got < end && !stopped) {
-            note(fmt::format("REJECTED on replay: {}/{} ticks '{}' killer {} x {:.1f} y {:.1f}", got, end, predictWhy(),
+            note(fmt::format("REJECTED on replay: {}/{} ticks '{}' killer {} x {:.5f} y {:.5f}", got, end, predictWhy(),
                 predictKiller(), predictXs().empty() ? 0.f : predictXs().back(), predictYs().empty() ? 0.f : predictYs().back()));
             auto& l = chunks.back().lane[cur];
             int const k = bot::tickScale();
@@ -899,10 +899,10 @@ namespace {
         if (lives < len && !stopped) {
             doubtAt = lives;
             auto const size = predictDeadSize();
-            doubt = fmt::format("sim hitbox {:.1f} x {:.1f}", size.x, size.y);
+            doubt = fmt::format("sim hitbox {:.5f} x {:.5f}", size.x, size.y);
             if (auto o = predictKillObject()) {
                 auto const r = o->getObjectRect();
-                doubt += fmt::format(", killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f}",
+                doubt += fmt::format(", killer {} box x {:.5f} y {:.5f} w {:.5f} h {:.5f}",
                     o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height);
             }
         }
@@ -984,14 +984,14 @@ namespace {
     void dumpObjects(PlayLayer* pl, float cx, float cy) {
         if (!logging() || !pl->m_objects) return;
         CCRect const area(cx - 90.f, cy - 70.f, 120.f, 120.f);
-        note(fmt::format("OBJECTS around x {:.1f} y {:.1f}", cx, cy));
+        note(fmt::format("OBJECTS around x {:.5f} y {:.5f}", cx, cy));
         int shown = 0;
         for (auto o : CCArrayExt<GameObject*>(pl->m_objects)) {
             if (o->m_objectType == GameObjectType::Decoration) continue;
             if (std::abs(o->getPositionX() - cx) > 300.f) continue;
             auto const r = o->getObjectRect();
             if (!r.intersectsRect(area)) continue;
-            note(fmt::format("  id {} type {} pos {:.2f} {:.2f} box {:.2f} {:.2f} {:.2f} {:.2f} rot {:.1f} scale {:.2f} {:.2f} flip {} {} groups {} notouch {} off {}",
+            note(fmt::format("  id {} type {} pos {:.5f} {:.5f} box {:.5f} {:.5f} {:.5f} {:.5f} rot {:.5f} scale {:.5f} {:.5f} flip {} {} groups {} notouch {} off {}",
                 o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
                 r.getMinX(), r.getMinY(), r.size.width, r.size.height, o->getRotation(),
                 o->getScaleX(), o->getScaleY(), +o->m_isFlipX, +o->m_isFlipY,
@@ -1064,7 +1064,7 @@ namespace {
         // above 960 TPS single ticks are far finer than any input needs, and a
         // pass at that step took most of the search time
         // a tight wave can need single ticks even at a high TPS
-        int const finest = wave || lead->m_isRobot ? 1 : std::max(1, k / 4);
+        int const finest = wave || lead->m_isRobot || game->m_gameState.m_isDualMode ? 1 : std::max(1, k / 4);
         if (c.dec > finest && !doomed) { // try again with finer timing
             c.dec = c.dec > 4 * k ? 4 * k : c.dec > k ? k : finest;
             c.sims = 0;
@@ -1128,10 +1128,10 @@ namespace {
                 auto const& vys = predictVys();
                 auto const& st = predictStates();
                 std::string const clicks = clickText(c.bestFlips, c.startHeld, INT_MAX);
-                note(fmt::format("BEST player {} held {} lived {} limits {:.1f} to {:.1f} clicks{}", cur + 1,
+                note(fmt::format("BEST player {} held {} lived {} limits {:.5f} to {:.5f} clicks{}", cur + 1,
                     +c.startHeld, lived, pl->getMinPortalY(), pl->getMaxPortalY(), clicks));
                 for (size_t i = 0; i < xs.size() && i < ys.size() && i < vys.size() && i < st.size(); i += std::max<size_t>(1, ys.size() / 40))
-                    note(fmt::format("  t {} x {:.2f} y {:.2f} vy {:.2f} st {}", i, xs[i], ys[i], vys[i], st[i]));
+                    note(fmt::format("  t {} x {:.5f} y {:.5f} vy {:.5f} st {}", i, xs[i], ys[i], vys[i], st[i]));
                 dumpObjects(pl, farX, farY);
             }
             if (!helping) return stop(pl, "Tree: no route found. Try starting a bit earlier");
@@ -1254,7 +1254,8 @@ namespace {
         if (precise()) cell = std::min(cell, cell < 0.1f ? 0.002f : 0.01f);
         // a fresh press and a used up one look alike until the next orb: keep both
         flags |= predictClick() << 8;
-        float const fine2 = flyMode(mode2()) ? 8.f : 2.f; // a flying player 2 needs fine cells too
+        // player 2 gets as fine as player 1 on finer passes, or its tight alignments merge
+        float const fine2 = std::max(flyMode(mode2()) ? 8.f : 2.f, 1.f / cell);
         return Key{end, std::lround(y / cell), std::lround(vy * (cell > 1.f ? 1.f : cell < 0.005f ? 256.f : cell < 0.1f ? 64.f : cell < 0.5f ? 8.f : 2.f)),
             std::lround(predictOther().x * fine2), std::lround(predictOther().y * fine2), flags, down,
             // same tick and height but a different x is a different speed alignment
@@ -1790,7 +1791,7 @@ namespace {
             else for (auto const& r : born) at.push_back({r.y, r.held});
             std::sort(at.begin(), at.end());
             std::string ys;
-            for (auto const& [h, held] : at) ys += fmt::format(" {:.1f}{}", h, held ? "h" : "");
+            for (auto const& [h, held] : at) ys += fmt::format(" {:.5f}{}", h, held ? "h" : "");
             note(fmt::format("BEAM p{} {} tick {} alive {} died {} merged {} |{}{}", cur + 1,
                 c.fine ? "fine" : "coarse", born.empty() ? from : end, born.size(), dead, same,
                 born.empty() ? " last alive:" : "", ys));
@@ -1808,7 +1809,7 @@ namespace {
             if (unknownAt >= 24 * k)
                 return take(std::move(unknown), std::max(24 * k, unknownAt - 120 * k), unknownAt, "reached the unknown");
             auto const& r = c.beam[c.beam.size() / 2];
-            note(fmt::format("SWEEP player {} ran out at tick {} y {:.1f}", cur + 1, from, r.y));
+            note(fmt::format("SWEEP player {} ran out at tick {} y {:.5f}", cur + 1, from, r.y));
             // the finer pass goes first, however far this one got: committing a
             // dead end's start can put the right gap out of reach
             if (!c.fine) {
@@ -2090,7 +2091,7 @@ namespace {
             predictResume(-1, depth % SLOTS);
             int const full = predictPlan(pl, end, flips, &y2, &vy2, &flags2, &stop2);
             if (full != got || std::abs(y2 - y) > 0.05f || std::abs(vy2 - vy) > 0.05f || flags2 != flags) {
-                note(fmt::format("DRIFT resumed at {}: lived {} vs {} y {:.2f} vs {:.2f} vy {:.2f} vs {:.2f} flags {} vs {}",
+                note(fmt::format("DRIFT resumed at {}: lived {} vs {} y {:.5f} vs {:.5f} vy {:.5f} vs {:.5f} flags {} vs {}",
                     from, got, full, y, y2, vy, vy2, flags, flags2));
                 c.replayOnly = true;
             }
@@ -2128,12 +2129,12 @@ namespace {
                 farKill.clear();
                 if (got < end && !stopped) {
                     auto const size = predictDeadSize();
-                    farKill = fmt::format(" | player box {:.1f} x {:.1f} mode {} mini {} killer {}",
+                    farKill = fmt::format(" | player box {:.5f} x {:.5f} mode {} mini {} killer {}",
                         size.x, size.y, flags >> 2, +((predictClick() & 4) != 0), predictKiller());
                 }
                 if (auto o = predictKillObject()) {
                     auto const r = o->getObjectRect();
-                    farKill += fmt::format(" | sim killer {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {} moving {}",
+                    farKill += fmt::format(" | sim killer {} box x {:.5f} y {:.5f} w {:.5f} h {:.5f} groups {} moving {}",
                         o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height,
                         static_cast<int>(o->m_groupCount), +bot::isMover(o));
                 }
@@ -2241,8 +2242,8 @@ class $modify(TreePlayer, PlayerObject) {
         if (phase == OFF && p2Taken && pl && pl->m_player2 == this && jumpinput::holding(this)) p2Real.clear(), p2Life = -1;
         if (phase == OFF && p2Taken && p2Life >= 0 && pl && pl->m_player2 == this && dt > 0.f && !m_isDead && p2Real.size() < static_cast<size_t>(960 * bot::tickScale())) {
             size_t const n = p2Real.size();
-            p2Real.push_back(fmt::format("  t {} sim y {} | real x {:.2f} y {:.2f} vy {:.2f} hold {}", n,
-                n < p2Sim.size() ? fmt::format("{:.2f}", p2Sim[n]) : std::string("-"),
+            p2Real.push_back(fmt::format("  t {} sim y {} | real x {:.5f} y {:.5f} vy {:.5f} hold {}", n,
+                n < p2Sim.size() ? fmt::format("{:.5f}", p2Sim[n]) : std::string("-"),
                 getPositionX(), getPositionY(), static_cast<double>(m_yVelocity), +jumpinput::holding(this)));
         }
         if (phase == PLAY && pl && pl->m_player1 == this && dt > 0.f && !m_isDead) {
@@ -2307,14 +2308,14 @@ class $modify(TreePlayer, PlayerObject) {
                     || (m_isShip && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.5f)) drifted = true;
                 // every tick, so a small error or a short mode change can't hide
                 if (logging()) note(fmt::format(
-                    "TRACE t {} x {:.4f} mode {} mini {} | sim y {:.4f} vy {:.4f} st {} | real y {:.4f} vy {:.4f} st {} hold {}",
+                    "TRACE t {} x {:.5f} mode {} mini {} | sim y {:.5f} vy {:.5f} st {} | real y {:.5f} vy {:.5f} st {} hold {}",
                     tickNo, getPositionX(), m_isShip ? "ship" : m_isBird ? "ufo" : m_isBall ? "ball" : m_isDart ? "wave"
                         : m_isRobot ? "robot" : m_isSpider ? "spider" : m_isSwing ? "swing" : "cube",
                     +(m_vehicleSize < 1.f), simY[i], simVy[i], simState[i], y, static_cast<float>(m_yVelocity),
                     state, +jumpinput::holding(this)));
                 if (logging() && (!mismatched || after > 0)) {
                     float const vy = static_cast<float>(m_yVelocity);
-                    recent.push_back(fmt::format("  t {} sim y {:.2f} vy {:.2f} st {} | real y {:.2f} vy {:.2f} st {} hold {}",
+                    recent.push_back(fmt::format("  t {} sim y {:.5f} vy {:.5f} st {} | real y {:.5f} vy {:.5f} st {} hold {}",
                         tickNo, simY[i], simVy[i], simState[i], y, vy, state, +jumpinput::holding(this)));
                     if (recent.size() > 12) recent.pop_front();
                     // catch the first difference, long before the positions drift apart
@@ -2327,13 +2328,13 @@ class $modify(TreePlayer, PlayerObject) {
                             && std::abs(vy - simVy[i]) < 0.01f) // 1 unit ground jitter
                         && (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly))) {
                         mismatched = true;
-                        note(fmt::format("MISMATCH tick {} x {:.1f} dashing {}", tickNo, getPositionX(), +m_isDashing));
-                        note(fmt::format("  slope on {} was {} angle {:.1f} slopeVel {:.2f} curYVel {:.2f}",
+                        note(fmt::format("MISMATCH tick {} x {:.5f} dashing {}", tickNo, getPositionX(), +m_isDashing));
+                        note(fmt::format("  slope on {} was {} angle {:.5f} slopeVel {:.5f} curYVel {:.5f}",
                             +m_isOnSlope, +m_wasOnSlope, static_cast<float>(m_slopeAngle),
                             static_cast<float>(m_slopeVelocity), static_cast<float>(m_currentSlopeYVelocity)));
                         if (m_touchingRings)
                             for (auto ring : CCArrayExt<RingObject*>(m_touchingRings))
-                                note(fmt::format("  orb id {} at x {:.1f} y {:.1f} multi {} moving {}", ring->m_objectID,
+                                note(fmt::format("  orb id {} at x {:.5f} y {:.5f} multi {} moving {}", ring->m_objectID,
                                     ring->getPositionX(), ring->getPositionY(), +ring->m_isMultiActivate, +bot::isMover(ring)));
                         noteNearby(pl, this);
                         note(predictFlipNote(false, static_cast<int>(i) + offset - rebase));
@@ -2353,7 +2354,7 @@ class $modify(TreePlayer, PlayerObject) {
                 && std::abs(getPositionY() - simY[i]) > 2.f
                 && predictTeleport(static_cast<int>(i) - 1 + offset - rebase, getPositionY(), m_isUpsideDown)) {
                 relearn = !realRun;
-                note(fmt::format("LEARNED teleport exit y {:.1f} flip {} at x {:.1f}",
+                note(fmt::format("LEARNED teleport exit y {:.5f} flip {} at x {:.5f}",
                     getPositionY(), +m_isUpsideDown, getPositionX()));
             }
             // what decides when a speed portal acts: log every change around one
@@ -2361,7 +2362,7 @@ class $modify(TreePlayer, PlayerObject) {
                 auto const two = pl->m_gameState.m_isDualMode ? pl->m_player2 : nullptr;
                 bool const simChanged = i >= 3 && i < simX.size()
                     && std::abs((simX[i] - simX[i - 1]) - (simX[i - 2] - simX[i - 3])) > 0.03f;
-                if (simChanged) note(fmt::format("SPEED sim step {:.4f} at tick {}", simX[i] - simX[i - 1], tickNo));
+                if (simChanged) note(fmt::format("SPEED sim step {:.5f} at tick {}", simX[i] - simX[i - 1], tickNo));
                 auto const touching = [&](PlayerObject* pc) {
                     std::string out;
                     if (!pc || !pl->m_objects) return out;
@@ -2369,7 +2370,7 @@ class $modify(TreePlayer, PlayerObject) {
                     for (auto o : CCArrayExt<GameObject*>(pl->m_objects))
                         if (ids.count(o->m_objectID) && std::abs(o->getPositionX() - pc->getPositionX()) < 90.f
                             && pc->getObjectRect().intersectsRect(o->getObjectRect()))
-                            out += fmt::format("{}@{:.0f} ", o->m_objectID, o->getPositionX());
+                            out += fmt::format("{}@{:.5f} ", o->m_objectID, o->getPositionX());
                     return out;
                 };
                 static float last1 = 0.f, last2 = 0.f;
@@ -2382,7 +2383,7 @@ class $modify(TreePlayer, PlayerObject) {
                         +jumpinput::holding(this), two ? +jumpinput::holding(two) : 0, touching(this), touching(two));
                     if (line != speedState) {
                         speedState = line;
-                        note(fmt::format("SPEED tick {} x {:.2f} {}", tickNo, getPositionX(), line));
+                        note(fmt::format("SPEED tick {} x {:.5f} {}", tickNo, getPositionX(), line));
                     }
                 }
             }
@@ -2438,7 +2439,7 @@ class $modify(TreePlayer, PlayerObject) {
                     p2At = tickNo;
                     p2Tick = static_cast<int>(i) - 1 + offset - rebase;
                     p2Flip = simState2[i] & 2;
-                    note(fmt::format("LEARNED late portal for player 2 at x {:.1f}", p2->getPositionX()));
+                    note(fmt::format("LEARNED late portal for player 2 at x {:.5f}", p2->getPositionX()));
                 }
                 // and the other way round: the game flipped player 2 one step
                 // before the sim does
@@ -2446,17 +2447,17 @@ class $modify(TreePlayer, PlayerObject) {
                     && static_cast<bool>(simState2[i + 1] & 2) == p2->m_isUpsideDown
                     && predictEarlierP2(static_cast<int>(i) + offset - rebase)) {
                     relearn = !realRun;
-                    note(fmt::format("LEARNED early portal for player 2 at x {:.1f}", p2->getPositionX()));
+                    note(fmt::format("LEARNED early portal for player 2 at x {:.5f}", p2->getPositionX()));
                 }
                 if (logging()) {
-                    recent2.push_back(fmt::format("  p2 t {} sim y {:.2f} vy {:.2f} | real x {:.1f} y {:.2f} vy {:.2f} flip {} ground {} hold {}",
+                    recent2.push_back(fmt::format("  p2 t {} sim y {:.5f} vy {:.5f} | real x {:.5f} y {:.5f} vy {:.5f} flip {} ground {} hold {}",
                         tickNo, simY2[i], i < simVy2.size() ? simVy2[i] : 0.f, p2->getPositionX(), y2, static_cast<double>(p2->m_yVelocity),
                         +p2->m_isUpsideDown, +p2->m_isOnGround, +jumpinput::holding(p2)));
                     if (recent2.size() > 12) recent2.pop_front();
                     // a wave in a tight corridor dies from 1 unit of error
                     if (!mismatched2 && off > (p2->m_isDart ? 0.4f : 1.5f)) {
                         mismatched2 = true;
-                        note(fmt::format("P2 MISMATCH tick {} x {:.1f}", tickNo, p2->getPositionX()));
+                        note(fmt::format("P2 MISMATCH tick {} x {:.5f}", tickNo, p2->getPositionX()));
                         noteNearby(pl, p2);
                         {
                             std::string states;
@@ -2494,7 +2495,7 @@ class $modify(TreePlayer, PlayerObject) {
                     }
                     else if (taken && predictMoveSpeed(speedFromX, getPositionX() - realStep * 0.5f)) {
                         learnt = true;
-                        note(fmt::format("LEARNED speed change is at x {:.2f}, not {:.2f}", getPositionX(), speedFromX));
+                        note(fmt::format("LEARNED speed change is at x {:.5f}, not {:.5f}", getPositionX(), speedFromX));
                     }
                     if (taken || tickNo - speedAt > 3 * bot::tickScale()) {
                         speedAt = -1;
@@ -2537,7 +2538,7 @@ class $modify(TreePlayer, PlayerObject) {
                                 speedTol = std::abs(change) * 0.25f;
                             }
                             else relearn = !realRun;
-                            note(fmt::format("LEARNED {} speed portal at x {:.1f} (off {:.3f})",
+                            note(fmt::format("LEARNED {} speed portal at x {:.5f} (off {:.5f})",
                                 late ? "late" : "early", getPositionX(), err));
                         }
                     }
@@ -2554,7 +2555,7 @@ class $modify(TreePlayer, PlayerObject) {
                 if (auto o = predictPhantom(static_cast<int>(j) + offset - rebase, getPositionX(), simY[j], simState[j] & 2)) {
                     relearn = !realRun;
                     auto const r = o->getObjectRect();
-                    note(fmt::format("LEARNED phantom block {} box x {:.1f} y {:.1f} w {:.1f} h {:.1f} groups {}",
+                    note(fmt::format("LEARNED phantom block {} box x {:.5f} y {:.5f} w {:.5f} h {:.5f} groups {}",
                         o->m_objectID, r.getMinX(), r.getMinY(), r.size.width, r.size.height,
                         static_cast<int>(o->m_groupCount)));
                 }
@@ -2580,7 +2581,7 @@ class $modify(TreePlayer, PlayerObject) {
             // the sim flipped gravity on this tick and the game didn't: that portal is slow
             if (i > 0 && i < simState.size() && ((simState[i] ^ simState[i - 1]) & 2)
                 && static_cast<bool>(simState[i] & 2) != m_isUpsideDown && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
-                note(fmt::format("LEARNED late portal at x {:.1f}", getPositionX()));
+                note(fmt::format("LEARNED late portal at x {:.5f}", getPositionX()));
                 lateAt = tickNo;
                 lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = (simState[i] & 2) ? 1 : 0;
@@ -2592,7 +2593,7 @@ class $modify(TreePlayer, PlayerObject) {
                 && predictEarly(static_cast<int>(i) + offset - rebase)) {
                 if (m_isDart) relearn = !realRun; // wave: search again from the corrected portal
                 else tolerated = true;
-                note(fmt::format("LEARNED early portal at x {:.1f}", getPositionX()));
+                note(fmt::format("LEARNED early portal at x {:.5f}", getPositionX()));
             }
             // the sim changed speed at a mode portal and the game still has the old one
             else if (i > 0 && i < simVy.size() && i < simState.size()
@@ -2602,7 +2603,7 @@ class $modify(TreePlayer, PlayerObject) {
                 && std::abs(simVy[i] - simVy[i - 1]) > 1.f
                 && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 1]) < 0.3f
                 && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
-                note(fmt::format("LEARNED late mode portal at x {:.1f}", getPositionX()));
+                note(fmt::format("LEARNED late mode portal at x {:.5f}", getPositionX()));
                 modeLate = tickNo;
                 lateAt = tickNo;
                 lateTick = static_cast<int>(i) - 1 + offset - rebase;
@@ -2613,7 +2614,7 @@ class $modify(TreePlayer, PlayerObject) {
             bool const mini = m_vehicleSize < 1.f;
             if (i > 0 && i < simMini.size() && simMini[i] != simMini[i - 1]
                 && static_cast<bool>(simMini[i]) != mini && predictLate(static_cast<int>(i) - 1 + offset - rebase)) {
-                note(fmt::format("LEARNED late size portal at x {:.1f}", getPositionX()));
+                note(fmt::format("LEARNED late size portal at x {:.5f}", getPositionX()));
                 lateAt = tickNo;
                 lateTick = static_cast<int>(i) - 1 + offset - rebase;
                 lateUp = 2 + simMini[i];
@@ -2621,7 +2622,7 @@ class $modify(TreePlayer, PlayerObject) {
             else if (i + 1 < simMini.size() && simMini[i + 1] != simMini[i]
                 && static_cast<bool>(simMini[i + 1]) == mini && predictEarly(static_cast<int>(i) + offset - rebase)) {
                 relearn = !realRun;
-                note(fmt::format("LEARNED early size portal at x {:.1f}", getPositionX()));
+                note(fmt::format("LEARNED early size portal at x {:.5f}", getPositionX()));
             }
             // stacked orbs: the game didn't end up where firing all of them would
             // once the height is off, a speed difference says nothing about orbs
@@ -2631,7 +2632,7 @@ class $modify(TreePlayer, PlayerObject) {
                 int const now = static_cast<int>(i) + offset - rebase;
                 if (predictStacked(now) || predictStacked(now - 1)) {
                     relearn = !realRun;
-                    note(fmt::format("LEARNED stacked orb does not fire at x {:.1f}", getPositionX()));
+                    note(fmt::format("LEARNED stacked orb does not fire at x {:.5f}", getPositionX()));
                 }
             }
             // the sim fired an orb 2 ticks ago and the game didn't
@@ -2646,7 +2647,7 @@ class $modify(TreePlayer, PlayerObject) {
                     && std::abs(static_cast<float>(m_yVelocity) - simVy[i - 2]) < 1.f) {
                     if (int const why = predictOrbMissed(now - 2, this)) {
                         relearn = !realRun;
-                        note(fmt::format("LEARNED {} at x {:.1f}",
+                        note(fmt::format("LEARNED {} at x {:.5f}",
                             why == 1 ? "orb needs a fresh click" : "orb is not there", getPositionX()));
                     }
                 }
@@ -2654,7 +2655,7 @@ class $modify(TreePlayer, PlayerObject) {
             // the real player outlived the prediction: the sim is wrong, show how
             if (doubtAt >= 0 && tickNo > doubtAt + 2) {
                 auto const box = getObjectRect();
-                note(fmt::format("SIM WRONG: alive past tick {} | {} | real hitbox {:.1f} x {:.1f} at x {:.1f} y {:.1f}",
+                note(fmt::format("SIM WRONG: alive past tick {} | {} | real hitbox {:.5f} x {:.5f} at x {:.5f} y {:.5f}",
                     doubtAt, doubt, box.size.width, box.size.height, getPositionX(), getPositionY()));
                 doubtAt = -1;
             }
@@ -2673,7 +2674,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         double const speedY = player ? static_cast<double>(player->m_yVelocity) : 0.0;
         PlayLayer::destroyPlayer(player, obj);
         if (phase == OFF && p2Taken && player == m_player2 && player->m_isDead && !p2Real.empty()) {
-            note(fmt::format("P2 DIED killer id {} | sim lived {} ticks | x {:.1f} y {:.1f}",
+            note(fmt::format("P2 DIED killer id {} | sim lived {} ticks | x {:.5f} y {:.5f}",
                 obj ? obj->m_objectID : 0, p2Life, player->getPositionX(), player->getPositionY()));
             for (size_t i = p2Real.size() > 60 ? p2Real.size() - 60 : 0; i < p2Real.size(); i++) note(p2Real[i]);
             p2Real.clear(); // once per attempt
@@ -2687,7 +2688,7 @@ class $modify(TreePlayLayer, PlayLayer) {
             && (relearnCount < 3 || std::abs(player->getPositionX() - relearnX) > 60.f)) {
             speedAt = p2At = -1;
             relearn = true;
-            note(fmt::format("DIED while measuring a portal at x {:.1f}, searching again", player->getPositionX()));
+            note(fmt::format("DIED while measuring a portal at x {:.5f}, searching again", player->getPositionX()));
             return;
         }
         // record where the movers were at the moment of death. Without this the
@@ -2695,26 +2696,26 @@ class $modify(TreePlayLayer, PlayLayer) {
         bot::lookForMovers(this);
         note(fmt::format("DIED tick {} player {} killer id {} | {}", tickNo, second ? 2 : 1,
             obj ? obj->m_objectID : 0, where(this, player)));
-        note(fmt::format("  before death: wave {} ground {} vy {:.2f}", +wave, +grounded, speedY));
+        note(fmt::format("  before death: wave {} ground {} vy {:.5f}", +wave, +grounded, speedY));
         if (obj) proven.insert(obj);
         if (obj) // a grouped or moving killer means the sim looked in the wrong place
-            note(fmt::format("KILLER at x {:.1f} y {:.1f} groups {} moving {}", obj->getPositionX(),
+            note(fmt::format("KILLER at x {:.5f} y {:.5f} groups {} moving {}", obj->getPositionX(),
                 obj->getPositionY(), static_cast<int>(obj->m_groupCount), +bot::isMover(obj)));
         if (m_gameState.m_isDualMode)
-            note(fmt::format("DUAL limits {:.0f} to {:.0f} | p2 y {:.1f} died {}", this->getMinPortalY(),
+            note(fmt::format("DUAL limits {:.5f} to {:.5f} | p2 y {:.5f} died {}", this->getMinPortalY(),
                 this->getMaxPortalY(), m_player2->getPositionY(), +(player == m_player2)));
         noteNearby(this, player);
         note(predictFlipNote(second, tickNo + offset - rebase));
         // killer id 0: no object to blame, so list everything around the death
         if (!obj && m_objects) {
-            note(fmt::format("  NOKILLER p{} ground y {:.1f} portal limits {:.1f} to {:.1f}", second ? 2 : 1,
+            note(fmt::format("  NOKILLER p{} ground y {:.5f} portal limits {:.5f} to {:.5f}", second ? 2 : 1,
                 player->getPositionY(), this->getMinPortalY(), this->getMaxPortalY()));
             int shown = 0;
             for (auto o : CCArrayExt<GameObject*>(m_objects)) {
                 if (std::abs(o->getPositionX() - player->getPositionX()) > 45.f
                     || std::abs(o->getPositionY() - player->getPositionY()) > 45.f) continue;
                 auto const box = o->getObjectRect();
-                note(fmt::format("    obj id {} type {} at {:.1f} {:.1f} rot {:.1f} box {:.1f} {:.1f} {:.1f} {:.1f} off {} notouch {}",
+                note(fmt::format("    obj id {} type {} at {:.5f} {:.5f} rot {:.5f} box {:.5f} {:.5f} {:.5f} {:.5f} off {} notouch {}",
                     o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
                     o->getRotation(), box.origin.x, box.origin.y, box.size.width, box.size.height,
                     +o->m_isGroupDisabled, +o->m_isNoTouch));
@@ -2734,14 +2735,14 @@ class $modify(TreePlayLayer, PlayLayer) {
             float const px = player->getPositionX(), py = player->getPositionY();
             if (px < box.getMinX() - 30.f || px > box.getMaxX() + 30.f) {
                 predictKillZone(px, py, obj->getPositionY() < py);
-                note(fmt::format("LEARNED kill height y {:.1f} at x {:.1f}", py, px));
+                note(fmt::format("LEARNED kill height y {:.5f} at x {:.5f}", py, px));
             }
         }
         // a moving killer the sim passed: it is there whenever we are at this x
         if (obj && (obj->m_groupCount > 0 || bot::isMover(obj))
             && player->getObjectRect().intersectsRect(obj->getObjectRect())) {
             predictKillBox(obj, player->getPositionX());
-            note(fmt::format("LEARNED death box id {} at x {:.1f}", obj->m_objectID, player->getPositionX()));
+            note(fmt::format("LEARNED death box id {} at x {:.5f}", obj->m_objectID, player->getPositionX()));
         }
         // died inside the part the sim had checked: remember it
         if (static_cast<size_t>(tickNo) < simX.size()) lessons::add(this, player, obj);
@@ -2750,7 +2751,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         // ban where the sim stopped looking, not where the player died further on
         if (blind && !simX.empty() && !simY.empty() && !isBad(simX.back(), simY.back())) {
             bad.push_back({simX.back(), simY.back()});
-            note(fmt::format("BANNED entry x {:.1f} y {:.1f}", simX.back(), simY.back()));
+            note(fmt::format("BANNED entry x {:.5f} y {:.5f}", simX.back(), simY.back()));
         }
         auto& ch = chunks.back();
         cur = ch.split && player == m_player2 ? 1 : 0;
@@ -2851,7 +2852,7 @@ class $modify(TreePlayLayer, PlayLayer) {
         // shows if the game respawned us somewhere other than this chunk's start
         auto const& at = chunks.back().start;
         if (std::abs(m_player1->getPositionX() - at.x) > 3.f || std::abs(m_player1->getPositionY() - at.y) > 3.f)
-            note(fmt::format("RESPAWN off: x {:.1f} y {:.1f}, chunk {} starts x {:.1f} y {:.1f}",
+            note(fmt::format("RESPAWN off: x {:.5f} y {:.5f}, chunk {} starts x {:.5f} y {:.5f}",
                 m_player1->getPositionX(), m_player1->getPositionY(), chunks.size(), at.x, at.y));
         setHold(this, 0, chunks.back().lane[0].startHeld);
         setHold(this, 1, chunks.back().lane[1].startHeld);
@@ -3024,7 +3025,7 @@ class $modify(TreeScheduler, CCScheduler) {
             relearnX = x;
             if (++relearnCount > 3) {
                 relearn = false;
-                note(fmt::format("RELEARN limit at x {:.1f}, playing on", x));
+                note(fmt::format("RELEARN limit at x {:.5f}, playing on", x));
             }
         }
         // don't play on (or checkpoint) a route built on the old guess
