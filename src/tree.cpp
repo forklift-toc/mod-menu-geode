@@ -2256,6 +2256,15 @@ class $modify(TreePlayer, PlayerObject) {
             wasGrounded = m_isOnGround;
             // the button can be lost after a respawn: match what the sim assumed
             if (tickNo == 0) {
+                // a lone release on tick 0: pressing first would make the real
+                // player jump, which the sim never did, so just stay released
+                auto const& start = ch.lane[0].plan;
+                if (held[0] && !jumpinput::holding(pl->m_player1) && pos[0] == 0 && !start.empty()
+                    && start[0] <= 0 && (start.size() < 2 || start[1] > 0)) {
+                    held[0] = false;
+                    pos[0] = 1;
+                    note("START released on tick 0, no repress");
+                }
                 if (jumpinput::holding(pl->m_player1) != held[0]) {
                     // on swing a second press flips gravity again: show when this happens
                     note(fmt::format("REPRESS at chunk start, hold {}", +held[0]));
