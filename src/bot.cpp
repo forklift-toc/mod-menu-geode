@@ -772,13 +772,13 @@ namespace {
 
     std::string recon(PlayLayer* pl, PlayerObject* p, GameObject* killer) {
         std::string out = fmt::format(
-            "\n=== DEATH x {:.2f} y {:.2f} | {} | speed {} size {} gravity {} | yvel {:.3f}\n"
+            "\n=== DEATH x {:.5f} y {:.5f} | {} | speed {} size {} gravity {} | yvel {:.5f}\n"
             "state: ground {} flipped {} holding {} buffered {} ringJump {} slope {} dashing {} left {} dual {}\n",
             p->getPositionX(), p->getPositionY(), modeOf(p), p->m_playerSpeed, p->m_vehicleSize, p->m_gravityMod,
             static_cast<double>(p->m_yVelocity), p->m_isOnGround, p->m_isUpsideDown, jumpinput::holding(p),
             p->m_jumpBuffered, p->m_stateRingJump, p->m_isOnSlope, p->m_isDashing, p->m_isGoingLeft,
             pl->m_gameState.m_isDualMode);
-        if (killer) out += fmt::format("killer: id {} dx {:.1f} dy {:.1f}\n", killer->m_objectID,
+        if (killer) out += fmt::format("killer: id {} dx {:.5f} dy {:.5f}\n", killer->m_objectID,
             killer->getPositionX() - p->getPositionX(), killer->getPositionY() - p->getPositionY());
         out += fmt::format("plan: clicks{} | predicted safe {}/{} | branches {} | known deaths {}\n",
             clickText(s.lane[pl->m_player2 == p && s.split ? 1 : 0].plan), planLife, horizon(), s.sims, fails.size());
@@ -786,9 +786,9 @@ namespace {
         out += "ticks, oldest first. k = tick of the plan in use | REAL x y yvel ground flip hold | SIM x y yvel ground flip\n";
         bool marked = false;
         for (auto const& h : hist) {
-            out += fmt::format("{} | {:.2f} {:.2f} {:.3f} {}{}{}", h.k, h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
+            out += fmt::format("{} | {:.5f} {:.5f} {:.5f} {}{}{}", h.k, h.x, h.y, h.vy, +h.ground, +h.flip, +h.hold);
             if (h.pstate < 0) { out += " | -\n"; continue; }
-            out += fmt::format(" | {:.2f} {:.2f} {:.3f} {}{}", h.px, h.py, h.pvy, h.pstate & 1, (h.pstate >> 1) & 1);
+            out += fmt::format(" | {:.5f} {:.5f} {:.5f} {}{}", h.px, h.py, h.pvy, h.pstate & 1, (h.pstate >> 1) & 1);
             if (!marked && (std::abs(h.py - h.y) > 1.f || std::abs(h.px - h.x) > 1.f)) {
                 out += "  <-- FIRST MISMATCH";
                 marked = true;
@@ -808,7 +808,7 @@ namespace {
         out += "\n";
         for (size_t i = 0; i < std::min<size_t>(tried.size(), 30); i++) {
             auto const& br = *tried[i];
-            out += fmt::format("  {} safe {} endY {:.1f} yvel {:.2f} '{}' clicks{}\n",
+            out += fmt::format("  {} safe {} endY {:.5f} yvel {:.5f} '{}' clicks{}\n",
                 br.flight ? "F" : "C", br.safe, br.y, br.vy, br.why, clickText(br.flips));
         }
 
@@ -827,9 +827,9 @@ namespace {
             auto r = obj->getObjectRect();
             std::string speed;
             for (auto const& m : moving) {
-                if (m.obj == obj) speed = fmt::format(" moving {:.1f} {:.1f}", m.vel.x, m.vel.y);
+                if (m.obj == obj) speed = fmt::format(" moving {:.5f} {:.5f}", m.vel.x, m.vel.y);
             }
-            out += fmt::format("  {} {} {:.0f} {:.0f} {:.0f} {:.0f}{}\n", obj->m_objectID,
+            out += fmt::format("  {} {} {:.5f} {:.5f} {:.5f} {:.5f}{}\n", obj->m_objectID,
                 static_cast<int>(obj->m_objectType), dx, dy, r.size.width, r.size.height, speed);
             if (++listed >= 40) break;
         }
@@ -945,7 +945,7 @@ namespace {
                 lane.held = !lane.held;
                 clicksMade[side].push_back({planStart + s.off * tickSec(), lane.held});
                 if (lane.held && p->m_isOnGround)
-                    takeoffText = fmt::format("P{} x {:.2f} tick {} | ", side + 1, p->getPositionX(), s.off) + searchText;
+                    takeoffText = fmt::format("P{} x {:.5f} tick {} | ", side + 1, p->getPositionX(), s.off) + searchText;
                 if (two) jumpinput::setSide(pl, side, lane.held);
                 else jumpinput::setHold(pl, lane.held);
                 lane.pos++;
