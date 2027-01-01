@@ -98,7 +98,7 @@ namespace {
             if ((diff > 3.f || was.off != obj->m_isGroupDisabled) && misses.size() < 20 && !missed.count(obj)) {
                 missed[obj] = true;
                 misses.push_back(fmt::format(
-                    "OFF id {} groups {} t {} player x {:.0f} | recorded {:.1f} {:.1f} off {} | real {:.1f} {:.1f} off {}",
+                    "OFF id {} groups {} t {} player x {:.5f} | recorded {:.5f} {:.5f} off {} | real {:.5f} {:.5f} off {}",
                     obj->m_objectID, static_cast<int>(obj->m_groupCount), t, pl->m_player1->getPositionX(),
                     was.x, was.y, +was.off, pos.x, pos.y, +obj->m_isGroupDisabled));
             }
