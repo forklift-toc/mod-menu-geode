@@ -15,8 +15,8 @@ static void noteHit(PlayerObject* p, int who, GameObject* obj) {
     if (!obj || s_touched.size() >= 300 || !s_touched.insert({obj, p->m_isDart}).second) return;
     auto const a = p->getObjectRect();
     auto const b = obj->getObjectRect();
-    s_hits += fmt::format("P{} x {:.2f} y {:.2f} vy {:.3f} dart {} mini {} dashing {} box {:.1f} {:.1f} {:.1f} {:.1f}"
-        " | id {} at {:.1f} {:.1f} box {:.1f} {:.1f} {:.1f} {:.1f} groups {}\n",
+    s_hits += fmt::format("P{} x {:.5f} y {:.5f} vy {:.5f} dart {} mini {} dashing {} box {:.5f} {:.5f} {:.5f} {:.5f}"
+        " | id {} at {:.5f} {:.5f} box {:.5f} {:.5f} {:.5f} {:.5f} groups {}\n",
         who, p->getPositionX(), p->getPositionY(), p->m_yVelocity, +p->m_isDart, +(p->m_vehicleSize < 1.f),
         +p->m_isDashing, a.getMinX(), a.getMinY(), a.size.width, a.size.height, obj->m_objectID,
         obj->getPositionX(), obj->getPositionY(), b.getMinX(), b.getMinY(), b.size.width, b.size.height,
@@ -58,7 +58,7 @@ class $modify(BasicsNoclip, PlayLayer) {
         s_mode = mode;
         if (left > 0 && s_hits.size() < 100000) {
             left--;
-            s_hits += fmt::format("SWITCH frame x {:.2f} y {:.2f} vy {:.3f} dart {}\n",
+            s_hits += fmt::format("SWITCH frame x {:.5f} y {:.5f} vy {:.5f} dart {}\n",
                 m_player1->getPositionX(), m_player1->getPositionY(), m_player1->m_yVelocity, mode);
         }
     }
