@@ -140,6 +140,10 @@ class $modify(MacroPlayer, PlayerObject) {
                     // 2-player levels: each side gets only its own presses
                     if (pl->m_levelSettings->m_twoPlayerMode) pl->handleButton(c.down, jumpinput::jump(), !c.p2);
                     else jumpinput::setHold(pl, c.down);
+                    // what this one event did, before the physics step runs
+                    auto const hit = c.p2 ? pl->m_player2 : pl->m_player1;
+                    if (hit) s_sent.back() += fmt::format(" | after vy {:.5f} ringjump {} buffered {}",
+                        static_cast<double>(hit->m_yVelocity), +hit->m_stateRingJump, +hit->m_jumpBuffered);
                     macro::sending = false;
                 }
             }
