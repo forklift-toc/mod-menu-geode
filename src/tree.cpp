@@ -1315,7 +1315,7 @@ namespace {
             // swift, then click again on the same tick, as often as the orbs
             // need. Each count is simulated, only a surviving plan gets played
             // only inside orbs: anywhere else one click already jumps
-            if (int const orbs = robot ? predictOrbsAt(t) : 0; orbs > 0) {
+            if (int const orbs = robot || predictMultiAt(t) ? predictOrbsAt(t) : 0; orbs > 0) {
                 auto many = f; // ends with the first click at t
                 // one click per orb here, then one more to jump
                 int const need = orbs + 1;
@@ -1349,8 +1349,8 @@ namespace {
                 }
             }
             // multi-activate orbs take a new click each time: try 2 and 3 clicks
-            if (multi && t % (2 * k) == 0) {
-                for (int gap : {2, 4, 8, 12, 24}) {
+            if (multi) {
+                for (int gap : {1, 2, 4, 8, 12, 24}) {
                     auto g = f; // ends with the first press
                     for (int c = 1; c < 3; c++) {
                         g.push_back(t + ((c - 1) * gap + 1) * k); // release
@@ -3123,3 +3123,4 @@ class $modify(TreeScheduler, CCScheduler) {
         }
     }
 };  
+ 
