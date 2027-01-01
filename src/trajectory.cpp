@@ -398,6 +398,8 @@ struct ClickInfo {
 };
 static std::deque<ClickInfo> g_clicks; // last few player 1 clicks
 static int g_swifts = 0;
+// a multi-activate orb that ate a real press, per player
+static RingObject* g_swiftOrb[2] = {nullptr, nullptr};
 
 // swift = pressed and released on the same frame (240 TPS tick), so 0 ticks held
 static constexpr int SWIFT_TICKS = 0;
@@ -746,7 +748,16 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         bool real = object && pl && (pl->m_player1 == this || pl->m_player2 == this);
         double oldY = m_yVelocity;
         bool oldFlip = m_isUpsideDown;
+        bool const armed = m_stateRingJump;
         PlayerObject::ringJump(object, skipCheck);
+        if (real && !g_simulating && object->m_isMultiActivate && armed
+            && (!m_stateRingJump || m_yVelocity != oldY || m_isUpsideDown != oldFlip)) {
+            int const who = pl->m_player2 == this;
+            g_swiftOrb[who] = object;
+            g_hand += fmt::format("SWIFT ATE P{} t {:.5f} id {} orb {:.5f} {:.5f} player {:.5f} {:.5f} vy {:.5f} -> {:.5f}\n",
+                who + 1, pl->m_gameState.m_levelTime, object->m_objectID, object->getPositionX(),
+                object->getPositionY(), getPositionX(), getPositionY(), oldY, m_yVelocity);
+        }
         if (g_handSteps > 0 && real && !g_simulating) handNote("  orb fired", this);
         if (real) learnBoost(this, object, oldY, oldFlip);
         // a dash orb far from where it was placed, but right on the player, follows it
@@ -1014,8 +1025,9 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (object && g_ringsMet.insert(object).second) {
                 g_ringTicks.push_back(g_simTick);
                 if (object->m_objectID == 1704 || object->m_objectID == 1751) g_dashTicks.insert(g_simTick);
-                if (object->m_isMultiActivate) g_multiTicks.insert(g_simTick);
             }
+            // every tick of contact, so the search can swift anywhere inside the orb
+            if (object && object->m_isMultiActivate) g_multiTicks.insert(g_simTick);
             // orbs touched on the same tick share one click
             bool shared = g_ringClickTick == g_simTick;
             if (!g_fakeHold || !object || (!player->m_stateRingJump && !shared)) return; // no unused click: pass through
@@ -2751,7 +2763,6 @@ class $modify(PathInput, GJBaseGameLayer) {
             } else if (!g_clicks.empty() && g_clicks.back().held < 0.0) {
                 auto& c = g_clicks.back();
                 c.held = now - c.down;
-                if (std::lround(c.held * 240.0) <= SWIFT_TICKS) g_swifts++;
             }
         }
         bool const record = pl && static_cast<GJBaseGameLayer*>(pl) == this && isPlayer1 && m_player1
@@ -2763,6 +2774,20 @@ class $modify(PathInput, GJBaseGameLayer) {
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
         if (record) handNote("  after", m_player1);
+        // the press after an eaten one: still on the orb means it was a swift
+        if (down && pl && static_cast<GJBaseGameLayer*>(pl) == this
+            && button == static_cast<int>(PlayerButton::Jump)) {
+            int const who = isPlayer1 ? 0 : 1;
+            auto const p = isPlayer1 ? m_player1 : m_player2;
+            auto const orb = g_swiftOrb[who];
+            if (orb && p && p->getObjectRect().intersectsRect(orb->getObjectRect())) {
+                g_swifts++;
+                g_hand += fmt::format("SWIFT NEXT P{} t {:.5f} x {:.5f} y {:.5f} vy {:.5f} ground {}\n",
+                    who + 1, m_gameState.m_levelTime, p->getPositionX(), p->getPositionY(),
+                    p->m_yVelocity, +p->m_isOnGround);
+            }
+            g_swiftOrb[who] = nullptr;
+        }
     }
 };
 
@@ -2780,6 +2805,7 @@ class $modify(PathPlayLayer, PlayLayer) {
         handSend();
         g_clicks.clear();
         g_swifts = 0;
+        g_swiftOrb[0] = g_swiftOrb[1] = nullptr;
         PlayLayer::resetLevel();
     }
 
