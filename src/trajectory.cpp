@@ -2257,6 +2257,14 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 else fake->releaseButton(PlayerButton::Jump);
                 pos++;
             }
+            // press, release, press on the ground: the game still jumps, but the
+            // sim can end the tick airborne with no speed. Redo it as one press
+            if (presses > 1 && held && groundFirst && !fake->m_isRobot && g_ringClickTick != i
+                && !fake->m_isOnGround && fake->m_yVelocity == 0.0) {
+                fake->releaseButton(PlayerButton::Jump);
+                fake->m_isOnGround = true;
+                fake->pushButton(PlayerButton::Jump);
+            }
             g_fakeHold = held;
             g_simTick = i;
             g_onRing = false;
@@ -2772,22 +2780,23 @@ class $modify(PathInput, GJBaseGameLayer) {
             handNote(down ? "PRESS before" : "RELEASE before", m_player1);
             g_handSteps = 8;
         }
-        GJBaseGameLayer::handleButton(down, button, isPlayer1);
-        if (record) handNote("  after", m_player1);
-        // the press after an eaten one: still on the orb means it was a swift
+        // the press after an eaten one, checked before the game acts on it.
+        // Always logged, so a missed overlap shows up too
         if (down && pl && static_cast<GJBaseGameLayer*>(pl) == this
             && button == static_cast<int>(PlayerButton::Jump)) {
             int const who = isPlayer1 ? 0 : 1;
             auto const p = isPlayer1 ? m_player1 : m_player2;
-            auto const orb = g_swiftOrb[who];
-            if (orb && p && p->getObjectRect().intersectsRect(orb->getObjectRect())) {
-                g_swifts++;
-                g_hand += fmt::format("SWIFT NEXT P{} t {:.5f} x {:.5f} y {:.5f} vy {:.5f} ground {}\n",
+            if (auto const orb = g_swiftOrb[who]; orb && p) {
+                bool const on = p->getObjectRect().intersectsRect(orb->getObjectRect());
+                if (on) g_swifts++;
+                g_hand += fmt::format("SWIFT NEXT P{} t {:.5f} x {:.5f} y {:.5f} vy {:.5f} on orb {}\n",
                     who + 1, m_gameState.m_levelTime, p->getPositionX(), p->getPositionY(),
-                    p->m_yVelocity, +p->m_isOnGround);
+                    static_cast<double>(p->m_yVelocity), +on);
+                g_swiftOrb[who] = nullptr;
             }
-            g_swiftOrb[who] = nullptr;
         }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        if (record) handNote("  after", m_player1);
     }
 };
 
