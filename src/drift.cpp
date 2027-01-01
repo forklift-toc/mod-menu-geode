@@ -1,4 +1,3 @@
-
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -49,7 +48,7 @@ namespace {
     std::string state(PlayLayer* pl) {
         auto p = pl->m_player1;
         if (!p) return "no player";
-        return fmt::format("t {:.3f} | x {:.1f} y {:.1f} vy {:.2f} | {} speed {} | ground {} flip {} mini {} dual {} hold {}",
+        return fmt::format("t {:.5f} | x {:.5f} y {:.5f} vy {:.5f} | {} speed {} | ground {} flip {} mini {} dual {} hold {}",
             static_cast<double>(pl->m_gameState.m_levelTime), p->getPositionX(), p->getPositionY(),
             static_cast<double>(p->m_yVelocity), modeName(p), p->m_playerSpeed,
             +p->m_isOnGround, +p->m_isUpsideDown, p->m_vehicleSize < 1.f ? 1 : 0,
@@ -66,7 +65,7 @@ namespace {
             float dx = obj->getPositionX() - p->getPositionX();
             float dy = obj->getPositionY() - p->getPositionY();
             if (std::abs(dx) > 90.f || std::abs(dy) > 90.f) continue;
-            out += fmt::format("    obj id {} type {} dx {:.0f} dy {:.0f}{}\n", obj->m_objectID,
+            out += fmt::format("    obj id {} type {} dx {:.5f} dy {:.5f}{}\n", obj->m_objectID,
                 static_cast<int>(obj->m_objectType), dx, dy, bot::isMover(obj) ? " MOVING" : "");
             if (++listed >= 8) break;
         }
@@ -94,7 +93,7 @@ namespace {
         auto p = pl->m_player1;
         pr.active = false;
         add(label, fmt::format(
-            "CHECK: {}\n    start x {:.1f} y {:.1f} vy {:.2f} hold {}\n    sim y {:.1f} ticks {}/{} orbs {}\n    real {}\n{}",
+            "CHECK: {}\n    start x {:.5f} y {:.5f} vy {:.5f} hold {}\n    sim y {:.5f} ticks {}/{} orbs {}\n    real {}\n{}",
             check, pr.startX, pr.startY, pr.startVy, +pr.held, pr.simY, pr.simLife, WINDOW, pr.orbs,
             state(pl), nearby(pl)));
         flush();
