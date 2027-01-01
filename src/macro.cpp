@@ -134,7 +134,7 @@ class $modify(MacroPlayer, PlayerObject) {
                     macro::sending = true;
                     auto const c = macro::playing[macro::next++];
                     // same "at" on two lines = both went into one physics step
-                    s_sent.push_back(fmt::format("{:.6f} {} p{} | at {:.6f} x {:.2f} y {:.2f}", c.t,
+                    s_sent.push_back(fmt::format("{:.6f} {} p{} | at {:.6f} x {:.5f} y {:.5f}", c.t,
                         c.down ? "down" : "up", c.p2 ? 2 : 1, time, getPositionX(), getPositionY()));
                     if (s_sent.size() > 40) s_sent.pop_front();
                     // 2-player levels: each side gets only its own presses
@@ -184,7 +184,7 @@ class $modify(MacroLevel, PlayLayer) {
         PlayLayer::destroyPlayer(player, obj);
         if (!Mod::get()->getSettingValue<bool>("macro-death-report")) return;
         if (!macro::replaying || s_sent.empty() || !player || !player->m_isDead) return;
-        std::string out = fmt::format("=== MACRO DEATH ===\n{} | tps {} (saved at {}) | time {:.6f} x {:.2f} y {:.2f} killer {}\n",
+        std::string out = fmt::format("=== MACRO DEATH ===\n{} | tps {} (saved at {}) | time {:.6f} x {:.5f} y {:.5f} killer {}\n",
             macro::name, macro::tps, macro::wantedTps, m_gameState.m_levelTime,
             player->getPositionX(), player->getPositionY(), obj ? obj->m_objectID : 0);
         for (auto const& line : s_sent) out += line + "\n";
