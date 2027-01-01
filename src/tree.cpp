@@ -1890,6 +1890,17 @@ namespace {
             if (pl->m_gameState.m_isDualMode && bot::split(pl) && pl->m_player2)
                 note(fmt::format("SPLIT p2 {}", where(pl, pl->m_player2)));
             note(fmt::format("SEARCH chunk {} player {} tps {:.0f} p1 {}", chunks.size(), cur + 1, 1.0 / bot::stepSeconds(), where(pl)));
+            {
+                // the plain run with the button up: where does it end, and why?
+                bool stop = false;
+                bool const down = jumpinput::holding(pl->m_player1);
+                int const len = 360 * k;
+                int const got = predictPlan(pl, len, down ? std::vector<int>{0} : std::vector<int>{},
+                    nullptr, nullptr, nullptr, &stop);
+                note(fmt::format("NOCLICK {}/{} ticks stopped {} '{}' killer {} last x {:.5f} y {:.5f}", got, len,
+                    +stop, predictWhy(), predictKiller(), predictXs().empty() ? 0.f : predictXs().back(),
+                    predictYs().empty() ? 0.f : predictYs().back()));
+            }
             c.hovering = 0;
             if (p && p->m_isBird) queueHover(c);
         }
