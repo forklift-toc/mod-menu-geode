@@ -1,4 +1,3 @@
-
 #include "shared.hpp"
 #include "bot.hpp"
 
@@ -262,7 +261,7 @@ std::string predictFlipNote(bool second, int tick) {
         if (std::abs(t - tick) > 30) continue;
         auto const s = slow.find(obj);
         auto const e = early.find(obj);
-        out += fmt::format(" [t{} id{} x{:.0f} slow{} early{} skip{}]", t, obj->m_objectID, obj->getPositionX(),
+        out += fmt::format(" [t{} id{} x{:.5f} slow{} early{} skip{}]", t, obj->m_objectID, obj->getPositionX(),
             s == slow.end() ? -1 : s->second, e == early.end() ? -1 : e->second,
             second ? static_cast<int>(g_p2Skip.count(obj)) : 0);
     }
@@ -588,7 +587,7 @@ std::string learnedText() {
         held[who] = c.down;
         route += fmt::format("{:.6f} {}\n", c.t, (c.down ? 1 : 0) + (c.p2 ? 2 : 0));
         if (c.down && bot::framePerfect(c.t, c.p2))
-            perfect += fmt::format("P{} at {:.4f}s\n", who + 1, c.t);
+            perfect += fmt::format("P{} at {:.5f}s\n", who + 1, c.t);
     }
     if (route.empty() && orbs.empty()) return "";
     auto pl = PlayLayer::get();
@@ -692,7 +691,7 @@ static int g_handSteps = 0; // physics steps still to record after a click
 static void handNote(char const* what, PlayerObject* p) {
     if (g_hand.size() > 200000) return;
     auto pl = PlayLayer::get();
-    g_hand += fmt::format("{} t {:.4f} x {:.2f} y {:.2f} vy {:.2f} ground {} ringjump {} buffered {}\n",
+    g_hand += fmt::format("{} t {:.5f} x {:.5f} y {:.5f} vy {:.5f} ground {} ringjump {} buffered {}\n",
         what, pl ? static_cast<double>(pl->m_gameState.m_levelTime) : 0.0, p->getPositionX(),
         p->getPositionY(), static_cast<double>(p->m_yVelocity), +p->m_isOnGround,
         +p->m_stateRingJump, +p->m_jumpBuffered);
@@ -853,8 +852,8 @@ static void countEntries(int endTick) {
 std::string predictEntries() {
     std::string out;
     for (auto const& [key, s] : g_entries)
-        out += fmt::format("\nPORTAL id {} at {}: {} entries, x {:.2f}..{:.2f} y {:.2f}..{:.2f}, "
-            "best lived {} ticks after entering at x {:.2f} y {:.2f}",
+        out += fmt::format("\nPORTAL id {} at {}: {} entries, x {:.5f}..{:.5f} y {:.5f}..{:.5f}, "
+            "best lived {} ticks after entering at x {:.5f} y {:.5f}",
             key.first, key.second, s.count, s.minX, s.maxX, s.minY, s.maxY, s.best, s.x, s.y);
     g_entries.clear();
     return out;
@@ -1393,7 +1392,7 @@ std::string predictPortalDepth(PlayLayer* pl, PlayerObject* p) {
             float const len = std::hypot(axis.x, axis.y);
             if (len > 0.f) depth = std::min(depth, (std::min(a1, b1) - std::max(a0, b0)) / len);
         }
-        out += fmt::format(" [id{} x{:.0f} y{:.0f} rot{:.0f} depth {:.3f}]", id, obj->getPositionX(),
+        out += fmt::format(" [id{} x{:.5f} y{:.5f} rot{:.5f} depth {:.5f}]", id, obj->getPositionX(),
             obj->getPositionY(), obj->getRotation(), depth);
     }
     return out;
@@ -2964,14 +2963,14 @@ std::string driftTest(PlayLayer* pl) {
         for (size_t i = 0; i < std::min(xs.size(), g_xs.size()); i++) {
             float const dx = g_xs[i] - xs[i], dy = g_ys[i] - ys[i], dv = g_vys[i] - vys[i];
             if (dx != 0.f || dy != 0.f || dv != 0.f) {
-                result = fmt::format("DRIFT at tick {} dx {:.4f} dy {:.4f} dv {:.4f}", i, dx, dy, dv);
+                result = fmt::format("DRIFT at tick {} dx {:.5f} dy {:.5f} dv {:.5f}", i, dx, dy, dv);
                 break;
             }
         }
         for (size_t i = 0; result == "match" && i < std::min(ys2.size(), g_ys2.size()); i++) {
             float const dy = g_ys2[i] - ys2[i], dv = g_vys2[i] - vys2[i];
             if (dy != 0.f || dv != 0.f)
-                result = fmt::format("P2 DRIFT at tick {} dy {:.4f} dv {:.4f}", i, dy, dv);
+                result = fmt::format("P2 DRIFT at tick {} dy {:.5f} dv {:.5f}", i, dy, dv);
         }
         if (result == "match" && lifeA != lifeB) result = "DIFFERENT END";
         if (static_cast<int>(xs.size()) <= SPLIT) result = "not tested (ended before the split)";
