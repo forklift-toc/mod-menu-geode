@@ -127,8 +127,12 @@ namespace recorder {
     bool busy() { return pending || recording; }
     bool tainted() { return noclipped; }
     void taint() { noclipped = true; }
+    // off: recordings have disagreed with real runs, so the bot and Tree Search
+    // ignore them. Record and the Check readout still work
+    constexpr bool USE_IN_SEARCH = false;
+
     bool changes(GameObject* obj) {
-        if (!finished || recording || pending) return false;
+        if (!USE_IN_SEARCH || !finished || recording || pending) return false;
         if (auto c = changed.find(obj); c != changed.end()) return c->second;
         bool moves = false;
         // rotation alone doesn't count, or every spinning saw would
