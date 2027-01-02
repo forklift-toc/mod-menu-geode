@@ -39,6 +39,8 @@ bool predictSaved();
 
 // Path bot. Follows one path and only tries a new click when that path dies.
 
+void predictWatchFloor(GameObject* obj);
+
 namespace {
     constexpr int HORIZON = 240;  // ticks looked ahead (240 = 1 second)
     constexpr int REPLAN = 48;    // ticks between checks
@@ -979,6 +981,7 @@ namespace bot {
             float const gap = p->m_isUpsideDown ? r.getMinY() - me.getMaxY() : me.getMinY() - r.getMaxY();
             if (std::abs(gap) > 3.f || me.getMaxX() <= r.getMinX() || me.getMinX() >= r.getMaxX()) continue;
             if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, obj->getPosition()).second) trackCount++;
+            predictWatchFloor(obj);
             found += fmt::format(" id {} groups {}", obj->m_objectID, static_cast<int>(obj->m_groupCount));
         }
         return found;
