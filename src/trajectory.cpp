@@ -129,6 +129,35 @@ struct KillZone {
 static std::vector<KillZone> g_zones;
 struct KillBox { cocos2d::CCRect box; float x; GameObject* obj; };
 static std::vector<KillBox> g_boxes; // where moving objects really killed
+// what each toggle orb switched when it was really clicked
+struct ToggleFx { std::vector<GameObject*> off, on; };
+static std::map<GameObject*, ToggleFx> g_toggles;
+static std::set<GameObject*> g_simOff, g_simOn; // state of the current sim run
+static GameObject* g_toggleOrb = nullptr; // clicked for real, effect not read yet
+static std::map<GameObject*, bool> g_toggleBefore;
+static PlayLayer* g_toggleLayer = nullptr;
+static void watchToggle(PlayLayer* pl, GameObject* orb) {
+    if (pl != g_toggleLayer) { g_toggles.clear(); g_toggleLayer = pl; }
+    g_toggleBefore.clear();
+    for (auto o : CCArrayExt<GameObject*>(pl->m_objects))
+        if (o->m_groupCount > 0) g_toggleBefore[o] = o->m_isGroupDisabled;
+    g_toggleOrb = orb;
+}
+static void readToggle(PlayLayer* pl) {
+    if (!g_toggleOrb || pl != g_toggleLayer) return;
+    ToggleFx fx;
+    bool usable = true;
+    for (auto const& [o, was] : g_toggleBefore) {
+        if (o->m_isGroupDisabled == was) continue;
+        if (!was) { fx.off.push_back(o); continue; }
+        // switched on: only hazards can be simulated, a new solid keeps the old stop
+        if (o->m_objectType == GameObjectType::Solid) usable = false;
+        if (o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::AnimatedHazard) fx.on.push_back(o);
+    }
+    // nothing changed (reloaded, or a delayed spawn): learn nothing
+    if (usable && (!fx.off.empty() || !fx.on.empty())) g_toggles[g_toggleOrb] = fx;
+    g_toggleOrb = nullptr;
+}
 // floor and ceiling the game really set after each dual portal
 static std::map<GameObject*, std::pair<float, float>> g_dualBounds;
 static GameObject* g_dualEntered = nullptr; // real entry, limits not read yet
@@ -749,6 +778,7 @@ class $modify(TrajectoryPlayer, PlayerObject) {
         double oldY = m_yVelocity;
         bool oldFlip = m_isUpsideDown;
         bool const armed = m_stateRingJump;
+        if (real && !g_simulating && armed && object->m_objectID == 1594) watchToggle(pl, object); // before it switches
         PlayerObject::ringJump(object, skipCheck);
         if (real && !g_simulating && object->m_isMultiActivate && armed
             && (!m_stateRingJump || m_yVelocity != oldY || m_isUpsideDown != oldFlip)) {
@@ -977,6 +1007,7 @@ static int platformContact(float foot, float head, float top, float bottom, bool
 // solids the simulation handles itself, at their predicted position
 static bool ghosted(PlayerObject* p, GameObject* obj) {
     if (!g_predicting) return false;
+    if (g_simOff.count(obj)) return true;
     auto type = obj->m_objectType;
     if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
         type != GameObjectType::AnimatedHazard) return false;
@@ -1068,6 +1099,15 @@ class $modify(TrajectoryGuard, GJBaseGameLayer) {
             if (g_predicting && id == 1751 && player->m_isDart
                 && (g_pressTick < 0 || g_simTick != g_pressTick)) return;
             // dash, trigger and teleport orbs can't be predicted safely
+            if (id == 1594 && g_toggleLayer == PlayLayer::get()) {
+                if (auto fx = g_toggles.find(object); fx != g_toggles.end()) {
+                    g_used.insert(object);
+                    g_usedAt[object] = g_simTick;
+                    g_simOff.insert(fx->second.off.begin(), fx->second.off.end());
+                    g_simOn.insert(fx->second.on.begin(), fx->second.on.end());
+                    return;
+                }
+            }
             if (id == 1594 || id == 3027) { // dash orbs are no longer refused
                 g_stopWhy = id == 1594 ? "toggle orb" : "teleport orb"; g_fakeStop = true; return;
             }
@@ -1576,6 +1616,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         if (g_fakePlayer && player == g_fakePlayer) {
             // GD's anti-cheat spike at level start is not a real hazard
             if (obj && obj == m_anticheatSpike) return;
+            if (obj && g_simOff.count(obj)) return;
             g_killer = obj ? obj->m_objectID : 0;
             g_killObj = obj;
             g_fakeDead = true;
@@ -1670,6 +1711,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_fakeHold = hold;
         g_used.clear();
         g_usedAt.clear();
+        readToggle(this);
+        g_simOff.clear();
+        g_simOn.clear();
         g_late.clear();
         g_tpX = -1e9f;
         g_ringClickTick = -1;
@@ -2551,10 +2595,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
             // still saws: don't rely on the game's collision call to report them
             auto const body2 = fake->getObjectRect();
             for (auto o : saws) {
-                if (o->m_isNoTouch || o->m_isGroupDisabled || bot::isMover(o)) continue;
+                if (o->m_isNoTouch || o->m_isGroupDisabled || g_simOff.count(o) || bot::isMover(o)) continue;
                 if (std::abs(o->getPositionX() - fake->getPositionX()) > roundRadius(o) + 60.f) continue;
                 if (touches(body2, o)) { g_fakeDead = true; g_killer = o->m_objectID; g_killObj = o; }
             }
+            for (auto o : g_simOn)
+                if (!o->m_isNoTouch && std::abs(o->getPositionX() - fake->getPositionX()) < 90.f
+                    && fake->getObjectRect().intersectsRect(o->getObjectRect())) { g_fakeDead = true; g_killer = o->m_objectID; g_killObj = o; }
             // Upside down at full speed with nothing above: the player flies out of
             // the level. That takes seconds, longer than the search looks ahead, so
             // without this the route there counts as safe
@@ -2613,7 +2660,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_predicting = false;
         if (path) path->push_back(fake->getPosition());
         // a saved state holds one player only, so past a dual portal we replay
-        if (g_saveSlot >= 0 && !twinOn && !g_fakeDead && !g_fakeStop) {
+        if (g_saveSlot >= 0 && !twinOn && g_simOff.empty() && g_simOn.empty() && !g_fakeDead && !g_fakeStop) {
             auto& to = slots[g_saveSlot];
             if (!to.player) {
                 if (auto p = PlayerObject::create(1, 1, this, m_objectLayer, true)) {
