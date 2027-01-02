@@ -798,56 +798,6 @@ namespace {
                 upTo = before;
             }
         }
-        // ship: before playing anything, carry many heights and speeds forward in
-        // the sim alone, and only commit the start of the line that gets furthest
-        if (!stopped && !chunks.back().split && !pl->m_gameState.m_isDualMode && pl->m_player1->m_isShip) {
-            int const k = bot::tickScale();
-            int const from = std::max(24 * k, upTo / 2), seg = 12 * k, goal = from + 2 * CHUNK * k;
-            bool const startHeld = chunks.back().lane[cur].startHeld;
-            std::vector<int> head;
-            for (int x : flips) if (x < from) head.push_back(x);
-            std::vector<std::vector<int>> live{head};
-            std::vector<int> deepest = flips;
-            int reached = end;
-            simulating = true;
-            for (int t = from; t < goal && !live.empty(); t += seg) {
-                std::vector<std::vector<int>> next;
-                std::set<std::pair<int, int>> taken; // one route per height and speed
-                for (auto const& route : live) {
-                    for (bool hold : {false, true}) {
-                        auto child = route;
-                        bool const held = startHeld != (child.size() % 2 == 1);
-                        if (held != hold) child.push_back(t);
-                        bool halt = false;
-                        points.clear();
-                        int const lived = predictPlan(pl, t + seg, child, nullptr, nullptr, nullptr, &halt);
-                        if (lived > reached) { reached = lived; deepest = child; }
-                        if (lived < t + seg || halt || predictYs().empty() || predictVys().empty()) continue;
-                        std::pair<int, int> const key{static_cast<int>(std::lround(predictYs().back() / 3.f)),
-                            static_cast<int>(std::lround(predictVys().back() * 2.f))};
-                        if (taken.insert(key).second) next.push_back(std::move(child));
-                    }
-                }
-                // too many: keep an even spread, not just the first ones
-                constexpr size_t WIDTH = 48;
-                if (next.size() > WIDTH) {
-                    std::vector<std::vector<int>> spread;
-                    for (size_t i = 0; i < WIDTH; i++) spread.push_back(std::move(next[i * next.size() / WIDTH]));
-                    next = std::move(spread);
-                }
-                live = std::move(next);
-            }
-            note(fmt::format("SIM BRANCH from tick {}: reached {} of {} (was {}), {} routes left", from, reached, goal, end, live.size()));
-            flips = deepest;
-            if (reached > end) { // only shorten the commit if branching found something
-                end = got = reached;
-                upTo = std::min(upTo, std::max(24 * k, reached - 120 * k));
-            }
-            // the checks below read the traces of the route being played
-            points.clear();
-            predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
-            simulating = false;
-        }
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
@@ -1102,7 +1052,7 @@ namespace {
         // about to throw this search away: play the start of a long route first
         // robot: not before the finer passes, or timings are never tried
         bool const robotCoarse = (cur ? pl->m_player2 : pl->m_player1)->m_isRobot && c.dec > 1;
-        if (!robotCoarse && playFarthest(pl, c, precise() ? CHUNK / 4 : CHUNK / 2)) return;
+        if (!robotCoarse && playFarthest(pl, c, CHUNK / 2)) return;
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
         // finest pass. Not for wave, where single ticks do matter
         auto game = PlayLayer::get();
@@ -1207,8 +1157,7 @@ namespace {
         else wallHits++;
         // falling away at full speed is also set up long before it shows
         bool const flung = std::abs(failed.vy) >= 14.f;
-        (void)flung;
-        int extra = 0; // one checkpoint at a time: jumping further threw away good precise inputs
+        int extra = failed.flies || flung ? std::min(wallHits, 3) : 0;
         // a chunk that only moved a few ticks holds no real choice: go back past it
         // chunks from before the 2-player part only ever fill lane 0: their lane 1
         // is always empty and would drop every one of them, back to the start
