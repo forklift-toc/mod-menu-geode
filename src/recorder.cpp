@@ -226,7 +226,7 @@ class $modify(RecPlayLayer, PlayLayer) {
             label = CCLabelBMFont::create("", "chatFont.fnt");
             label->setScale(0.6f);
             auto win = CCDirector::get()->getWinSize();
-            label->setPosition({win.width / 2, win.height - 60.f});
+            label->setPosition({win.width / 2, win.height - 80.f}); // the search label sits at -60
             this->addChild(label, 1000);
         }
         if (!label) return;
