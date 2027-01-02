@@ -1052,7 +1052,7 @@ namespace {
         // about to throw this search away: play the start of a long route first
         // robot: not before the finer passes, or timings are never tried
         bool const robotCoarse = (cur ? pl->m_player2 : pl->m_player1)->m_isRobot && c.dec > 1;
-        if (!robotCoarse && playFarthest(pl, c, CHUNK / 2)) return;
+        if (!robotCoarse && playFarthest(pl, c, precise() ? CHUNK / 4 : CHUNK / 2)) return;
         // nothing lasts even 0.2 s from here: the mistake is earlier, so skip the
         // finest pass. Not for wave, where single ticks do matter
         auto game = PlayLayer::get();
@@ -1157,7 +1157,8 @@ namespace {
         else wallHits++;
         // falling away at full speed is also set up long before it shows
         bool const flung = std::abs(failed.vy) >= 14.f;
-        int extra = failed.flies || flung ? std::min(wallHits, 3) : 0;
+        (void)flung;
+        int extra = 0; // one checkpoint at a time: jumping further threw away good precise inputs
         // a chunk that only moved a few ticks holds no real choice: go back past it
         // chunks from before the 2-player part only ever fill lane 0: their lane 1
         // is always empty and would drop every one of them, back to the start
