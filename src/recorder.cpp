@@ -21,6 +21,7 @@ namespace {
     float worst = 0.f;
     std::vector<std::string> misses; // first mismatch of up to 20 objects
     std::unordered_map<GameObject*, bool> missed;
+    std::unordered_map<GameObject*, int> strikes; // times a replay disagreed
 
     void say(char const* text) { Notification::create(text, NotificationIcon::Info, 2.f)->show(); }
 
@@ -32,6 +33,7 @@ namespace {
         worst = 0.f;
         misses.clear();
         missed.clear();
+        strikes.clear();
     }
 
     int timeNow(PlayLayer* pl) { return static_cast<int>(std::lround(pl->m_gameState.m_levelTime * 240.0)); }
@@ -53,6 +55,8 @@ namespace {
 
     void record(PlayLayer* pl) {
         int const t = timeNow(pl);
+        // the first frame is not settled yet: objects sit a few units off
+        if (t <= 0) return;
         lastTime = t;
         nearby(pl, [t](GameObject* obj) {
             auto s = look(obj, t);
@@ -86,14 +90,19 @@ namespace {
 
     void compare(PlayLayer* pl) {
         int const t = timeNow(pl);
-        if (t > lastTime) return;
+        if (t <= 0 || t > lastTime) return;
         nearby(pl, [t, pl](GameObject* obj) {
             Sample was;
             if (!recorded(obj, t, was)) return;
             auto pos = obj->getPosition();
             float const diff = std::hypot(pos.x - was.x, pos.y - was.y);
             checked++;
-            if (diff > 3.f || was.off != obj->m_isGroupDisabled) wrong++;
+            if (diff > 3.f || was.off != obj->m_isGroupDisabled) {
+                wrong++;
+                // it behaves differently on a real run (follows the player, touch
+                // or random trigger): stop trusting the recording for this one
+                if (++strikes[obj] >= 3) changed[obj] = false;
+            }
             worst = std::max(worst, diff);
             if ((diff > 3.f || was.off != obj->m_isGroupDisabled) && misses.size() < 20 && !missed.count(obj)) {
                 missed[obj] = true;
@@ -125,8 +134,8 @@ namespace recorder {
         // rotation alone doesn't count, or every spinning saw would
         if (auto it = timeline.find(obj); it != timeline.end())
             for (auto const& s : it->second)
-                moves = moves || std::abs(s.x - it->second.front().x) > 0.5f
-                    || std::abs(s.y - it->second.front().y) > 0.5f || s.off != it->second.front().off;
+                moves = moves || std::abs(s.x - it->second.front().x) > 1.f
+                    || std::abs(s.y - it->second.front().y) > 1.f || s.off != it->second.front().off;
         return changed[obj] = moves;
     }
     bool at(GameObject* obj, int t, float& x, float& y, bool& off) {
@@ -137,14 +146,14 @@ namespace recorder {
         off = s.off;
         return true;
     }
-    // does the recording put it somewhere else, or toggle it, at or after t?
+    // does the recording move or toggle it within 2.5 s of t?
     bool differsAfter(GameObject* obj, int t, float x, float y, bool off) {
         if (!changes(obj)) return false;
         auto const& list = timeline[obj];
         auto it = std::upper_bound(list.begin(), list.end(), t,
             [](int v, Sample const& s) { return v < s.t; });
         if (it != list.begin()) --it;
-        for (; it != list.end(); ++it)
+        for (; it != list.end() && it->t <= t + 600; ++it)
             if (std::abs(it->x - x) > 1.f || std::abs(it->y - y) > 1.f || it->off != off) return true;
         return false;
     }
