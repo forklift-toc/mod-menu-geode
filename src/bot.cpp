@@ -970,6 +970,19 @@ namespace {
 
 namespace bot {
     std::vector<Mover> const& movers() { return moving; }
+    std::string learnFloor(PlayerObject* p) {
+        std::string found;
+        auto const me = p->getObjectRect();
+        for (auto obj : close) {
+            if (obj->m_objectType != GameObjectType::Solid || obj->m_isGroupDisabled) continue;
+            auto const r = obj->getObjectRect();
+            float const gap = p->m_isUpsideDown ? r.getMinY() - me.getMaxY() : me.getMinY() - r.getMaxY();
+            if (std::abs(gap) > 3.f || me.getMaxX() <= r.getMinX() || me.getMinX() >= r.getMaxX()) continue;
+            if (trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, obj->getPosition()).second) trackCount++;
+            found += fmt::format(" id {} groups {}", obj->m_objectID, static_cast<int>(obj->m_groupCount));
+        }
+        return found;
+    }
     void lookForMovers(PlayLayer* pl) { findMovers(pl); }
     bool isMover(GameObject* obj) { return movingSet.count(obj) > 0; }
     CCPoint shift(Mover const& m, float, int ticks) {
@@ -1451,4 +1464,4 @@ class $modify(DumpMenu, MenuLayer) {
         return true;
     }
 };
-#endif
+#endif 
