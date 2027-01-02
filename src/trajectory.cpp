@@ -343,6 +343,32 @@ std::string predictPadNote(GameObject* obj) {
 static float g_deadW = 0.f, g_deadH = 0.f; // hidden player's hitbox where it last died
 cocos2d::CCPoint predictDeadSize() { return {g_deadW, g_deadH}; }
 void predictKillZone(float x, float y, bool floor) { g_zones.push_back({y, x - 150.f, x + 600.f, floor}); }
+// platforms that sink under the player: how far they had dropped, each tick
+// after landing, measured on the real player
+struct Sink { cocos2d::CCRect rest; std::vector<float> drop; int realTick = -1; };
+static std::map<GameObject*, Sink> g_sinks;
+static std::map<GameObject*, int> g_simSink; // ticks ridden in this sim run
+static PlayLayer* g_sinkLayer = nullptr;
+static bool standsOn(PlayerObject* p, cocos2d::CCRect const& r, float slack) {
+    auto const me = p->getObjectRect();
+    float const gap = p->m_isUpsideDown ? r.getMinY() - me.getMaxY() : me.getMinY() - r.getMaxY();
+    return std::abs(gap) <= slack && me.getMaxX() > r.getMinX() && me.getMinX() < r.getMaxX();
+}
+void predictWatchFloor(GameObject* obj) {
+    if (g_sinkLayer != PlayLayer::get()) { g_sinks.clear(); g_sinkLayer = PlayLayer::get(); }
+    // back up by what it has already sunk, so the rest position is the start one
+    auto r = obj->getObjectRect();
+    r.origin.y += obj->m_startPosition.y - obj->getPositionY();
+    g_sinks.try_emplace(obj, Sink{r});
+}
+void predictRealFloor(PlayerObject* p) {
+    if (g_sinkLayer != PlayLayer::get()) return;
+    for (auto& [obj, s] : g_sinks) {
+        if (!p->m_isOnGround || !standsOn(p, obj->getObjectRect(), 3.f)) { s.realTick = -1; continue; }
+        size_t const n = static_cast<size_t>(++s.realTick);
+        if (n == s.drop.size()) s.drop.push_back(s.rest.getMinY() - obj->getObjectRect().getMinY());
+    }
+}
 void predictForgetZones() { g_zones.clear(); g_boxes.clear(); }
 void predictKillBox(GameObject* obj, float x) { g_boxes.push_back({obj->getObjectRect(), x, obj}); }
 // one place only: a death with no killer says nothing about the rest of the level
@@ -1007,7 +1033,7 @@ static int platformContact(float foot, float head, float top, float bottom, bool
 // solids the simulation handles itself, at their predicted position
 static bool ghosted(PlayerObject* p, GameObject* obj) {
     if (!g_predicting) return false;
-    if (g_simOff.count(obj)) return true;
+    if (g_simOff.count(obj) || (g_sinkLayer == PlayLayer::get() && g_sinks.count(obj))) return true;
     auto type = obj->m_objectType;
     if (type != GameObjectType::Solid && type != GameObjectType::Hazard &&
         type != GameObjectType::AnimatedHazard) return false;
@@ -1714,6 +1740,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         readToggle(this);
         g_simOff.clear();
         g_simOn.clear();
+        g_simSink.clear();
         g_late.clear();
         g_tpX = -1e9f;
         g_ringClickTick = -1;
@@ -2592,6 +2619,24 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                     } else { g_fakeDead = true; g_killer = m.obj->m_objectID; g_killObj = m.obj; }
                 }
             }
+            // learned sinking platforms: stand on them where they will be
+            if (g_sinkLayer == this) for (auto const& [obj, s] : g_sinks) {
+                if (s.drop.empty() || fake->m_isDart || obj->m_isGroupDisabled) continue;
+                auto const ridden = g_simSink.find(obj);
+                size_t const n = ridden == g_simSink.end() ? 0 : static_cast<size_t>(ridden->second);
+                auto r = s.rest;
+                r.origin.y -= s.drop[std::min(n, s.drop.size() - 1)];
+                bool const flip = fake->m_isUpsideDown;
+                double const fall = flip ? -fake->m_yVelocity : fake->m_yVelocity;
+                if (fall > 0.0 || !standsOn(fake, r, ridden == g_simSink.end() ? 6.f : 2.f)) continue;
+                auto const me = fake->getObjectRect();
+                float const move = flip ? r.getMinY() - me.getMaxY() : r.getMaxY() - me.getMinY();
+                fake->setPosition({fake->getPositionX(), fake->getPositionY() + move});
+                fake->m_position.y = fake->getPositionY();
+                fake->m_yVelocity = 0;
+                fake->m_isOnGround = true;
+                g_simSink[obj] = static_cast<int>(n) + 1;
+            }
             // still saws: don't rely on the game's collision call to report them
             auto const body2 = fake->getObjectRect();
             for (auto o : saws) {
@@ -2660,7 +2705,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
         g_predicting = false;
         if (path) path->push_back(fake->getPosition());
         // a saved state holds one player only, so past a dual portal we replay
-        if (g_saveSlot >= 0 && !twinOn && g_simOff.empty() && g_simOn.empty() && !g_fakeDead && !g_fakeStop) {
+        if (g_saveSlot >= 0 && !twinOn && g_simOff.empty() && g_simOn.empty() && g_sinks.empty() && !g_fakeDead && !g_fakeStop) {
             auto& to = slots[g_saveSlot];
             if (!to.player) {
                 if (auto p = PlayerObject::create(1, 1, this, m_objectLayer, true)) {
