@@ -1425,7 +1425,8 @@ namespace {
             // every 4th press first, then the gaps: same presses, but a wide
             // window is found sooner. Whole level pops from the back, so reversed
             for (int pass = 0; pass < 2; pass++)
-                for (int t = ring - 3 * k; t <= ring + 24 * k; t += stride) {
+                // every step right around the orb (frame perfects), wider further out
+                for (int t = ring - 3 * k; t <= ring + 24 * k; t += std::abs(t - ring) <= 3 * k ? 1 : stride) {
                     bool const coarse = (t - (ring - 3 * k)) % (4 * stride) == 0;
                     if (coarse == (pass == (whole ? 1 : 0))) press(t, predictDashAt(ring), false, predictMultiAt(ring));
                 }
