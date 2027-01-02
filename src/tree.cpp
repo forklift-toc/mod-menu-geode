@@ -2362,6 +2362,7 @@ class $modify(TreePlayer, PlayerObject) {
                         && (std::abs(y - simY[i]) > 0.5f || std::abs(vy - simVy[i]) > 0.5f || (state != simState[i] && !flagOnly))) {
                         mismatched = true;
                         note(fmt::format("MISMATCH tick {} x {:.5f} dashing {}", tickNo, getPositionX(), +m_isDashing));
+                        if (m_isOnGround) note("  FLOOR" + bot::learnFloor(this));
                         note(fmt::format("  slope on {} was {} angle {:.5f} slopeVel {:.5f} curYVel {:.5f}",
                             +m_isOnSlope, +m_wasOnSlope, static_cast<float>(m_slopeAngle),
                             static_cast<float>(m_slopeVelocity), static_cast<float>(m_currentSlopeYVelocity)));
