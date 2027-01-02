@@ -355,6 +355,7 @@ static bool standsOn(PlayerObject* p, cocos2d::CCRect const& r, float slack) {
     return std::abs(gap) <= slack && me.getMaxX() > r.getMinX() && me.getMinX() < r.getMaxX();
 }
 void predictWatchFloor(GameObject* obj) {
+    if (obj->m_groupCount == 0) return; // no group, nothing can move it
     if (g_sinkLayer != PlayLayer::get()) { g_sinks.clear(); g_sinkLayer = PlayLayer::get(); }
     // back up by what it has already sunk, so the rest position is the start one
     auto r = obj->getObjectRect();
