@@ -1,4 +1,6 @@
-// Records where objects really are over one noclip pass, then checks later runs against it.
+// Records where objects are over a noclip pass, then plays a second noclip pass to
+// check it. Only objects that did the same thing both times are used by the bot and
+// Tree Search, and one that later disagrees with a real run is dropped too.
 #include "bot.hpp"
 #include <Geode/ui/Notification.hpp>
 #include <Geode/modify/PauseLayer.hpp>
@@ -6,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace geode::prelude;
 
@@ -15,6 +18,8 @@ namespace {
     std::unordered_map<GameObject*, std::vector<Sample>> timeline;
     std::unordered_map<GameObject*, bool> changed; // cache for changes()
     bool pending = false, recording = false, finished = false;
+    bool verifying = false; // second pass (recording stays true for it)
+    std::unordered_set<GameObject*> seen, bad; // checked against the record, failed
     // this attempt used noclip, so it proves nothing, even after Stop
     bool noclipped = false;
     int lastTime = 0, checked = 0, wrong = 0;
@@ -28,8 +33,18 @@ namespace {
     void forget() {
         timeline.clear();
         changed.clear();
-        pending = recording = finished = false;
+        pending = recording = finished = verifying = false;
+        seen.clear();
+        bad.clear();
         lastTime = checked = wrong = 0;
+        worst = 0.f;
+        misses.clear();
+        missed.clear();
+        strikes.clear();
+    }
+
+    void resetCounts() {
+        checked = wrong = 0;
         worst = 0.f;
         misses.clear();
         missed.clear();
@@ -97,11 +112,12 @@ namespace {
             auto pos = obj->getPosition();
             float const diff = std::hypot(pos.x - was.x, pos.y - was.y);
             checked++;
+            seen.insert(obj);
             if (diff > 3.f || was.off != obj->m_isGroupDisabled) {
                 wrong++;
-                // it behaves differently on a real run (follows the player, touch
-                // or random trigger): stop trusting the recording for this one
-                if (++strikes[obj] >= 3) changed[obj] = false;
+                // it doesn't repeat itself (follows the player, touch or random
+                // trigger): never trust the recording for this one
+                if (++strikes[obj] >= 3) bad.insert(obj);
             }
             worst = std::max(worst, diff);
             if ((diff > 3.f || was.off != obj->m_isGroupDisabled) && misses.size() < 20 && !missed.count(obj)) {
@@ -116,7 +132,15 @@ namespace {
 
     void stopRecording(PlayLayer* pl) {
         recording = false;
+        if (!verifying) { // first pass done: play it again and compare
+            verifying = pending = true;
+            resetCounts();
+            say("Now checking it. Let this second pass run");
+            return;
+        }
+        verifying = false;
         finished = true;
+        resetCounts(); // from here the numbers are about real runs
         if (pl->m_player1) pl->m_player1->setVisible(true);
         if (pl->m_player2) pl->m_player2->setVisible(true);
         say("Recording saved. Restart and play to check it");
@@ -127,12 +151,8 @@ namespace recorder {
     bool busy() { return pending || recording; }
     bool tainted() { return noclipped; }
     void taint() { noclipped = true; }
-    // off: recordings have disagreed with real runs, so the bot and Tree Search
-    // ignore them. Record and the Check readout still work
-    constexpr bool USE_IN_SEARCH = false;
-
     bool changes(GameObject* obj) {
-        if (!USE_IN_SEARCH || !finished || recording || pending) return false;
+        if (!finished || recording || pending || !seen.count(obj) || bad.count(obj)) return false;
         if (auto c = changed.find(obj); c != changed.end()) return c->second;
         bool moves = false;
         // rotation alone doesn't count, or every spinning saw would
@@ -220,7 +240,11 @@ class $modify(RecPlayLayer, PlayLayer) {
         if (recording) {
             m_player1->setVisible(false);
             if (m_player2) m_player2->setVisible(false);
-            record(this);
+            if (!verifying) record(this);
+            else {
+                compare(this);
+                if (timeNow(this) >= lastTime) ::stopRecording(this);
+            }
         } else if (finished && !m_player1->m_isDead) {
             compare(this);
         }
@@ -235,8 +259,9 @@ class $modify(RecPlayLayer, PlayLayer) {
         }
         if (!label) return;
         label->setVisible(recording || finished);
-        if (recording) label->setString(fmt::format("Recording: {} objects", timeline.size()).c_str());
-        else if (finished) label->setString(fmt::format("Check: {} compared, {} off, worst {:.1f}", checked, wrong, worst).c_str());
+        if (verifying) label->setString(fmt::format("Checking pass: {} off, {} dropped", wrong, bad.size()).c_str());
+        else if (recording) label->setString(fmt::format("Recording: {} objects", timeline.size()).c_str());
+        else if (finished) label->setString(fmt::format("Check: {} compared, {} off, worst {:.1f}, {} dropped", checked, wrong, worst, bad.size()).c_str());
     }
 
     void resetLevel() {
@@ -247,7 +272,11 @@ class $modify(RecPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
-        if (recording) ::stopRecording(this);
+        if (recording) {
+            bool const first = !verifying;
+            ::stopRecording(this);
+            if (first) return; // restart for the checking pass, no end screen
+        }
         PlayLayer::levelComplete();
     }
 
