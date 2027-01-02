@@ -244,7 +244,7 @@ namespace {
                 }
                 if (obj->m_objectType == GameObjectType::Decoration) return;
                 // recorded movers are known much further ahead
-                if (dx > -100.f && (dx < 1200.f || (dx < 4000.f && recorder::changes(obj))))
+                if (dx > -100.f && (dx < 1200.f || (dx < 1600.f && recorder::changes(obj))))
                     close.push_back(obj);
             };
             // wide enough for both travel directions
@@ -323,9 +323,10 @@ namespace {
                     willMove = std::abs(it->second.x - pos.x) > 1.f || std::abs(it->second.y - pos.y) > 1.f;
             }
             // from a noclip recording: moves or toggles within the next 2.5 s
-            bool const taped = recorder::changes(obj);
-            if (taped && !willMove)
-                willMove = recorder::differsAfter(obj, nowKey, pos.x, pos.y, obj->m_isGroupDisabled);
+            // one that stays put for now is left to the game's own collision:
+            // every mover listed here is checked on every simulated tick
+            bool const taped = recorder::differsAfter(obj, nowKey, pos.x, pos.y, obj->m_isGroupDisabled);
+            if (taped) willMove = true;
             if (w.hot > 0 || known || taped) {
                 if ((w.hot > 0 || known) && trackCount < MAX_TRACK && tracks[obj].insert_or_assign(nowKey, pos).second) trackCount++;
                 moving.push_back({obj, w.vel});
