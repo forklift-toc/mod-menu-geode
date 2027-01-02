@@ -33,6 +33,8 @@ namespace bot {
     inline bool split(PlayLayer* pl) {
         return pl && pl->m_levelSettings->m_twoPlayerMode && pl->m_gameState.m_isDualMode && pl->m_player2;
     }
+    // the floor under p moved where the sim had it still: start tracking it
+    std::string learnFloor(PlayerObject* p);
     struct Mover {
         GameObject* obj;
         cocos2d::CCPoint vel; // units per second, measured from how it moved lately
