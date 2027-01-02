@@ -2108,9 +2108,10 @@ namespace {
         unsigned const parentStamp = n.stamp;
         predictResume(resume, noSaves ? -1 : depth % SLOTS);
         int got = predictPlan(pl, end, flips, &y, &vy, &flags, &stopped);
-        // now and then run a resumed try again from the start. If they differ,
-        // saved states lose something here: stop using them for this chunk
-        if (resume >= 0 && ++c.resumed % 64 == 0) {
+        // now and then, and each time a resumed try first gets half a second
+        // deeper, run it again from the start. If they differ, saved states lose
+        // something here: stop using them for this chunk
+        if (resume >= 0 && (++c.resumed % 64 == 0 || got / (120 * k) > c.best / (120 * k))) {
             float y2 = 0.f, vy2 = 0.f;
             int flags2 = 0;
             bool stop2 = false;
@@ -2120,6 +2121,31 @@ namespace {
                 note(fmt::format("DRIFT resumed at {}: lived {} vs {} y {:.5f} vs {:.5f} vy {:.5f} vs {:.5f} flags {} vs {}",
                     from, got, full, y, y2, vy, vy2, flags, flags2));
                 c.replayOnly = true;
+                // everything grown from saved states may be fiction: a path
+                // thousands of ticks long that really dies at once. Start the
+                // chunk again from its root, by full replays only
+                if (!c.todo.empty()) {
+                    c.todo.erase(c.todo.begin() + 1, c.todo.end());
+                    auto& root = c.todo.front();
+                    root.next = root.lived = root.step = 0;
+                    root.slot = -1;
+                    root.grew = false;
+                }
+                c.seen.clear();
+                c.shelf.clear();
+                c.orbs.clear();
+                c.late.clear();
+                c.spams.clear();
+                c.spamSeen.clear();
+                c.orbSeen.clear();
+                c.orbCount.clear();
+                c.bestFlips.clear();
+                c.best = c.stale = c.jumps = c.dry = 0;
+                farthest = 0;
+                simulating = false;
+                c.sims++;
+                total++;
+                return; // n is gone
             }
             got = full; y = y2; vy = vy2; flags = flags2; stopped = stop2;
         }
