@@ -839,8 +839,10 @@ namespace {
             }
             note(fmt::format("SIM BRANCH from tick {}: reached {} of {} (was {}), {} routes left", from, reached, goal, end, live.size()));
             flips = deepest;
-            if (reached > end) end = got = reached;
-            upTo = std::min(upTo, std::max(24 * k, reached - 120 * k));
+            if (reached > end) { // only shorten the commit if branching found something
+                end = got = reached;
+                upTo = std::min(upTo, std::max(24 * k, reached - 120 * k));
+            }
             // the checks below read the traces of the route being played
             points.clear();
             predictPlan(pl, end + 1, flips, nullptr, nullptr, nullptr, &stopped);
