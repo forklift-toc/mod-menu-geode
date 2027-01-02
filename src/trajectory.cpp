@@ -2638,6 +2638,29 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
                 fake->m_isOnGround = true;
                 g_simSink[obj] = static_cast<int>(n) + 1;
             }
+            // wall hit: a still solid inside the small inner box kills. The game's
+            // collision call doesn't always report it on the hidden player
+            if (!fake->m_isDart) {
+                static PlayLayer* wallLayer = nullptr;
+                static std::vector<std::pair<float, GameObject*>> walls; // by x
+                if (wallLayer != this) {
+                    wallLayer = this;
+                    walls.clear();
+                    for (auto o : CCArrayExt<GameObject*>(m_objects))
+                        if (o->m_objectType == GameObjectType::Solid) walls.emplace_back(o->getPositionX(), o);
+                    std::sort(walls.begin(), walls.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+                }
+                auto const core = fake->getObjectRect(0.3f, 0.3f);
+                float const px = fake->getPositionX();
+                for (auto it = std::lower_bound(walls.begin(), walls.end(), px - 200.f,
+                        [](auto const& a, float x) { return a.first < x; });
+                    it != walls.end() && it->first <= px + 200.f; ++it) {
+                    auto o = it->second;
+                    if (o->m_isNoTouch || o->m_isPassable || o->m_isGroupDisabled || g_simOff.count(o)
+                        || bot::isMover(o)) continue;
+                    if (core.intersectsRect(o->getObjectRect())) { g_fakeDead = true; g_killer = o->m_objectID; g_killObj = o; }
+                }
+            }
             // still saws: don't rely on the game's collision call to report them
             auto const body2 = fake->getObjectRect();
             for (auto o : saws) {
