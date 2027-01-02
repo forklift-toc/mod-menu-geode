@@ -1845,14 +1845,15 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
     void trajDraw(CCDrawNode* d, std::vector<CCPoint> const& pts, bool died, ccColor4F col) {
         if (pts.size() < 2) return;
-        // draw at most ~220 segments, long lines don't need every point
-        size_t stride = std::max<size_t>(1, pts.size() / 220);
+        // skip points by distance, not count, or repeated jumps turn into zigzags
         size_t prev = 0;
-        for (size_t i = stride; i < pts.size(); i += stride) {
+        for (size_t i = 1; i < pts.size(); i++) {
+            if (i + 1 < pts.size()
+                && std::abs(pts[i].x - pts[prev].x) < 6.f
+                && std::abs(pts[i].y - pts[prev].y) < 6.f) continue;
             d->drawSegment(pts[prev], pts[i], 0.8f, col);
             prev = i;
         }
-        if (prev + 1 < pts.size()) d->drawSegment(pts[prev], pts.back(), 0.8f, col);
         if (died) {
             // player hitbox where the path dies
             auto r = m_fields->fake->getObjectRect();
