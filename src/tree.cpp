@@ -798,6 +798,24 @@ namespace {
                 upTo = before;
             }
         }
+        // ship: choose the speed to hand to the next search. Normally the calmest
+        // point of the route, so it can still steer. Each time a later chunk died
+        // from here, switch between the fastest and the calmest point
+        if (!stopped && !chunks.back().split && !pl->m_gameState.m_isDualMode && pl->m_player1->m_isShip) {
+            auto const& vys = predictVys();
+            int const hi = std::min(upTo, static_cast<int>(vys.size()) - 1);
+            int const lo = std::max(48 * bot::tickScale(), upTo / 2);
+            if (lo < hi) {
+                bool const fast = chunks.back().dead.size() % 2 == 1;
+                int pick = hi;
+                for (int t = hi - 1; t >= lo; t--) {
+                    float const a = std::abs(vys[t]), b = std::abs(vys[pick]);
+                    if (fast ? a > b : a < b) pick = t;
+                }
+                note(fmt::format("SHIP commit tick {} vy {:.5f} ({})", pick, vys[pick], fast ? "fast" : "calm"));
+                upTo = pick;
+            }
+        }
         // don't play into a state the next chunk already failed from
         {
             auto const& xs = predictXs();
