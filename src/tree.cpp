@@ -2259,6 +2259,8 @@ namespace tree {
     }
 }
 
+void predictRealFloor(PlayerObject* p);
+
 class $modify(TreePlayer, PlayerObject) {
     void update(float dt) {
         auto pl = PlayLayer::get();
@@ -2339,6 +2341,7 @@ class $modify(TreePlayer, PlayerObject) {
                     && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) < 0.05f;
                 if (std::abs(y - simY[i]) > 2.f || (((state ^ simState[i]) & 2) && !flagOnly)
                     || (m_isShip && std::abs(static_cast<float>(m_yVelocity) - simVy[i]) > 0.5f)) drifted = true;
+                predictRealFloor(this);
                 // every tick, so a small error or a short mode change can't hide
                 if (logging()) note(fmt::format(
                     "TRACE t {} x {:.5f} mode {} mini {} | sim y {:.5f} vy {:.5f} st {} | real y {:.5f} vy {:.5f} st {} hold {}",
